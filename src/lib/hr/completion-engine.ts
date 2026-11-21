@@ -22,7 +22,7 @@ import { sql } from 'drizzle-orm';
 import { ensureOnce } from '@/lib/ensure-once';
 import { civilToday } from '@/lib/page-safety';
 import { logAudit } from '@/lib/audit';
-import { termsFor, ledgerFor, reviewsForDetailed } from '@/lib/credit-ledger';
+import { termsFor, ledgerFor, ledgerForMany, reviewsForDetailed } from '@/lib/credit-ledger';
 import { completionFigures } from '@/lib/credit-hours';
 import { reconcileCreditWeeks, syncCreditDecisions } from '@/lib/credit-week-ledger';
 import { positionFrom } from '@/lib/credit-week';
@@ -32,7 +32,7 @@ import { issueUniversalCertificate, getUniversalForAdmin, universalForEmployee }
 import { skillsForEmployee } from '@/lib/hr/role-skills';
 import { emailUniversalCertificate } from '@/lib/hr/certificate-mail';
 import {
-  parseDuration, endDateFor, daysUntil, isFixedTerm, evaluateCriteria, nextStep,
+  parseDuration, endDateFor, daysUntil, isFixedTerm, evaluateCriteria, nextStep, isInternType, leaveAdjustedEnd,
   type Evaluation,
 } from '@/lib/hr/completion-rules';
 
@@ -92,6 +92,13 @@ export interface Engagement {
   durationText: string;
   endDate: string | null;
   endSource: 'override' | 'offer' | 'none';
+  /**
+   * INTERNS ONLY: days the end date was moved forward for leave and absence inside the internship
+   * (completion-rules.ts leaveAdjustedEnd). 0 for everyone else, and when HR set the end by hand.
+   */
+  leaveDaysAdded: number;
+  /** The end the offer's duration alone gives, before any leave shift. */
+  plannedEndDate: string | null;
   daysLeft: number | null;
   leadNotifiedAt: string | null;
   leadDecision: 'approved' | 'held' | null;
@@ -127,6 +134,8 @@ function mapEngagement(r: any, today: string): Engagement {
     durationText,
     endDate,
     endSource: override ? 'override' : computed ? 'offer' : 'none',
+    leaveDaysAdded: 0,
+    plannedEndDate: computed,
     daysLeft: endDate ? daysUntil(endDate, today) : null,
     leadNotifiedAt: r.lead_notified_at ? new Date(r.lead_notified_at).toISOString() : null,
     leadDecision: r.lead_decision === 'approved' || r.lead_decision === 'held' ? r.lead_decision : null,
@@ -138,6 +147,34 @@ function mapEngagement(r: any, today: string): Engagement {
     certificateSerial: r.certificate_serial ? String(r.certificate_serial) : null,
     criteria,
   };
+}
+
+/**
+ * INTERNS: move each computed end date forward by the leave and absence taken inside the internship.
+ * Reads the same attendance ledger the completion figures use (approved leave merged in). Only ends
+ * computed from the offer's duration move; an end set by hand is HR's decision and stays put. A
+ * ledger that could not be read leaves the planned end unchanged rather than guessing.
+ */
+async function shiftInternEndsForLeave(list: Engagement[], today: string): Promise<void> {
+  const interns = list.filter((e) => e.endSource === 'offer' && !!e.startDate && !!e.endDate && isInternType(e.employmentType));
+  if (!interns.length) return;
+  let ledgers: Map<string, { days: { date: string; status: string }[]; ok: boolean }>;
+  try {
+    ledgers = await ledgerForMany(interns.map((e) => ({ employeeId: e.employeeId, terms: { kind: 'full-time' as const } }))) as any;
+  } catch (err: any) {
+    console.error('[completion-engine] leave shift skipped:', err?.cause?.message || err?.message);
+    return;
+  }
+  for (const e of interns) {
+    const l = ledgers.get(e.employeeId);
+    if (!l || !l.ok) continue;
+    const adj = leaveAdjustedEnd(e.startDate, e.endDate!, l.days);
+    if (adj.extraDays > 0) {
+      e.leaveDaysAdded = adj.extraDays;
+      e.endDate = adj.end;
+      e.daysLeft = daysUntil(adj.end, today);
+    }
+  }
 }
 
 /** Every fixed-term engagement the engine watches, soonest end first. */
@@ -161,6 +198,7 @@ export async function listEngagements(opts: { employeeId?: string } = {}): Promi
        LIMIT 1000`));
     const list = r.map((x: any) => mapEngagement(x, today))
       .filter((x) => isFixedTerm(x.employmentType, !!x.durationText) || x.endSource === 'override' || !!x.outcome);
+    await shiftInternEndsForLeave(list, today);
     list.sort((a, b) => {
       if (a.endDate && b.endDate) return a.endDate < b.endDate ? -1 : a.endDate > b.endDate ? 1 : 0;
       return a.endDate ? -1 : b.endDate ? 1 : a.fullName.localeCompare(b.fullName);
@@ -347,6 +385,33 @@ export async function reopenCompletion(employeeId: string, userId: string | null
 export async function setEndDate(employeeId: string, iso: string | null, userId: string | null): Promise<void> {
   await upsert(employeeId, { end_date_override: iso || null });
   await logAudit({ userId, action: 'hr.completion.end_date_set', entity: 'hr_engagement', entityId: employeeId, diff: { endDate: iso } }).catch(() => {});
+}
+
+/**
+ * A NEW FIXED TERM after a promotion or conversion (for example a finished intern taken on for a
+ * further internship, or onto a contract). The completion row is one per person, so the previous
+ * term's outcome, lead decision and certificate reference are written to the audit log first and
+ * then cleared, and the new term's end date is set. The certificate already issued for the earlier
+ * term is untouched: it lives in the credential register, not on this row.
+ */
+export async function startNewTerm(employeeId: string, endIso: string | null, userId: string | null): Promise<void> {
+  if (!isUuid(employeeId)) return;
+  const prev = rows(await db.execute(sql`SELECT * FROM hr_engagement_completions WHERE employee_id = ${employeeId}::uuid LIMIT 1`))[0];
+  if (prev) {
+    await logAudit({
+      userId, action: 'hr.completion.term_closed', entity: 'hr_engagement', entityId: employeeId,
+      diff: {
+        previousEnd: prev.end_date_override ? String(prev.end_date_override).slice(0, 10) : null, outcome: prev.outcome || null,
+        certificateSerial: prev.certificate_serial || null, lorSerial: prev.lor_serial || null, leadDecision: prev.lead_decision || null,
+      },
+    }).catch(() => {});
+  }
+  await upsert(employeeId, {
+    end_date_override: endIso || null, lead_notified_at: null, lead_user_id: null, lead_decision: null, lead_decided_at: null,
+    lead_decided_by: null, lead_note: null, lor_serial: null, outcome: null, outcome_at: null, outcome_by: null, outcome_note: null,
+    certificate_serial: null, criteria: null,
+  });
+  await logAudit({ userId, action: 'hr.completion.term_started', entity: 'hr_engagement', entityId: employeeId, diff: { endDate: endIso } }).catch(() => {});
 }
 
 export async function recordLeadDecision(

@@ -59,6 +59,55 @@ export function endDateFor(startIso: string, d: Duration): string | null {
   return isoOf(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
 }
 
+// -------------------------------------------------------------------------------------------------
+// INTERNSHIPS ARE MEASURED IN DAYS PRESENT, NOT IN CALENDAR TIME
+// -------------------------------------------------------------------------------------------------
+//
+// "A three-month internship" means three months of days actually worked. For interns ONLY, every day
+// of leave or absence inside the internship moves the end date forward by one day; a half day moves
+// it by half, and the total is rounded up. Days taken during the extended period count too, so the
+// end keeps moving until it stops. Full-time staff and contracts are not affected. A specific end
+// date set by HR (the override) always wins and is never moved.
+
+export function isInternType(employmentType: unknown): boolean {
+  // A whole word: "Intern", "Interns", "Internship". Never "International".
+  return /\bintern(ship)?s?\b/i.test(String(employmentType ?? ''));
+}
+
+export interface DayMark { date: string; status: string }
+
+function addDaysIso(iso: string, n: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n)).toISOString().slice(0, 10);
+}
+
+/** Leave and absence weight of one day: a full day away is 1, a half day 0.5, anything else 0. */
+export function awayWeight(status: string): number {
+  if (status === 'authorised-leave' || status === 'unauthorised-leave') return 1;
+  if (status === 'half-day') return 0.5;
+  return 0;
+}
+
+export function leaveAdjustedEnd(startIso: string, baseEndIso: string, days: DayMark[]): { end: string; extraDays: number; awayDays: number } {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(String(startIso || '')) || !/^\d{4}-\d{2}-\d{2}/.test(String(baseEndIso || ''))) {
+    return { end: baseEndIso, extraDays: 0, awayDays: 0 };
+  }
+  let end = baseEndIso.slice(0, 10);
+  let away = 0;
+  for (let i = 0; i < 60; i++) {
+    away = 0;
+    for (const d of days) {
+      const day = String(d.date || '').slice(0, 10);
+      if (day >= startIso && day <= end) away += awayWeight(String(d.status || ''));
+    }
+    const next = addDaysIso(baseEndIso.slice(0, 10), Math.ceil(away));
+    if (next === end) break;
+    end = next;
+  }
+  return { end, extraDays: Math.ceil(away), awayDays: away };
+}
+
 /** Whole days from `todayIso` to `endIso`: 0 on the last day, negative once it has passed. */
 export function daysUntil(endIso: string, todayIso: string): number | null {
   const a = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(endIso || ''));

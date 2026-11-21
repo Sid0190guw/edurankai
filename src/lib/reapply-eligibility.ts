@@ -29,7 +29,51 @@ export interface Eligibility {
   reason?: string;        // human message, safe to show the applicant
   retryAfter?: string;    // ISO date they may re-apply (cooling case)
   existingId?: string;    // the application that blocks them
-  kind?: 'active_duplicate' | 'cooling';
+  kind?: 'active_duplicate' | 'cooling' | 'active_elsewhere';
+}
+
+// 3. ONE ACTIVE APPLICATION PER PERSON, ACROSS ALL ROLES. An application is ACTIVE while it is still
+//    being decided: submitted, under review, a task sent, interviewing, or an offer out. A person may
+//    start a new application only once that one is decided (hired, rejected) or withdrawn. Hired is
+//    not active: a hired person is moved on by HR (promotion, additional role), not by re-applying.
+export const ACTIVE_STATUSES: readonly string[] = ['submitted', 'reviewing', 'task_sent', 'interview', 'offer'];
+
+export interface ActiveApplication { id: string; number: string; roleId: string; roleTitle: string; status: string; createdAt: string }
+
+/** The person's application that is still being decided, if any, matched by user id OR email. */
+export async function activeApplicationFor(opts: { userId?: string | null; email?: string | null }): Promise<ActiveApplication | null> {
+  const uid = opts.userId || null;
+  const email = String(opts.email || '').trim().toLowerCase();
+  if (!uid && !email) return null;
+  try {
+    const r = rows(await db.execute(sql`
+      SELECT id, application_number, role_id, role_title_snapshot, status, created_at
+        FROM applications
+       WHERE (
+               (${uid}::uuid IS NOT NULL AND applicant_user_id = ${uid})
+            OR (${email} <> '' AND LOWER(email) = ${email})
+             )
+         AND status::text IN ('submitted', 'reviewing', 'task_sent', 'interview', 'offer')
+       ORDER BY created_at DESC
+       LIMIT 1`))[0];
+    if (!r) return null;
+    return {
+      id: String(r.id), number: String(r.application_number || ''), roleId: r.role_id ? String(r.role_id) : '', roleTitle: String(r.role_title_snapshot || 'another role'),
+      status: String(r.status || ''), createdAt: r.created_at ? new Date(r.created_at).toISOString() : '',
+    };
+  } catch (e: any) {
+    // Never block an applicant on a lookup error; the later checks and the reviewer still see it.
+    console.error('[reapply] active application lookup failed:', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/** The sentence an applicant sees when another application is still being decided. */
+export function activeElsewhereReason(a: ActiveApplication): string {
+  const when = a.createdAt ? new Date(a.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  return 'You already have an application in progress for ' + a.roleTitle + (a.number ? ' (' + a.number + ')' : '')
+    + (when ? ', submitted on ' + when : '') + '. Only one application can be active at a time. '
+    + 'You can apply for another role once that one has been decided, or after you withdraw it from your portal.';
 }
 
 /** Decide if this person may (re)apply to this role right now. */
@@ -40,7 +84,16 @@ export async function checkReapply(opts: {
   const email = String(opts.email || '').trim().toLowerCase();
   const roleId = opts.roleId || null;
   const roleTitle = String(opts.roleTitle || '').trim();
-  if ((!uid && !email) || (!roleId && !roleTitle)) return { allowed: true };
+  if (!uid && !email) return { allowed: true };
+
+  // Rule 3 first: an active application for ANY role blocks a new one. (When it is for this same
+  // role the message below says so specifically.)
+  const active = await activeApplicationFor({ userId: uid, email });
+  const sameRole = !!active && ((!!roleId && active.roleId === roleId) || (!!roleTitle && active.roleTitle === roleTitle));
+  if (active && !sameRole) {
+    return { allowed: false, kind: 'active_elsewhere', existingId: active.id, reason: activeElsewhereReason(active) };
+  }
+  if (!roleId && !roleTitle) return active ? { allowed: false, kind: 'active_elsewhere', existingId: active.id, reason: activeElsewhereReason(active) } : { allowed: true };
 
   let prior: any;
   try {

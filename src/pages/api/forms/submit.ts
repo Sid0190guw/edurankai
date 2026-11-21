@@ -178,6 +178,28 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
         if (priorDecision.kind === 'duplicate') {
           return { applicationId: priorDecision.applicationId, duplicate: true };
         }
+        // ONE ACTIVE APPLICATION PER PERSON, ACROSS ROLES (src/lib/reapply-eligibility.ts). Read
+        // inside the same transaction, after the advisory lock, so two submissions cannot both pass.
+        const activeElsewhere = rows(await tx.execute(sql`
+          SELECT id, application_number, role_id, role_title_snapshot, status, created_at
+            FROM applications
+           WHERE (applicant_user_id = ${account.id} OR LOWER(email) = ${respondentEmail})
+             AND status::text IN ('submitted', 'reviewing', 'task_sent', 'interview', 'offer')
+             AND (role_id IS NULL OR role_id <> ${role.id})
+           ORDER BY created_at DESC LIMIT 1
+        `))[0];
+        if (activeElsewhere) {
+          const { activeElsewhereReason } = await import('@/lib/reapply-eligibility');
+          return {
+            error: activeElsewhereReason({
+              id: String(activeElsewhere.id), number: String(activeElsewhere.application_number || ''),
+              roleId: activeElsewhere.role_id ? String(activeElsewhere.role_id) : '',
+              roleTitle: String(activeElsewhere.role_title_snapshot || 'another role'),
+              status: String(activeElsewhere.status || ''),
+              createdAt: activeElsewhere.created_at ? new Date(activeElsewhere.created_at).toISOString() : '',
+            }),
+          };
+        }
         if (priorDecision.kind === 'cooling') {
           return { error: 'A six-month waiting period applies before reapplying to this position.' };
         }
