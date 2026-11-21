@@ -257,7 +257,7 @@ export const CONFIGURED_CRONS: { path: string; schedule: string }[] = [
   //
   //   /api/jobs/run          drains edu_jobs. It is the ONLY consumer of the queue, so every job
   //                          anything enqueued was sitting there unprocessed. The daily entry is a
-  //                          backstop; .github/workflows/jobs-drain.yml runs it every 15 minutes,
+  //                          backstop; .github/workflows/scheduled.yml runs it every 30 minutes,
   //                          the same arrangement imap-poll already uses to get past the Hobby
   //                          plan's daily-only limit.
   //   /api/cron/security-scan  its own header calls itself "the serverless replacement for a
