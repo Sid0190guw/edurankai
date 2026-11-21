@@ -10,7 +10,7 @@
 // THE MOST FREQUENT SCHEDULED JOB IN THIS DEPLOYMENT, AND IT REPORTED NOTHING TO ANYBODY
 // -------------------------------------------------------------------------------------------------
 //
-// .github/workflows/task-reminders.yml calls this 24 times a day with `continue-on-error: true` and
+// .github/workflows/scheduled.yml calls this 24 times a day (hourly) with `continue-on-error: true` and
 // an explicit `>= 500 -> ::warning -> exit 0` branch, so the Actions history is green whatever
 // happens in here. The handler also wrote no cron row, so /admin/ops did not know the route existed.
 // Between those two facts this job could have been failing every hour for weeks with no surface

@@ -36,7 +36,7 @@ const CRON_ID = '/api/jobs/run';
  * (reclaimStalled() in src/lib/mailplatform/queue-observability.ts) — this route should not be
  * manufacturing work for it.
  *
- * .github/workflows/jobs-drain.yml runs this every 15 minutes, so whatever a pass leaves behind is
+ * .github/workflows/scheduled.yml runs this every 30 minutes, so whatever a pass leaves behind is
  * claimed by the next run rather than lost.
  */
 const DRAIN_BUDGET_MS = 8000;
@@ -78,7 +78,7 @@ const handle = async (request: Request, url: URL, locals: any) => {
   try {
     // WRAPPED, BECAUSE 96 INVOCATIONS A DAY WERE LEAVING NO TRACE OF THEMSELVES.
     //
-    // /api/jobs/run is in CONFIGURED_CRONS and called every 15 minutes by jobs-drain.yml, and it
+    // /api/jobs/run is in CONFIGURED_CRONS and called every 30 minutes by .github/workflows/scheduled.yml, and it
     // called neither withCronRun nor recordCronRun — so /admin/ops reported `never_run` for the only
     // consumer of edu_jobs, permanently, whether it was draining the queue or failing on every pass.
     return await withCronRun(CRON_ID, async () => {
@@ -119,7 +119,7 @@ const handle = async (request: Request, url: URL, locals: any) => {
       };
     });
   } catch (e: any) {
-    // 500, NOT 200. jobs-drain.yml inspects only the status code, so the 200 this used to return
+    // 500, NOT 200. scheduled.yml inspects only the status code, so the 200 this used to return
     // made a total failure of the drain print "Success." in the Actions log — 96 times a day, for
     // as long as it was broken. The `>= 500` branch there raises a warning instead.
     return j({ ok: false, error: e?.cause?.message || e?.message || 'error' }, 500);

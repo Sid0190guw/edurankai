@@ -1,0 +1,133 @@
+name: Scheduled jobs (every 30 minutes)
+
+# ONE WORKFLOW, ONE JOB, THREE STEPS, EVERY 30 MINUTES.
+#
+# These used to be three workflows: the IMAP poll every 10 minutes, the background job queue every
+# 15 minutes and task-deadline reminders every hour. That was about 260 runs a day. GitHub bills a
+# PRIVATE repository per run, rounded UP to a whole minute per job, and the free plan includes 2,000
+# minutes a month: the three alone came to roughly 7,900, so they would have stopped around the
+# second week of every month once the repository went private (inbound mail, queued jobs and
+# reminders would all silently stop).
+#
+# Measured run times were 14 s (IMAP), 7 s (queue) and 7 s (reminders), so all three fit in one
+# billable minute when they share a runner. 48 runs a day is about 1,440 minutes a month, leaving
+# room for CI.
+#
+# What changed for people: inbound email can take up to 30 minutes to appear (was 10), and queued
+# jobs run every 30 minutes (was 15). Reminders still run hourly: the reminders step runs only on the
+# first tick of each hour, because the endpoint expects an hourly cadence.
+#
+# Secrets used (repository settings): CRON_SECRET (must match Vercel's), SITE_ORIGIN
+# (https://www.edurankai.in - the apex 308-redirects and these curls do not follow redirects).
+#
+# Manual run: Actions tab, "Scheduled jobs", Run workflow (runs all three steps).
+
+on:
+  schedule:
+    - cron: '7 * * * *'    # first tick of the hour: all three steps
+    - cron: '37 * * * *'   # second tick: mail and queue only
+  workflow_dispatch:
+
+# Never start a run on top of a slow one.
+concurrency:
+  group: scheduled-jobs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    env:
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      SITE_ORIGIN: ${{ secrets.SITE_ORIGIN }}
+    steps:
+      - name: Check secrets
+        run: |
+          if [ -z "$CRON_SECRET" ]; then echo "::error::Required repository secret CRON_SECRET is missing."; exit 1; fi
+          if [ -z "$SITE_ORIGIN" ]; then echo "::error::Required repository secret SITE_ORIGIN is missing. Should be https://www.edurankai.in"; exit 1; fi
+
+      # A failed poll is actionable and fails the run, as it always has. The later steps still run.
+      - name: IMAP poll (inbound mail)
+        run: |
+          set -euo pipefail
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+
+          safe_diagnostic_code() {
+            local code
+            code="$(jq -r '.diagnostic.code // empty' "$response_file" 2>/dev/null || true)"
+            case "$code" in
+              IMAP_AUTH_REJECTED|IMAP_MAILBOX_REJECTED|IMAP_COMMAND_REJECTED|IMAP_TLS_FAILURE|IMAP_DNS_FAILURE|IMAP_CONNECTION_TIMEOUT|IMAP_CONNECTION_FAILURE|IMAP_CONFIG_READ_FAILED|IMAP_NOT_CONFIGURED|IMAP_MESSAGE_PARSE_FAILED|IMAP_MESSAGE_PERSISTENCE_FAILED|IMAP_WATERMARK_PERSISTENCE_FAILED|IMAP_POLL_TIMEOUT|IMAP_LOGOUT_FAILED|IMAP_OPERATION_FAILED) printf '%s' "$code" ;;
+              *) printf 'IMAP_POLL_FAILED' ;;
+            esac
+          }
+
+          # The endpoint caps its poll at 90s. Never echo its response body: diagnostics are
+          # intentionally redacted at the API boundary and the body can still contain provider data.
+          if ! http_code="$(curl --silent --output "$response_file" --write-out '%{http_code}' \
+            -X GET "${SITE_ORIGIN}/api/mail/imap-poll" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            --max-time 120 2>/dev/null)"; then
+            echo "::error::Could not reach the IMAP poll endpoint."
+            exit 1
+          fi
+          if [ "$http_code" != "200" ]; then
+            echo "::error::IMAP poll endpoint returned HTTP $http_code (diagnostic=$(safe_diagnostic_code))."
+            exit 1
+          fi
+          if ! jq -e '.ok == true' "$response_file" >/dev/null 2>&1; then
+            echo "::error::IMAP poll failed (diagnostic=$(safe_diagnostic_code))."
+            exit 1
+          fi
+          fetched="$(jq -r 'if (.fetched | type) == "number" then .fetched else 0 end' "$response_file")"
+          delivered="$(jq -r 'if (.delivered | type) == "number" then .delivered else 0 end' "$response_file")"
+          echo "IMAP poll succeeded (fetched=$fetched delivered=$delivered)."
+
+      - name: Background job queue
+        if: ${{ always() }}
+        run: |
+          RESPONSE=$(curl -sS -w "\n%{http_code}" \
+            -X GET "${SITE_ORIGIN}/api/jobs/run" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            --max-time 120 || echo $'\nCURL_FAILED')
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          echo "HTTP_CODE=$HTTP_CODE"
+          if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ]; then
+            echo "::error::Auth rejected. CRON_SECRET in this repo doesn't match Vercel's CRON_SECRET."
+            exit 1
+          fi
+          if [ "$HTTP_CODE" = "CURL_FAILED" ] || [ "$HTTP_CODE" = "000" ]; then
+            echo "::warning::Could not reach the job runner. Will retry in 30 minutes."
+            exit 0
+          fi
+          if [ "$HTTP_CODE" -ge 500 ] 2>/dev/null; then
+            echo "::warning::Job runner returned $HTTP_CODE (likely cold start). Will retry in 30 minutes."
+            exit 0
+          fi
+          echo "Success."
+
+      - name: Task deadline reminders (hourly)
+        # Hourly, as before: skipped on the :37 tick.
+        if: ${{ always() && github.event.schedule != '37 * * * *' }}
+        run: |
+          RESPONSE=$(curl -sS -w "\n%{http_code}" \
+            -X GET "${SITE_ORIGIN}/api/hiring/task-reminders" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            --max-time 60 || echo $'\nCURL_FAILED')
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          echo "HTTP_CODE=$HTTP_CODE"
+          if [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ]; then
+            echo "::error::Auth rejected. CRON_SECRET in this repo doesn't match Vercel's CRON_SECRET."
+            exit 1
+          fi
+          if [ "$HTTP_CODE" = "CURL_FAILED" ] || [ "$HTTP_CODE" = "000" ]; then
+            echo "::warning::Could not reach the reminders endpoint. Will retry next hour."
+            exit 0
+          fi
+          if [ "$HTTP_CODE" -ge 500 ] 2>/dev/null; then
+            echo "::warning::Reminders endpoint returned $HTTP_CODE (likely cold start). Will retry next hour."
+            exit 0
+          fi
+          echo "Success."

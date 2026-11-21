@@ -72,7 +72,7 @@ describe('/api/mail/imap-poll', () => {
   });
 
   it('does not let the scheduled workflow mask failed API responses or echo response bodies', () => {
-    const workflow = readFileSync(new URL('../../../../.github/workflows/imap-poll.yml', import.meta.url), 'utf8');
+    const workflow = readFileSync(new URL('../../../../.github/workflows/scheduled.yml', import.meta.url), 'utf8');
 
     expect(workflow).not.toMatch(/^\s*continue-on-error:\s*true\s*$/m);
     expect(workflow).toContain("jq -e '.ok == true'");
