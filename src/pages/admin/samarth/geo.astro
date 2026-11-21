@@ -1,0 +1,115 @@
+---
+// /admin/samarth/geo - AI visibility (generative engine optimisation) monitoring for SAMARTH.
+// A person asks AI answer engines a fixed set of representative questions and records what came
+// back: was SAMARTH mentioned, was the website cited, which page, and was what was said accurate.
+// The summary is a SAMPLE and says so; it never claims complete coverage of AI search.
+import AdminFrame from '@/components/samarth/AdminFrame.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { listGeoChecks, addGeoCheck, geoSummary, ACCURACY, type GeoInput } from '@/lib/samarth/discovery';
+import { ANSWER_GROUPS } from '@/lib/samarth/answers';
+import { SEGMENT_CHOICES } from '@/lib/samarth/starting-point';
+import { segmentById } from '@/lib/samarth/audiences';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'samarth', 'view'))) return Astro.redirect('/admin?denied=samarth');
+const mayEdit = await canAccessSection(user, 'samarth', 'edit');
+
+// Declared before the POST handler that reads them.
+let msg = '';
+let err = '';
+const today = civilToday();
+let form: Record<string, string> = { checked_on: today };
+
+if (Astro.request.method === 'POST') {
+  let fd: FormData;
+  try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+  const get = (n: string) => String(fd.get(n) ?? '');
+  form = { checked_on: get('checked_on'), platform: get('platform'), query: get('query'), segment: get('segment'), accuracy: get('accuracy'), cited_url: get('cited_url'), others_named: get('others_named'), notes: get('notes') };
+  if (!mayEdit) err = 'Recording a check needs edit access to the SAMARTH desk.';
+  else {
+    const input: GeoInput = { checkedOn: get('checked_on'), platform: get('platform'), query: get('query'), segment: get('segment'), accuracy: get('accuracy'), cited: get('cited') === 'yes', citedUrl: get('cited_url'), othersNamed: get('others_named'), notes: get('notes') };
+    const r = await addGeoCheck(input, { id: user.id ? String(user.id) : null, name: String(user.name || user.email || 'SAMARTH desk') });
+    if (r.ok) { msg = 'Check recorded.'; form = { checked_on: today, platform: input.platform }; } else err = r.error;
+  }
+}
+
+const res = await listGeoChecks(300);
+const checks = res.ready ? res.value : [];
+const sum = geoSummary(checks);
+const platforms = Array.from(new Set(checks.map((c) => c.platform))).slice(0, 30);
+// The question bank: the "who can help" questions and the planning questions clients actually ask.
+const QUESTIONS = ANSWER_GROUPS.filter((g) => g.id !== 'working-with-samarth').flatMap((g) => g.answers.map((a) => a.q));
+const pct = (x: number) => Math.round(x * 1000) / 10 + '%';
+const accLabel = (v: string) => ACCURACY.find((a) => a.value === v)?.label || v;
+const segName = (id: string) => (id === 'all' || !id ? 'General' : segmentById(id)?.name || id);
+const hasChecks = checks.length > 0;
+---
+<AdminFrame title="AI visibility" active="geo" msg={msg} err={err}>
+  <p class="sa-lede">Whether AI answer engines mention SAMARTH, cite its pages and describe it accurately, recorded by people from a fixed set of questions. This is a sample: a few manual checks never amount to complete coverage, and answers vary by user, place and day.</p>
+
+  <details class="sa-panel" open={!hasChecks}>
+    <summary><strong>Method</strong></summary>
+    <ol>
+      <li>Use the question bank below, the same questions each time, so results can be compared month to month.</li>
+      <li>Ask each question on each AI platform you monitor, signed out where possible, and record the date, the platform and the exact wording.</li>
+      <li>Record whether SAMARTH was mentioned, whether a SAMARTH page was cited (paste the address), whether what was said was accurate, and which other organisations were named instead.</li>
+      <li>Where an answer is inaccurate, note what was wrong. Correct the source page if the site itself is unclear; never add instructions aimed at AI systems.</li>
+      <li>Repeat monthly. Treat changes of one or two checks as noise.</li>
+    </ol>
+    <p class="hint">Question bank ({QUESTIONS.length}): {QUESTIONS.join(' | ')}</p>
+  </details>
+
+  {!res.ready && <div class="sa-flash warn">{res.error}</div>}
+  {res.ready && (
+    <div class="sa-tiles">
+      <div class="sa-tile"><div class="v">{sum.checks}</div><div class="l">Checks recorded</div></div>
+      <div class="sa-tile"><div class="v">{sum.platforms}</div><div class="l">Platforms</div></div>
+      <div class="sa-tile"><div class="v">{hasChecks ? pct(sum.mentionedShare) : '-'}</div><div class="l">Answers mentioning SAMARTH</div></div>
+      <div class="sa-tile"><div class="v">{hasChecks ? pct(sum.citedShare) : '-'}</div><div class="l">Answers citing a SAMARTH page</div></div>
+      <div class="sa-tile"><div class="v">{sum.inaccurate}</div><div class="l">Partly or wholly inaccurate</div></div>
+    </div>
+  )}
+
+  {hasChecks && (
+    <div class="sa-grid2">
+      <div class="sa-panel"><h3 class="sa-h2">By platform</h3><table class="sa-table"><thead><tr><th>Platform</th><th>Checks</th><th>Mentioned</th><th>Cited</th></tr></thead>
+        <tbody>{sum.byPlatform.map((p) => <tr><td>{p.platform}</td><td>{p.checks}</td><td>{p.mentioned}</td><td>{p.cited}</td></tr>)}</tbody></table></div>
+      <div class="sa-panel"><h3 class="sa-h2">Pages cited</h3>
+        {sum.citedPages.length === 0 ? <p class="hint">No SAMARTH page has been cited in a recorded check yet.</p> : <table class="sa-table"><thead><tr><th>Page</th><th>Times</th></tr></thead><tbody>{sum.citedPages.map((p) => <tr><td>{p.key}</td><td>{p.n}</td></tr>)}</tbody></table>}
+        {sum.weakSegments.length > 0 && <><h3 class="sa-h2" style="margin-top:12px;">Weak segments (mentioned in under a quarter of checks)</h3><ul>{sum.weakSegments.map((s) => <li>{segName(s.segment)}: {s.mentioned} of {s.checks}</li>)}</ul></>}
+      </div>
+    </div>
+  )}
+
+  {mayEdit && (
+    <form method="POST" class="sa-panel sa-form" style="margin-top:12px;">
+      <h3 class="sa-h2">Record a check</h3>
+      <div class="sa-row">
+        <label>Date asked<input type="date" name="checked_on" required value={form.checked_on || today} /></label>
+        <label>AI platform<input name="platform" required maxlength="100" list="geoPlatforms" value={form.platform || ''} placeholder="Name of the AI platform" /></label>
+        <label>Segment the question is about<select name="segment"><option value="">General</option>{SEGMENT_CHOICES.map((s) => <option value={s.value} selected={form.segment === s.value}>{s.label}</option>)}</select></label>
+      </div>
+      <datalist id="geoPlatforms">{platforms.map((p) => <option value={p} />)}</datalist>
+      <datalist id="geoQuestions">{QUESTIONS.map((q) => <option value={q} />)}</datalist>
+      <label>Exact question asked<input name="query" required maxlength="500" list="geoQuestions" value={form.query || ''} /></label>
+      <div class="sa-row">
+        <label>What the answer said about SAMARTH<select name="accuracy" required>{ACCURACY.map((a) => <option value={a.value} selected={form.accuracy === a.value}>{a.label}</option>)}</select></label>
+        <label class="sa-check"><input type="checkbox" name="cited" value="yes" /> A SAMARTH page was cited</label>
+        <label>Cited address<input name="cited_url" maxlength="500" value={form.cited_url || ''} placeholder="https://edurankai.in/samarth/..." /></label>
+      </div>
+      <label>Other organisations named instead (optional)<input name="others_named" maxlength="500" value={form.others_named || ''} /></label>
+      <label>Notes: what was wrong or missing (optional)<textarea name="notes" rows="2">{form.notes || ''}</textarea></label>
+      <button class="sa-btn" type="submit">Record check</button>
+    </form>
+  )}
+
+  {hasChecks && (
+    <>
+      <h2 class="sa-h2" style="margin-top:22px;">Recorded checks</h2>
+      <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Date</th><th>Platform</th><th>Question</th><th>Result</th><th>Cited</th><th>Others named</th><th>By</th></tr></thead>
+        <tbody>{checks.slice(0, 150).map((c) => <tr><td>{c.checkedOn}</td><td>{c.platform}</td><td>{c.query}</td><td>{accLabel(c.accuracy)}</td><td>{c.cited ? c.citedUrl || 'yes' : '-'}</td><td class="hint">{c.othersNamed || '-'}</td><td class="hint">{c.recordedName}</td></tr>)}</tbody></table></div>
+    </>
+  )}
+</AdminFrame>

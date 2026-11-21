@@ -3,7 +3,7 @@ import { SITE } from '@/lib/site';
 import { db } from '@/lib/db';
 import { roles } from '@/lib/db/schema';
 import { eq, desc } from 'drizzle-orm';
-import { TOPICS } from '@/lib/samarth/catalog';
+import { samarthPublicPages } from '@/lib/samarth/public-pages';
 
 const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string }> = [
   { path: '/', changefreq: 'weekly', priority: '1.0' },
@@ -22,7 +22,6 @@ const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string 
   { path: '/aquintutor/paths', changefreq: 'weekly', priority: '0.85' },
   { path: '/aquintutor/instructors', changefreq: 'weekly', priority: '0.8' },
   { path: '/events', changefreq: 'weekly', priority: '0.7' },
-  { path: '/policy', changefreq: 'monthly', priority: '0.6' },
   { path: '/contact', changefreq: 'monthly', priority: '0.7' },
   { path: '/about', changefreq: 'monthly', priority: '0.8' },
   { path: '/faq', changefreq: 'monthly', priority: '0.7' },
@@ -43,21 +42,10 @@ const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string 
   { path: '/akasha-q/charter/master-system-architecture', changefreq: 'monthly', priority: '0.7' },
   { path: '/akasha-q/charter/demonstration-and-credibility', changefreq: 'monthly', priority: '0.7' },
   { path: '/akasha-q/demo', changefreq: 'monthly', priority: '0.7' },
-  // SAMARTH. The capability pages are listed one by one from the catalogue below; private pages
-  // (/samarth/r/*, status pages) are noindex and never listed.
-  { path: '/samarth', changefreq: 'weekly', priority: '0.9' },
-  { path: '/samarth/consultation', changefreq: 'weekly', priority: '0.85' },
-  { path: '/samarth/industry', changefreq: 'monthly', priority: '0.8' },
-  { path: '/samarth/government', changefreq: 'monthly', priority: '0.8' },
-  { path: '/samarth/engineering', changefreq: 'monthly', priority: '0.8' },
-  { path: '/samarth/consultancy', changefreq: 'monthly', priority: '0.8' },
-  { path: '/samarth/services', changefreq: 'monthly', priority: '0.75' },
-  { path: '/samarth/partners', changefreq: 'monthly', priority: '0.7' },
-  { path: '/samarth/x', changefreq: 'monthly', priority: '0.8' },
-  { path: '/samarth/x/apply', changefreq: 'monthly', priority: '0.6' },
-  { path: '/samarth/events', changefreq: 'weekly', priority: '0.7' },
-  { path: '/samarth/register', changefreq: 'monthly', priority: '0.7' },
-  ...TOPICS.map((t) => ({ path: '/samarth/services/' + t.slug, changefreq: 'monthly', priority: '0.7' })),
+  // SAMARTH: every public page from ONE list (src/lib/samarth/public-pages.ts) shared with the
+  // search map and IndexNow. Private pages (/samarth/r/*, status pages) are noindex and never listed.
+  // Published insights are added below from the database.
+  ...samarthPublicPages(),
 ];
 
 export const GET: APIRoute = async () => {
@@ -170,6 +158,18 @@ export const GET: APIRoute = async () => {
     publicSchools = (Array.isArray(r) ? r : (r?.rows || [])) as any[];
   } catch (_) {}
 
+  // Published SAMARTH insights, and their listing page only when there is something on it. Absent
+  // table or a failed read: nothing is added (the static SAMARTH pages are unaffected).
+  let insightRows: Array<{ slug: string; updated_at: any }> = [];
+  try {
+    const r = await db.execute(rawSql`SELECT slug, updated_at FROM samarth_articles WHERE status = 'published' ORDER BY published_at DESC LIMIT 500`);
+    insightRows = (Array.isArray(r) ? r : (r?.rows || [])) as any[];
+  } catch (_) {}
+  const insightUrls = insightRows.length
+    ? ['  <url><loc>' + SITE.url + '/samarth/insights</loc><lastmod>' + today + '</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>']
+      .concat(insightRows.map((a) => '  <url><loc>' + SITE.url + '/samarth/insights/' + a.slug + '</loc><lastmod>' + (a.updated_at ? new Date(a.updated_at).toISOString().split('T')[0] : today) + '</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>'))
+    : [];
+
   const staticUrls = STATIC_ROUTES.map((r) => {
     return '  <url>'
       + '<loc>' + SITE.url + r.path + '</loc>'
@@ -253,7 +253,7 @@ export const GET: APIRoute = async () => {
 
   const xml = '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-    + staticUrls.concat(roleUrls).concat(departmentUrls).concat(divisionUrls).concat(courseUrls).concat(pathUrls).concat(instructorUrls).concat(schoolUrls).join('\n') + '\n'
+    + staticUrls.concat(roleUrls).concat(departmentUrls).concat(divisionUrls).concat(courseUrls).concat(pathUrls).concat(instructorUrls).concat(schoolUrls).concat(insightUrls).join('\n') + '\n'
     + '</urlset>\n';
 
   // A sitemap missing every job posting is not a slightly smaller sitemap; it is a statement that

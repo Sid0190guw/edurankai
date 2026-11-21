@@ -1,0 +1,146 @@
+---
+// /admin/samarth/insights/<id> (or /new) - write, edit, review and publish one article.
+// The lifecycle rules live in src/lib/samarth/insights.ts; this page only offers the actions that
+// are valid for the article's current status.
+import AdminFrame from '@/components/samarth/AdminFrame.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import {
+  getArticle, createArticle, updateArticle, submitForReview, approveReview, sendBackToDraft, publishArticle, unpublishArticle,
+  ARTICLE_KINDS, slugify, parseSources, publishProblems, type ArticleInput, type Article,
+} from '@/lib/samarth/insights';
+import { TOPICS } from '@/lib/samarth/catalog';
+import { mdLite } from '@/lib/content-render';
+import { logAudit } from '@/lib/audit';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'samarth', 'view'))) return Astro.redirect('/admin?denied=samarth');
+const mayEdit = await canAccessSection(user, 'samarth', 'edit');
+
+// Declared before the POST handler that reads them.
+const id = String(Astro.params.id || '');
+const isNew = id === 'new';
+const who = { id: user.id ? String(user.id) : null, name: String(user.name || user.email || 'SAMARTH desk') };
+let msg = '';
+let err = '';
+let draft: Partial<ArticleInput> & { sourcesText?: string } = {};
+
+const inputFrom = (fd: FormData): ArticleInput => {
+  const get = (n: string) => String(fd.get(n) ?? '');
+  const title = get('title').trim();
+  return {
+    slug: slugify(get('slug') || title), title, summary: get('summary'), body: get('body'), kind: get('kind') || 'guide',
+    audience: get('audience'), searchIntent: get('search_intent'), relatedTopics: fd.getAll('related').map(String).filter((s) => TOPICS.some((t) => t.slug === s)),
+    sources: parseSources(get('sources')), authorName: get('author_name'), authorRole: get('author_role'),
+  };
+};
+
+if (Astro.request.method === 'POST') {
+  let fd: FormData;
+  try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+  const action = String(fd.get('action') || '');
+  if (!mayEdit) err = 'This needs edit access to the SAMARTH desk.';
+  else if (isNew) {
+    const input = inputFrom(fd);
+    const r = await createArticle(input, who);
+    if (r.ok) { await logAudit({ userId: who.id, action: 'samarth.insights.create', entity: 'samarth_articles', entityId: r.id }); return Astro.redirect('/admin/samarth/insights/' + r.id + '?msg=' + encodeURIComponent('Draft saved.')); }
+    err = r.error; draft = { ...input, sourcesText: String(fd.get('sources') || '') };
+  } else {
+    let r: { ok: boolean; error?: string } = { ok: false, error: 'Unknown action.' };
+    if (action === 'save') { const input = inputFrom(fd); r = await updateArticle(id, input); if (!r.ok) draft = { ...input, sourcesText: String(fd.get('sources') || '') }; }
+    else if (action === 'submit') r = await submitForReview(id);
+    else if (action === 'approve') r = await approveReview(id, { reviewerName: String(fd.get('reviewer_name') || ''), reviewerRole: String(fd.get('reviewer_role') || ''), factsChecked: fd.get('facts') === 'yes', sourcesChecked: fd.get('sources_ok') === 'yes', noUnsupportedClaims: fd.get('claims') === 'yes', note: String(fd.get('review_note') || '') }, who);
+    else if (action === 'return') r = await sendBackToDraft(id, String(fd.get('review_note') || ''));
+    else if (action === 'publish') { const cur = await getArticle(id); r = cur.ready && cur.value ? await publishArticle(cur.value) : { ok: false, error: 'The article could not be read.' }; }
+    else if (action === 'unpublish') r = await unpublishArticle(id);
+    if (r.ok) { msg = ({ save: 'Saved. It is a draft again and needs review before publishing.', submit: 'Submitted for review.', approve: 'Review recorded. It can now be published.', return: 'Returned to draft.', publish: 'Published.', unpublish: 'Unpublished. It is a draft again.' } as Record<string, string>)[action] || 'Done.'; await logAudit({ userId: who.id, action: 'samarth.insights.' + action, entity: 'samarth_articles', entityId: id }); }
+    else err = r.error || 'That did not work.';
+  }
+}
+
+const res = isNew ? null : await getArticle(id);
+if (res && res.ready && !res.value) return new Response('Not found', { status: 404 });
+const a: Article | null = res && res.ready ? res.value : null;
+if (!msg) msg = Astro.url.searchParams.get('msg') || '';
+const v = {
+  title: draft.title ?? a?.title ?? '', slug: draft.slug ?? a?.slug ?? '', summary: draft.summary ?? a?.summary ?? '', body: draft.body ?? a?.body ?? '',
+  kind: draft.kind ?? a?.kind ?? 'guide', audience: draft.audience ?? a?.audience ?? '', searchIntent: draft.searchIntent ?? a?.searchIntent ?? '',
+  related: draft.relatedTopics ?? a?.relatedTopics ?? [], sources: draft.sourcesText ?? (a ? a.sources.map((s) => s.label + ' | ' + s.url).join('\n') : ''),
+  authorName: draft.authorName ?? a?.authorName ?? '', authorRole: draft.authorRole ?? a?.authorRole ?? '',
+};
+const status = a?.status || 'draft';
+const editable = isNew || status !== 'published';
+const blockers = a ? publishProblems(a) : [];
+const preview = a ? mdLite(a.body) : '';
+const STATUS_LABEL: Record<string, string> = { draft: 'Draft', in_review: 'In review', reviewed: 'Reviewed, not published', published: 'Published' };
+const statusText = STATUS_LABEL[status] || status;
+---
+<AdminFrame title={isNew ? 'New article' : (a ? a.title : 'Article')} active="insights" msg={msg} err={err}>
+  <p class="hint"><a href="/admin/samarth/insights">All articles</a>{a && <> &middot; Status: <strong>{statusText}</strong>{a.aiAssisted ? ' (AI-assisted draft)' : ''}{a.publishedAt ? ' · published ' + a.publishedAt.slice(0, 10) : ''}{status === 'published' ? <> &middot; <a href={'/samarth/insights/' + a.slug} target="_blank" rel="noopener">View public page</a></> : ''}</>}</p>
+  {res && !res.ready && <div class="sa-flash warn">{res.error}</div>}
+
+  {editable && mayEdit && (
+    <form method="POST" class="sa-panel sa-form">
+      <input type="hidden" name="action" value="save" />
+      <label>Title<input name="title" required maxlength="120" value={v.title} /></label>
+      <div class="sa-row">
+        <label>Address (slug)<input name="slug" maxlength="90" value={v.slug} placeholder="made from the title if empty" /></label>
+        <label>Kind<select name="kind">{ARTICLE_KINDS.map((k) => <option value={k.value} selected={k.value === v.kind}>{k.label}</option>)}</select></label>
+      </div>
+      <label>Summary, shown in search results (300 characters at most)<textarea name="summary" rows="2" maxlength="300">{v.summary}</textarea></label>
+      <div class="sa-row">
+        <label>Audience<input name="audience" maxlength="200" value={v.audience} placeholder="Small businesses and startups" /></label>
+        <label>Search intent it answers<input name="search_intent" maxlength="200" value={v.searchIntent} placeholder="how to estimate software development cost" /></label>
+      </div>
+      <label>Body (headings with ##, lists with -, links as [text](address))<textarea name="body" rows="18">{v.body}</textarea></label>
+      <label>Sources, one per line as "Label | https://address"<textarea name="sources" rows="3">{v.sources}</textarea></label>
+      <fieldset><legend class="hint">Related capabilities</legend>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 14px;">{TOPICS.map((t) => <label class="sa-check" style="font-size:12px;"><input type="checkbox" name="related" value={t.slug} checked={v.related.includes(t.slug)} /> {t.title}</label>)}</div>
+      </fieldset>
+      <div class="sa-row">
+        <label>Author shown on the page<input name="author_name" maxlength="200" value={v.authorName} placeholder="A named person, or leave for the editorial team" /></label>
+        <label>Author's role<input name="author_role" maxlength="200" value={v.authorRole} /></label>
+      </div>
+      <button class="sa-btn" type="submit">{isNew ? 'Create draft' : 'Save draft'}</button>
+      {!isNew && status !== 'draft' && <p class="hint">Saving sends the article back to draft and clears its review.</p>}
+    </form>
+  )}
+
+  {a && mayEdit && (
+    <div class="sa-grid2" style="margin-top:12px;">
+      {status === 'draft' && <form method="POST" class="sa-panel"><input type="hidden" name="action" value="submit" /><h3 class="sa-h2">Ready for review?</h3><p class="hint">A reviewer checks every fact and source before the article can be published.</p><button class="sa-btn" type="submit">Submit for review</button></form>}
+      {status === 'in_review' && (
+        <form method="POST" class="sa-panel sa-form">
+          <h3 class="sa-h2">Review</h3>
+          <div class="sa-row">
+            <label>Reviewer's name<input name="reviewer_name" required maxlength="200" value={String(user.name || '')} /></label>
+            <label>Reviewer's role<input name="reviewer_role" maxlength="200" /></label>
+          </div>
+          <label class="sa-check"><input type="checkbox" name="facts" value="yes" /> I checked every factual statement.</label>
+          <label class="sa-check"><input type="checkbox" name="sources_ok" value="yes" /> I checked that each source exists and says what the article says it says.</label>
+          <label class="sa-check"><input type="checkbox" name="claims" value="yes" /> It makes no unsupported claim about SAMARTH, its clients, partners, credentials or results, and names no competitor.</label>
+          <label>Review note (optional)<textarea name="review_note" rows="2"></textarea></label>
+          <div class="sa-inline"><button class="sa-btn" type="submit" name="action" value="approve">Approve</button><button class="sa-btn ghost" type="submit" name="action" value="return">Return to draft</button></div>
+        </form>
+      )}
+      {status === 'reviewed' && (
+        <div class="sa-panel">
+          <h3 class="sa-h2">Publish</h3>
+          <p class="hint">Reviewed by {a.reviewerName}{a.reviewerRole ? ', ' + a.reviewerRole : ''} on {(a.reviewedAt || '').slice(0, 10)}.</p>
+          {blockers.length > 0 && <div class="sa-flash warn"><ul>{blockers.map((b) => <li>{b}</li>)}</ul></div>}
+          <form method="POST" class="sa-inline"><button class="sa-btn" type="submit" name="action" value="publish">Publish</button><button class="sa-btn ghost" type="submit" name="action" value="return">Return to draft</button></form>
+        </div>
+      )}
+      {status === 'published' && <form method="POST" class="sa-panel"><input type="hidden" name="action" value="unpublish" /><h3 class="sa-h2">Published</h3><p class="hint">To change it, unpublish it first; it then needs a new review.</p><button class="sa-btn danger" type="submit">Unpublish</button></form>}
+    </div>
+  )}
+
+  {a && (
+    <div class="sa-panel" style="margin-top:12px;background:#fbf8f4;color:#16130f;">
+      <h3 class="sa-h2" style="color:#16130f;">Preview</h3>
+      <h2 style="margin:0 0 6px;">{a.title}</h2>
+      <p style="color:#5a544b;">{a.summary}</p>
+      <div set:html={preview}></div>
+    </div>
+  )}
+</AdminFrame>

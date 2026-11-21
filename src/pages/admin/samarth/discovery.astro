@@ -1,0 +1,201 @@
+---
+// /admin/samarth/discovery - SEO, AI-search and commercial outcomes for SAMARTH, shown SEPARATELY:
+//   landings by channel and client segment (from the site's own page-view log), consultation
+//   requests by segment and by what applicants said found them, imported search-engine data, the
+//   health of the search architecture, and a button to ask search engines to re-crawl.
+// Every number says where it comes from and what it cannot show. Nothing here is estimated.
+import AdminFrame from '@/components/samarth/AdminFrame.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { landings, conversions, saveSearchImport, latestSearchImports, rollupSearch } from '@/lib/samarth/discovery';
+import { CHANNEL_LABELS, discoveryLabel, type Channel } from '@/lib/samarth/referrers';
+import { CLUSTERS, checkSearchMap, NOT_MEASURED } from '@/lib/samarth/search-map';
+import { knownSearchMapPaths, samarthPublicPages } from '@/lib/samarth/public-pages';
+import { segmentById } from '@/lib/samarth/audiences';
+import { submitIndexNow } from '@/lib/samarth/indexnow';
+import { publishedArticles } from '@/lib/samarth/insights';
+import { publicOrigin as configuredOrigin } from '@/lib/public-origin';
+import { logAudit } from '@/lib/audit';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'samarth', 'view'))) return Astro.redirect('/admin?denied=samarth');
+const mayEdit = await canAccessSection(user, 'samarth', 'edit');
+
+// Declared before the POST handler that reads them.
+let msg = '';
+let err = '';
+const who = { id: user.id ? String(user.id) : null, name: String(user.name || user.email || 'SAMARTH desk') };
+
+if (Astro.request.method === 'POST') {
+  if (!mayEdit) err = 'Changing anything here needs edit access to the SAMARTH desk.';
+  else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    const action = String(fd.get('action') || '');
+    if (action === 'import') {
+      const r = await saveSearchImport(String(fd.get('source') || ''), String(fd.get('period') || ''), String(fd.get('csv') || ''), who);
+      if (r.ok) { msg = 'Imported ' + r.count + ' rows of ' + r.kind + '.'; await logAudit({ userId: who.id, action: 'samarth.search.import', entity: 'samarth_search_imports', diff: { kind: r.kind, count: r.count } }); }
+      else err = r.error;
+    } else if (action === 'indexnow') {
+      const arts = await publishedArticles();
+      const paths = [...samarthPublicPages().map((p) => p.path), ...(arts.ready && arts.value.length ? ['/samarth/insights', ...arts.value.map((a) => '/samarth/insights/' + a.slug)] : [])];
+      const r = await submitIndexNow(configuredOrigin(), paths);
+      if (r.ok) msg = r.message; else err = r.message;
+      await logAudit({ userId: who.id, action: 'samarth.indexnow', entity: 'samarth_search', diff: { ok: r.ok, status: r.status, count: paths.length } });
+    }
+  }
+}
+
+const daysParam = Number(Astro.url.searchParams.get('days') || 28);
+const days = [7, 28, 90].includes(daysParam) ? daysParam : 28;
+const [land, conv, imports] = await Promise.all([landings(days), conversions(days), latestSearchImports()]);
+const L = land.ready ? land.value : null;
+const C = conv.ready ? conv.value : null;
+const channelCount = (c: Channel) => (L ? (L.byChannel.find((x) => x.key === c)?.n || 0) : 0);
+const pct = (n: number, d: number) => (d ? Math.round((n / d) * 1000) / 10 + '%' : '-');
+const segName = (id: string) => (id === 'all' ? 'General SAMARTH pages' : id === 'unmapped' ? 'Not mapped to a segment' : segmentById(id)?.name || id);
+const mapIssues = checkSearchMap(knownSearchMapPaths());
+const importList = imports.ready ? imports.value : [];
+const importViews = importList.map((im) => ({ ...im, roll: rollupSearch(im.kind, im.rows), top: [...im.rows].sort((a, b) => b.impressions - a.impressions).slice(0, 15) }));
+const fmtPos = (n: number) => (n ? n.toFixed(1) : '-');
+const fmtCtr = (n: number) => (Math.round(n * 1000) / 10) + '%';
+const landingsTotal = L ? L.total : 0;
+const hasLandings = landingsTotal > 0;
+const convTotal = C ? C.totals.registered : 0;
+const channelLabel = (key: string) => (CHANNEL_LABELS as Record<string, string>)[key] || key;
+---
+<AdminFrame title="Search and discovery" active="discovery" msg={msg} err={err}>
+  <p class="sa-lede">How people find SAMARTH and what they do next. Search engines, AI answer engines and commercial results are reported separately, each from its own source, with its limits stated.</p>
+  <form method="GET" class="sa-inline" style="margin:8px 0 16px;">
+    <label>Period
+      <select name="days">{[7, 28, 90].map((d) => <option value={d} selected={d === days}>Last {d} days</option>)}</select>
+    </label>
+    <button class="sa-btn ghost" type="submit">Show</button>
+  </form>
+
+  <h2 class="sa-h2">Visits that began on a SAMARTH page</h2>
+  <p class="hint">From the site's own page-view log: the first page of each browser session, where that page was a SAMARTH page. An AI overview inside a search results page arrives as search; a visit with no referrer counts as direct. These are floors, not totals.</p>
+  {!land.ready && <div class="sa-flash warn">{land.error}</div>}
+  {L && (
+    <>
+      <div class="sa-tiles">
+        <div class="sa-tile"><div class="v">{landingsTotal}</div><div class="l">Landings</div></div>
+        <div class="sa-tile"><div class="v">{channelCount('search')}</div><div class="l">From search engines ({pct(channelCount('search'), landingsTotal)})</div></div>
+        <div class="sa-tile"><div class="v">{channelCount('ai')}</div><div class="l">From AI answer engines ({pct(channelCount('ai'), landingsTotal)})</div></div>
+        <div class="sa-tile"><div class="v">{channelCount('social')}</div><div class="l">From social media</div></div>
+        <div class="sa-tile"><div class="v">{channelCount('referral')}</div><div class="l">From other websites</div></div>
+        <div class="sa-tile"><div class="v">{channelCount('direct')}</div><div class="l">Direct or unknown</div></div>
+      </div>
+      {!hasLandings && <div class="sa-empty">No session began on a SAMARTH page in this period.</div>}
+      {hasLandings && (
+        <div class="sa-grid2">
+          <div class="sa-panel">
+            <h3 class="sa-h2">By client segment</h3>
+            <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Segment</th><th>Landings</th><th>Search</th><th>AI</th><th>Other</th></tr></thead>
+              <tbody>{L.segmentChannels.map((s) => <tr><td>{segName(s.segment)}</td><td>{s.total}</td><td>{s.search}</td><td>{s.ai}</td><td>{s.other}</td></tr>)}</tbody></table></div>
+          </div>
+          <div class="sa-panel">
+            <h3 class="sa-h2">By source</h3>
+            <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Channel</th><th>Landings</th></tr></thead>
+              <tbody>{L.byChannel.map((c) => <tr><td>{channelLabel(c.key)}</td><td>{c.n}</td></tr>)}</tbody></table></div>
+            <div class="sa-scroll" style="margin-top:10px;"><table class="sa-table"><thead><tr><th>Referring site</th><th>Landings</th></tr></thead>
+              <tbody>{L.bySource.map((c) => <tr><td>{c.key}</td><td>{c.n}</td></tr>)}</tbody></table></div>
+          </div>
+          <div class="sa-panel">
+            <h3 class="sa-h2">Landing pages</h3>
+            <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Page</th><th>Landings</th></tr></thead>
+              <tbody>{L.byPage.map((p) => <tr><td><a href={p.key} target="_blank" rel="noopener">{p.key}</a></td><td>{p.n}</td></tr>)}</tbody></table></div>
+          </div>
+          <div class="sa-panel">
+            <h3 class="sa-h2">Countries and devices</h3>
+            <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Country</th><th>Landings</th></tr></thead>
+              <tbody>{L.byCountry.map((p) => <tr><td>{p.key}</td><td>{p.n}</td></tr>)}</tbody></table></div>
+            <div class="sa-scroll" style="margin-top:10px;"><table class="sa-table"><thead><tr><th>Device</th><th>Landings</th></tr></thead>
+              <tbody>{L.byDevice.map((p) => <tr><td>{p.key}</td><td>{p.n}</td></tr>)}</tbody></table></div>
+          </div>
+        </div>
+      )}
+    </>
+  )}
+
+  <h2 class="sa-h2" style="margin-top:26px;">Consultation requests</h2>
+  <p class="hint">Requests registered in the period, by applicant segment and by what applicants chose to say about how they found SAMARTH. Nothing tracks an applicant across visits.</p>
+  {!conv.ready && <div class="sa-flash warn">{conv.error}</div>}
+  {C && (
+    <>
+      <div class="sa-tiles">
+        <div class="sa-tile"><div class="v">{C.totals.registered}</div><div class="l">Registered</div></div>
+        <div class="sa-tile"><div class="v">{C.totals.paid}</div><div class="l">Booking fee paid ({pct(C.totals.paid, convTotal)})</div></div>
+        <div class="sa-tile"><div class="v">{C.totals.booked}</div><div class="l">Call times requested</div></div>
+        <div class="sa-tile"><div class="v">{C.totals.completed}</div><div class="l">Consultations held</div></div>
+      </div>
+      {convTotal > 0 && (
+        <div class="sa-grid2">
+          <div class="sa-panel"><h3 class="sa-h2">By segment</h3><div class="sa-scroll"><table class="sa-table"><thead><tr><th>Segment</th><th>Registered</th><th>Paid</th><th>Booked</th><th>Held</th></tr></thead>
+            <tbody>{C.bySegment.map((s) => <tr><td>{segName(s.segment)}</td><td>{s.registered}</td><td>{s.paid}</td><td>{s.booked}</td><td>{s.completed}</td></tr>)}</tbody></table></div></div>
+          <div class="sa-panel"><h3 class="sa-h2">How they found SAMARTH</h3><div class="sa-scroll"><table class="sa-table"><thead><tr><th>Answer</th><th>Registered</th><th>Paid</th><th>Booked</th></tr></thead>
+            <tbody>{C.bySource.map((s) => <tr><td>{discoveryLabel(s.source)}</td><td>{s.registered}</td><td>{s.paid}</td><td>{s.booked}</td></tr>)}</tbody></table></div></div>
+        </div>
+      )}
+    </>
+  )}
+
+  <h2 class="sa-h2" style="margin-top:26px;">Search engine data</h2>
+  <p class="hint">There is no live connection to any search engine. Export the Performance report (queries or pages) from Search Console or a webmaster tool, open the CSV and paste it here. Each paste is kept as a dated snapshot; the latest of each kind is shown.</p>
+  {!imports.ready && <div class="sa-flash warn">{imports.error}</div>}
+  {importViews.length === 0 && imports.ready && <div class="sa-empty">{NOT_MEASURED}</div>}
+  {importViews.map((im) => (
+    <div class="sa-panel" style="margin-bottom:12px;">
+      <h3 class="sa-h2">Latest {im.kind} ({im.period}), {im.rowCount} rows, imported {im.createdAt.slice(0, 10)} by {im.importedName}</h3>
+      <div class="sa-tiles">
+        <div class="sa-tile"><div class="v">{im.roll.totals.clicks}</div><div class="l">Clicks</div></div>
+        <div class="sa-tile"><div class="v">{im.roll.totals.impressions}</div><div class="l">Impressions</div></div>
+        {im.kind === 'queries' && <div class="sa-tile"><div class="v">{im.roll.nonBrand.clicks}</div><div class="l">Non-brand clicks ({im.roll.nonBrand.impressions} impressions)</div></div>}
+        {im.kind === 'queries' && <div class="sa-tile"><div class="v">{im.roll.brand.clicks}</div><div class="l">Brand clicks ({im.roll.brand.impressions} impressions)</div></div>}
+      </div>
+      <div class="sa-grid2">
+        {im.roll.bySegment.length > 0 && <div><h4 class="sa-h2">By segment</h4><table class="sa-table"><thead><tr><th>Segment</th><th>Clicks</th><th>Impressions</th></tr></thead><tbody>{im.roll.bySegment.map((s) => <tr><td>{segName(s.segment)}</td><td>{s.clicks}</td><td>{s.impressions}</td></tr>)}</tbody></table></div>}
+        {im.roll.byCluster.length > 0 && <div><h4 class="sa-h2">By search intent</h4><table class="sa-table"><thead><tr><th>Intent</th><th>Clicks</th><th>Impressions</th></tr></thead><tbody>{im.roll.byCluster.map((s) => <tr><td>{s.cluster}</td><td>{s.clicks}</td><td>{s.impressions}</td></tr>)}</tbody></table></div>}
+      </div>
+      {im.roll.opportunities.length > 0 && (
+        <>
+          <h4 class="sa-h2">Seen often, clicked rarely: improve these titles and descriptions first</h4>
+          <table class="sa-table"><thead><tr><th>{im.kind === 'pages' ? 'Page' : 'Query'}</th><th>Impressions</th><th>CTR</th><th>Position</th></tr></thead>
+            <tbody>{im.roll.opportunities.map((r) => <tr><td>{r.key}</td><td>{r.impressions}</td><td>{fmtCtr(r.ctr)}</td><td>{fmtPos(r.position)}</td></tr>)}</tbody></table>
+        </>
+      )}
+      <details style="margin-top:8px;"><summary>Top 15 by impressions</summary>
+        <table class="sa-table"><thead><tr><th>{im.kind}</th><th>Clicks</th><th>Impressions</th><th>CTR</th><th>Position</th></tr></thead>
+          <tbody>{im.top.map((r) => <tr><td>{r.key}</td><td>{r.clicks}</td><td>{r.impressions}</td><td>{fmtCtr(r.ctr)}</td><td>{fmtPos(r.position)}</td></tr>)}</tbody></table>
+      </details>
+    </div>
+  ))}
+  {mayEdit && (
+    <form method="POST" class="sa-panel sa-form" style="margin-top:8px;">
+      <input type="hidden" name="action" value="import" />
+      <div class="sa-row">
+        <label>Source<select name="source"><option value="search_console">Search Console</option><option value="webmaster">Webmaster tools</option><option value="other">Other</option></select></label>
+        <label>Period it covers<input name="period" required maxlength="100" placeholder="Last 28 days to 10 Nov 2026" /></label>
+      </div>
+      <label>Paste the CSV, including the header row<textarea name="csv" rows="6" required placeholder="Top queries,Clicks,Impressions,CTR,Position"></textarea></label>
+      <button class="sa-btn" type="submit">Import</button>
+    </form>
+  )}
+
+  <h2 class="sa-h2" style="margin-top:26px;">Search architecture</h2>
+  <p class="hint">{CLUSTERS.length} search intents, each mapped to one primary page so that no two pages compete for the same search. Example phrasings only: {NOT_MEASURED}</p>
+  {mapIssues.length === 0 ? <div class="sa-flash">The map is healthy: every page exists, and no search phrasing points at two different pages.</div> : (
+    <div class="sa-flash warn"><strong>{mapIssues.length} problem(s) in the map.</strong><ul>{mapIssues.map((i) => <li>{i.cluster}: {i.detail}</li>)}</ul></div>
+  )}
+  <details><summary>Show the full map</summary>
+    <div class="sa-scroll"><table class="sa-table"><thead><tr><th>Intent</th><th>Type</th><th>Segment</th><th>Primary page</th><th>Example phrasings</th></tr></thead>
+      <tbody>{CLUSTERS.map((c) => <tr><td>{c.name}</td><td>{c.intent}</td><td>{segName(c.segment)}</td><td><a href={c.primary} target="_blank" rel="noopener">{c.primary}</a></td><td class="hint">{c.queries.join('; ')}</td></tr>)}</tbody></table></div>
+  </details>
+
+  <h2 class="sa-h2" style="margin-top:26px;">Ask search engines to re-crawl</h2>
+  <p class="hint">Submits every public SAMARTH page (and published insights) through IndexNow, which some search engines use to find new and changed pages faster. It sends page addresses only. It does not make anything rank.</p>
+  {mayEdit && <form method="POST"><input type="hidden" name="action" value="indexnow" /><button class="sa-btn ghost" type="submit">Submit {samarthPublicPages().length} SAMARTH pages</button></form>}
+
+  <h2 class="sa-h2" style="margin-top:26px;">AI visibility</h2>
+  <p class="hint">Whether AI answer engines mention, cite and describe SAMARTH correctly is recorded by people on the <a href="/admin/samarth/geo">AI visibility</a> desk.</p>
+</AdminFrame>

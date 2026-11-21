@@ -468,6 +468,9 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'SAMARTH consultation requests', table: 'samarth_applications', owner: 'src/lib/samarth/schema.ts' },
   { module: 'SAMARTH booking-fee schedule', table: 'samarth_fee_schedule', owner: 'src/lib/samarth/schema.ts' },
   { module: 'SAMARTH X progress', table: 'samarth_x_progress', owner: 'src/lib/samarth/schema.ts' },
+  { module: 'SAMARTH insights (editorial)', table: 'samarth_articles', owner: 'src/lib/samarth/schema.ts' },
+  { module: 'SAMARTH AI-visibility checks', table: 'samarth_geo_checks', owner: 'src/lib/samarth/schema.ts' },
+  { module: 'SAMARTH search data imports', table: 'samarth_search_imports', owner: 'src/lib/samarth/schema.ts' },
   // Absent, /admin/hr/documents cannot issue a letter and /verify/document/<serial> verifies nothing.
   { module: 'HR documents register', table: 'hr_issued_documents', owner: 'src/lib/hr/hr-documents-store.ts' },
   { module: 'Additional roles', table: 'hr_additional_roles', owner: 'src/lib/hr/additional-roles.ts' },

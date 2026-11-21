@@ -1,0 +1,62 @@
+---
+// /admin/samarth/insights - the editorial desk: every article and where it is in its lifecycle
+// (draft, in review, reviewed, published), new articles, and the starter drafts. Nothing reaches the
+// public site without a named review and a separate publish action (src/lib/samarth/insights.ts).
+import AdminFrame from '@/components/samarth/AdminFrame.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { listArticles, loadStarterDrafts, ARTICLE_KINDS } from '@/lib/samarth/insights';
+import { INSIGHT_DRAFTS } from '@/lib/samarth/insight-drafts';
+import { logAudit } from '@/lib/audit';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'samarth', 'view'))) return Astro.redirect('/admin?denied=samarth');
+const mayEdit = await canAccessSection(user, 'samarth', 'edit');
+
+// Declared before the POST handler that reads them.
+let msg = Astro.url.searchParams.get('msg') || '';
+let err = '';
+if (Astro.request.method === 'POST') {
+  if (!mayEdit) err = 'This needs edit access to the SAMARTH desk.';
+  else {
+    const r = await loadStarterDrafts();
+    if (r.ok) { msg = r.added ? r.added + ' starter drafts added. Each must be reviewed by a person before it can be published.' : 'The starter drafts are already here.'; await logAudit({ userId: user.id ? String(user.id) : null, action: 'samarth.insights.starter', entity: 'samarth_articles', diff: { added: r.added } }); }
+    else err = r.error;
+  }
+}
+const status = Astro.url.searchParams.get('status') || '';
+const res = await listArticles(status);
+const articles = res.ready ? res.value : [];
+const STATUS = [
+  { value: '', label: 'All' }, { value: 'draft', label: 'Drafts' }, { value: 'in_review', label: 'In review' },
+  { value: 'reviewed', label: 'Reviewed, not published' }, { value: 'published', label: 'Published' },
+];
+const statusLabel = (s: string) => STATUS.find((x) => x.value === s)?.label || s;
+const chip = (s: string) => (s === 'published' ? 'ok' : s === 'reviewed' ? 'hot' : s === 'in_review' ? 'warn' : '');
+const kindLabel = (k: string) => ARTICLE_KINDS.find((x) => x.value === k)?.label || k;
+---
+<AdminFrame title="Insights" active="insights" msg={msg} err={err}>
+  <p class="sa-lede">Guides, explainers and, when real and permitted, case studies. Every article needs a named human review before it can be published, and editing a reviewed article sends it back for review. Articles drafted with AI assistance say so on the page.</p>
+  <div class="sa-inline" style="margin:8px 0 14px;flex-wrap:wrap;">
+    {mayEdit && <a class="sa-btn" href="/admin/samarth/insights/new">New article</a>}
+    {mayEdit && <form method="POST" style="display:inline;"><button class="sa-btn ghost" type="submit">Load the {INSIGHT_DRAFTS.length} starter drafts</button></form>}
+    <a class="sa-btn ghost" href="/samarth/insights" target="_blank" rel="noopener">Public page</a>
+  </div>
+  <nav class="sa-inline" style="gap:6px;margin-bottom:10px;">{STATUS.map((s) => <a href={'/admin/samarth/insights' + (s.value ? '?status=' + s.value : '')} class={'sa-chip ' + (s.value === status ? 'hot' : '')}>{s.label}</a>)}</nav>
+  {!res.ready && <div class="sa-flash warn">{res.error}</div>}
+  {res.ready && articles.length === 0 && <div class="sa-empty">No articles yet. Start a new one, or load the starter drafts and review them.</div>}
+  {articles.length > 0 && (
+    <div class="sa-scroll"><table class="sa-table">
+      <thead><tr><th>Title</th><th>Kind</th><th>Status</th><th>Reviewed by</th><th>Updated</th></tr></thead>
+      <tbody>{articles.map((a) => (
+        <tr>
+          <td><a href={'/admin/samarth/insights/' + a.id}>{a.title}</a>{a.aiAssisted ? <span class="hint"> (AI-assisted draft)</span> : ''}</td>
+          <td>{kindLabel(a.kind)}</td>
+          <td><span class={'sa-chip ' + chip(a.status)}>{statusLabel(a.status)}</span></td>
+          <td class="hint">{a.reviewerName || '-'}</td>
+          <td class="hint">{a.updatedAt.slice(0, 10)}</td>
+        </tr>
+      ))}</tbody>
+    </table></div>
+  )}
+</AdminFrame>

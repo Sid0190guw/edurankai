@@ -329,6 +329,24 @@ export function assessEligibility(input: EligibilityInput): EligibilityResult {
     return done('government', [], true);
   }
 
+  // SMALLEST SUFFICIENT FIRST. One technology question is the focused general consultation for anyone,
+  // and a person asking in their own name is not a startup: startup packages are for building a venture.
+  if ((org === 'startup' || org === 'individual') && need === 'general') {
+    reasons.push('One technology question is the focused general consultation, the smallest engagement that answers it.');
+    return done('general', org === 'startup' ? ['startup_general'] : [], true);
+  }
+  if (org === 'individual' && need !== 'venture' && need !== 'project') {
+    reasons.push('Advice for a person in their own name starts with the focused general consultation. The startup packages are for building a venture.');
+    return done('general', [], true);
+  }
+
+  // The startup-specific package is for venture-specific work "for a startup at any stage", so a
+  // startup with revenue asking a venture question gets it rather than the larger turnover package.
+  if (org === 'startup' && need === 'venture') {
+    reasons.push('Venture-specific work for a startup at any stage is the startup-specific consultancy; the final fee follows scope confirmation.');
+    return done('startup_venture', ['startup_general']);
+  }
+
   if (org === 'startup' || org === 'individual') {
     if (band === 'pre_revenue' || band === 'not_disclosed' || org === 'individual') {
       if (need === 'venture' || need === 'project') {
@@ -357,8 +375,11 @@ export function assessEligibility(input: EligibilityInput): EligibilityResult {
   }
 
   if (band === 'upto_usd1b' || org === 'enterprise' || need === 'enterprise_wide') {
-    if (need === 'project') {
-      reasons.push('One defined project for a large organisation is the per-project engagement.');
+    // The large package only for a question that genuinely spans the organisation. Everything else
+    // a large organisation asks for is one defined project first, with the large package as the
+    // expansion if it turns out to be organisation-wide.
+    if (need !== 'enterprise_wide') {
+      reasons.push('One defined project or assessment for a large organisation is the per-project engagement. The enterprise-wide package is only for questions that span the whole organisation.');
       return done('medium', ['large']);
     }
     reasons.push('An enterprise-wide engagement up to USD 1 billion turnover is the large enterprise package. Turnover is confirmed before payment.');

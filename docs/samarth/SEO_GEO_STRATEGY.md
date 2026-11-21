@@ -12,8 +12,10 @@
 ## GEO principles applied
 Clear, consistent entity statements (`SAMARTH` description, parent, reach); factual capability descriptions; stated limits (regulated work, no awarded-project claims); no fabricated case studies, clients or credentials; no promise of inclusion in AI answers.
 
+## Search, AI-search and market-reach programme (November 2026)
+See `seo/SEO_AUDIT_2026-11.md` (the audit) and `seo/IMPLEMENTATION_REPORT.md` (what was built, test results, owner steps).
+
 ## Not built yet (Module 11)
 - Translated pages and `hreflang`: none exist, so none are declared (declaring alternates that do not exist is an error).
-- Search-console and webmaster verification: needs the owner's accounts.
-- Publications, research notes and case studies: only real, permitted material; none exists yet.
-- Conversion analytics per service page beyond the platform's existing analytics.
+- Search Console and webmaster verification, and the first data import: needs the owner's accounts.
+- Case studies: only real, permitted material; none exists yet. Starter guides exist as unpublished drafts awaiting human review.
