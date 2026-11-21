@@ -31,6 +31,7 @@ import {
 // carrying a newline ended the JS string literal outright, the handler became a syntax error,
 // confirm() never fired, and the destructive form submitted with no confirmation at all.
 import { confirmAttr, clip, civilToday } from '@/lib/page-safety';
+import { listAdditionalRoles, addAdditionalRole, endAdditionalRole } from '@/lib/hr/additional-roles';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
@@ -142,6 +143,8 @@ if (Astro.request.method === 'POST') {
         effectiveDate: String(fd.get('effective_date') || ''),
         reason: String(fd.get('reason') || ''),
         requestedByUserId: user.id,
+        toEmploymentType: String(fd.get('to_employment_type') || '') || null,
+        newEndDate: String(fd.get('new_end_date') || '') || null,
       });
       if (r.ok && r.haltReason) flash = 'Recorded, but it is halted: ' + r.haltReason;
       else if (r.ok) flash = 'Sent for approval. Nothing on the record has changed yet.';
@@ -151,6 +154,15 @@ if (Astro.request.method === 'POST') {
       // demotion and a re-designation are rows in hr_promotions too. See DESIGNATION_CHANGE_KINDS.
       const r = await cancelMove('promotion', String(fd.get('promotion_id') || ''), user.id);
       flash = r.ok ? 'Request withdrawn.' : (r.error || 'The request was not withdrawn.');
+    } else if (action === 'add_role') {
+      const r = await addAdditionalRole({
+        employeeId: String(fd.get('employee_id') || ''), title: String(fd.get('title') || ''), team: String(fd.get('team') || ''),
+        startDate: String(fd.get('start_date') || ''), endDate: String(fd.get('end_date') || ''), note: String(fd.get('note') || ''),
+      }, { id: user.id ? String(user.id) : null, name: String(user.name || user.email || 'HR') });
+      flash = r.ok ? 'Additional role recorded.' : r.error;
+    } else if (action === 'end_role') {
+      const r = await endAdditionalRole(String(fd.get('role_id') || ''), String(fd.get('end_date') || ''), { name: String(user.name || user.email || 'HR') });
+      flash = r.ok ? 'Additional role ended.' : r.error;
     } else {
       flash = 'That is not something this page does.';
     }
@@ -165,16 +177,23 @@ const msg = new URL(Astro.request.url).searchParams.get('msg') || '';
 const synced = await syncMoves(user.id);
 const graphReady = await isInitialized();
 const promotions = await listPromotions({ limit: 150 });
+const additionalRead = await listAdditionalRoles({ limit: 200 });
+const additionalRoles = additionalRead.ok ? additionalRead.value : [];
+// An additional role is for somebody currently working: closed records are promoted first.
 
 let employees: any[] = [];
 try {
+  // Active people, AND interns whose internship has ended: they are who gets promoted or converted
+  // into a new role after an internship, and applying the change reopens their record.
   employees = rowsOf(await db.execute(sql`
-    SELECT id, full_name, designation, grade FROM hr_employees
-     WHERE is_active = true ORDER BY full_name ASC LIMIT 400`));
+    SELECT id, full_name, designation, grade, employment_type, is_active FROM hr_employees
+     WHERE is_active = true OR employment_type ~* '(^|[^a-z])intern(ship)?s?([^a-z]|$)'
+     ORDER BY is_active DESC, full_name ASC LIMIT 600`));
 } catch (e: any) {
   console.error('[admin/hr/promotions] employees', e?.cause?.message || e?.message);
 }
 
+const activeEmployees = employees.filter((e: any) => e.is_active !== false);
 const open = promotions.filter((p) => p.state === 'pending' || p.state === 'halted').slice(0, 12);
 const detail: any[] = [];
 for (const p of open) {
@@ -249,7 +268,7 @@ const today = civilToday();
             <option value="">Choose a person</option>
             {employees.map((e: any) => (
               <option value={e.id}>
-                {e.full_name}{e.designation ? ' — ' + e.designation : ''}{e.grade ? ' (' + e.grade + ')' : ''}
+                {e.full_name}{e.designation ? ' — ' + e.designation : ''}{e.grade ? ' (' + e.grade + ')' : ''}{e.is_active === false ? ' · internship finished' : ''}
               </option>
             ))}
           </select>
@@ -259,7 +278,23 @@ const today = civilToday();
           <input type="text" name="to_grade" maxlength="40" />
           <span class="hint">Leave blank to keep the grade they already hold.</span>
         </label>
-        <label>Effective date<input type="date" name="effective_date" required value={today} /></label>
+        <label>Effective date<input type="date" name="effective_date" required value={today} />
+          <span class="hint">Any date: the day the new designation starts, before or after today.</span>
+        </label>
+        <label>Employment type after this change
+          <select name="to_employment_type">
+            <option value="">Keep as it is</option>
+            <option value="Full-time">Full-time</option>
+            <option value="Part-time">Part-time</option>
+            <option value="Contract">Contract</option>
+            <option value="Intern">Intern (a further internship term)</option>
+          </select>
+          <span class="hint">Required when promoting someone whose internship has finished; applying it reopens their record.</span>
+        </label>
+        <label>Last day of the new role (fixed-term only)
+          <input type="date" name="new_end_date" />
+          <span class="hint">For a further internship or a contract. Leave blank for an open-ended role. A date set here is used exactly as given; leave and absence move only end dates that are calculated from an offer's duration.</span>
+        </label>
         <label>Reason
           <textarea name="reason" rows="3" required placeholder="An approver reads this before deciding."></textarea>
           <span class="hint">
@@ -283,7 +318,7 @@ const today = civilToday();
             <div>
               <p class="name">{d.p.employeeName || 'Employee'}</p>
               <p class="sub">
-                {designationChangeLabel(d.p.kind)} · effective {fmtDate(d.p.effectiveDate)} · raised {fmtDate(d.p.createdAt)}
+                {designationChangeLabel(d.p.kind)} · effective {fmtDate(d.p.effectiveDate)} · raised {fmtDate(d.p.createdAt)}{d.p.toEmploymentType ? ' · becomes ' + d.p.toEmploymentType : ''}{d.p.newEndDate ? ' · ends ' + fmtDate(d.p.newEndDate) : ''}{d.p.reopensRecord ? ' · after the internship (reopens the record)' : ''}
               </p>
             </div>
             <span class="chip" style={'color:' + stateTone(d.p.state) + ';border-color:' + stateTone(d.p.state) + '55;'}>
@@ -384,6 +419,50 @@ const today = civilToday();
             <a class="btn ghost letterlink" href={'/admin/hr/promotions/' + p.id + '/letter'}>
               {p.kind === 'designation_change' ? 'Write and send the re-designation letter' : 'Write and send the promotion letter'}
             </a>
+          )}
+        </div>
+      ))}
+    </div>
+  )}
+
+  <h2 id="additional-roles" style="margin-top:28px;">Additional roles</h2>
+  <p class="hint">For someone who contributes in more than one area at once, for example an intern onboarded into HR who also does Full-stack work. Each additional role has its own title, team and dates, and is offered as a line on their experience letter. It does not change pay, hours or internship credit.</p>
+  {!additionalRead.ok && <p class="hint">{additionalRead.error}</p>}
+  {mayWrite && (
+    <details class="panel" open={additionalRoles.length === 0}>
+      <summary>Add an additional role</summary>
+      <form method="POST" class="form">
+        <input type="hidden" name="action" value="add_role" />
+        <label>Who
+          <select name="employee_id" required>
+            <option value="">Choose a person</option>
+            {activeEmployees.map((e: any) => <option value={e.id}>{e.full_name}{e.designation ? ' — ' + e.designation : ''}</option>)}
+          </select>
+        </label>
+        <label>Additional role<input type="text" name="title" required maxlength="200" placeholder="Full-stack Intern" /></label>
+        <label>Team<input type="text" name="team" maxlength="200" placeholder="Engineering" /></label>
+        <label>Starts<input type="date" name="start_date" required value={today} /></label>
+        <label>Ends (optional)<input type="date" name="end_date" /></label>
+        <label>Note (optional)<input type="text" name="note" maxlength="1000" /></label>
+        <button type="submit" class="btn">Record additional role</button>
+      </form>
+    </details>
+  )}
+  {additionalRoles.length > 0 && (
+    <div style="display:grid;gap:10px;">
+      {additionalRoles.map((r) => (
+        <div class="card">
+          <div class="cardhead">
+            <strong>{r.employeeName}</strong> <span class="hint">{r.title}{r.team ? ' · ' + r.team : ''} · {fmtDate(r.startDate)}{r.endDate ? ' to ' + fmtDate(r.endDate) : ' onwards'} · {r.status === 'active' ? 'Active' : 'Ended'}</span>
+          </div>
+          {r.note && <p class="hint">{r.note}</p>}
+          {mayWrite && r.status === 'active' && (
+            <form method="POST" class="inline">
+              <input type="hidden" name="action" value="end_role" />
+              <input type="hidden" name="role_id" value={r.id} />
+              <input type="date" name="end_date" required value={today} aria-label="End date" />
+              <button type="submit" class="btn ghost">End this role</button>
+            </form>
           )}
         </div>
       ))}

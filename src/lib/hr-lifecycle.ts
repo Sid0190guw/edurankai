@@ -765,6 +765,12 @@ export function ensureMoveSchema(): Promise<void> {
       // this table rather than a second one.
       await db.execute(sql`ALTER TABLE hr_promotions
         ADD COLUMN IF NOT EXISTS kind VARCHAR(30) NOT NULL DEFAULT 'promotion'`);
+      // AFTER AN INTERNSHIP. A finished intern can be promoted or converted into a new role: the
+      // request may change the employment type, set a specific end date for a fixed-term role, and
+      // reopens the closed record when it is applied. All three additive and nullable.
+      await db.execute(sql`ALTER TABLE hr_promotions ADD COLUMN IF NOT EXISTS to_employment_type TEXT`);
+      await db.execute(sql`ALTER TABLE hr_promotions ADD COLUMN IF NOT EXISTS new_end_date DATE`);
+      await db.execute(sql`ALTER TABLE hr_promotions ADD COLUMN IF NOT EXISTS reopens_record BOOLEAN`);
     } catch (e: any) {
       logMoveFail('ensureMoveSchema', e);
       throw e; // ensureOnce drops the failed run so the next call retries. See workflow-schema.ts.
@@ -868,6 +874,12 @@ export interface PromotionRow {
   workflowInstanceId: string | null;
   appliedAt: string | null;
   createdAt: string | null;
+  /** The employment type the person moves to (for example Intern to Full-time). Null keeps it. */
+  toEmploymentType: string | null;
+  /** A specific last day for a fixed-term role that follows. Null for an open-ended role. */
+  newEndDate: string | null;
+  /** True when the person's record was closed (a finished internship) and applying reopens it. */
+  reopensRecord: boolean;
 }
 
 function mapPromotion(r: any): PromotionRow {
@@ -887,6 +899,9 @@ function mapPromotion(r: any): PromotionRow {
     workflowInstanceId: r?.workflow_instance_id ? String(r.workflow_instance_id) : null,
     appliedAt: r?.applied_at ? new Date(r.applied_at).toISOString() : null,
     createdAt: r?.created_at ? new Date(r.created_at).toISOString() : null,
+    toEmploymentType: r?.to_employment_type ? String(r.to_employment_type) : null,
+    newEndDate: r?.new_end_date ? (r.new_end_date instanceof Date ? r.new_end_date.toISOString() : String(r.new_end_date)).slice(0, 10) : null,
+    reopensRecord: r?.reopens_record === true || r?.reopens_record === 't',
   };
 }
 
@@ -1069,6 +1084,10 @@ export interface PromotionInput {
    * keeps working unchanged — this parameter was added, not substituted.
    */
   kind?: string | null;
+  /** Optional: the employment type after the change (Intern, Full-time, Part-time, Contract). */
+  toEmploymentType?: string | null;
+  /** Optional: the last day of a fixed-term role that follows, as YYYY-MM-DD. */
+  newEndDate?: string | null;
 }
 
 /**
@@ -1120,17 +1139,34 @@ export async function requestPromotion(input: PromotionInput): Promise<MoveResul
     await ensureMoveSchema();
 
     const empRows = rows(await db.execute(sql`
-      SELECT id, full_name, designation, grade, is_active
+      SELECT id, full_name, designation, grade, is_active, employment_type, joining_date
         FROM hr_employees WHERE id = ${employeeId}::uuid LIMIT 1`));
     if (!empRows.length) return { ok: false, error: 'That employee record could not be found.' };
     const emp = empRows[0] as any;
-    if (emp.is_active === false) {
-      return { ok: false, error: 'That employee record is closed. A person who has left cannot have their designation changed.' };
+    // A CLOSED RECORD IS REFUSED, EXCEPT A FINISHED INTERNSHIP. An intern whose internship has ended
+    // is exactly who is promoted or converted into a new role; refusing them made that impossible.
+    // Anybody else who has left still cannot have their designation changed.
+    const reopens = emp.is_active === false;
+    if (reopens && !/\bintern(ship)?s?\b/i.test(String(emp.employment_type || ''))) {
+      return { ok: false, error: 'That employee record is closed. A person who has left cannot have their designation changed. Only a finished internship can be promoted into a new role.' };
+    }
+    if (reopens && kind === 'demotion') {
+      return { ok: false, error: 'A finished internship can be promoted or retitled into a new role, not demoted.' };
+    }
+    const EMPLOYMENT_TYPES = ['Intern', 'Full-time', 'Part-time', 'Contract'];
+    const toEmploymentType = input?.toEmploymentType && EMPLOYMENT_TYPES.includes(String(input.toEmploymentType)) ? String(input.toEmploymentType) : null;
+    const newEndRaw = String(input?.newEndDate || '').trim();
+    const newEndDate = newEndRaw ? newEndRaw : null;
+    if (newEndDate && !isIsoDate(newEndDate)) return { ok: false, error: 'The end date of the new role is not a valid date.' };
+    if (newEndDate && newEndDate < effective) return { ok: false, error: 'The new role cannot end before it takes effect.' };
+    if (reopens && !toEmploymentType) {
+      return { ok: false, error: 'Say what this person becomes after the internship (for example Full-time, or Intern for a further term).' };
     }
 
     const sameTitle = String(emp.designation || '').trim() === toDesignation;
     const sameGrade = String(emp.grade || '').trim() === String(toGrade || '').trim();
-    if (sameTitle && sameGrade) {
+    const sameType = !toEmploymentType || String(emp.employment_type || '').trim() === toEmploymentType;
+    if (sameTitle && sameGrade && sameType && !reopens) {
       return { ok: false, error: 'That is the designation and grade this person already holds.' };
     }
 
@@ -1147,15 +1183,37 @@ export async function requestPromotion(input: PromotionInput): Promise<MoveResul
       };
     }
 
-    const ins = rows(await db.execute(sql`
-      INSERT INTO hr_promotions
-        (employee_id, kind, from_designation, to_designation, from_grade, to_grade,
-         effective_date, reason, state, requested_by_user_id)
-      VALUES
-        (${employeeId}::uuid, ${kind}, ${emp.designation || null}::text, ${toDesignation},
-         ${emp.grade || null}::text, ${toGrade}::text, ${effective}::date, ${reason},
-         'pending', ${requestedBy}::uuid)
-      RETURNING id`));
+    // The three after-internship columns are additive (ensureMoveSchema). Where they do not exist yet
+    // on this database a plain promotion is still recorded exactly as before; one that needs them is
+    // refused with the fix, rather than recorded without the change it was raised for.
+    const needsNewColumns = !!toEmploymentType || !!newEndDate || reopens;
+    let ins: any[];
+    try {
+      ins = needsNewColumns
+        ? rows(await db.execute(sql`
+          INSERT INTO hr_promotions
+            (employee_id, kind, from_designation, to_designation, from_grade, to_grade,
+             effective_date, reason, state, requested_by_user_id, to_employment_type, new_end_date, reopens_record)
+          VALUES
+            (${employeeId}::uuid, ${kind}, ${emp.designation || null}::text, ${toDesignation},
+             ${emp.grade || null}::text, ${toGrade}::text, ${effective}::date, ${reason},
+             'pending', ${requestedBy}::uuid, ${toEmploymentType}::text, ${newEndDate}::date, ${reopens})
+          RETURNING id`))
+        : rows(await db.execute(sql`
+          INSERT INTO hr_promotions
+            (employee_id, kind, from_designation, to_designation, from_grade, to_grade,
+             effective_date, reason, state, requested_by_user_id)
+          VALUES
+            (${employeeId}::uuid, ${kind}, ${emp.designation || null}::text, ${toDesignation},
+             ${emp.grade || null}::text, ${toGrade}::text, ${effective}::date, ${reason},
+             'pending', ${requestedBy}::uuid)
+          RETURNING id`));
+    } catch (e: any) {
+      if (needsNewColumns && String(e?.cause?.code || e?.code) === '42703') {
+        return { ok: false, error: 'This database does not have the after-internship columns yet. Open /admin/setup, press "Create module tables", then raise this again.' };
+      }
+      throw e;
+    }
     if (!ins.length) return { ok: false, error: 'The request was not saved. Nothing was changed.' };
     const promotionId = String(ins[0].id);
 
@@ -1476,11 +1534,26 @@ async function applyApprovedPromotion(p: PromotionRow, actorUserId: string | nul
       UPDATE hr_employees
          SET designation = ${p.toDesignation},
              grade = COALESCE(${p.toGrade}::varchar(40), grade),
+             employment_type = COALESCE(${p.toEmploymentType}::text, employment_type),
+             is_active = CASE WHEN ${p.reopensRecord} THEN true ELSE is_active END,
+             employment_status = CASE WHEN ${p.reopensRecord} THEN 'active' ELSE employment_status END,
+             exit_date = CASE WHEN ${p.reopensRecord} THEN NULL ELSE exit_date END,
+             last_working_day = CASE WHEN ${p.reopensRecord} THEN NULL ELSE last_working_day END,
              updated_at = NOW()
        WHERE id = ${p.employeeId}::uuid
       RETURNING id`));
     if (!wrote.length) {
       return { ok: false, error: 'That employee record no longer exists, so the promotion was not applied.' };
+    }
+    // A FIXED-TERM ROLE THAT FOLLOWS (a further internship, a contract) starts a NEW completion term
+    // ending on the date HR gave. Never fatal: the designation change above already stands.
+    if (p.newEndDate || p.reopensRecord) {
+      try {
+        const { startNewTerm } = await import('@/lib/hr/completion-engine');
+        await startNewTerm(p.employeeId, p.newEndDate, actorUserId);
+      } catch (e: any) {
+        logMoveFail('applyApprovedPromotion.newTerm', e);
+      }
     }
 
     await db.execute(sql`
@@ -1499,7 +1572,8 @@ async function applyApprovedPromotion(p: PromotionRow, actorUserId: string | nul
       diff: {
         employeeId: p.employeeId, kind: p.kind, effectiveDate: p.effectiveDate,
         from: { designation: p.fromDesignation, grade: p.fromGrade },
-        to: { designation: p.toDesignation, grade: p.toGrade },
+        to: { designation: p.toDesignation, grade: p.toGrade, employmentType: p.toEmploymentType },
+        newEndDate: p.newEndDate, reopenedRecord: p.reopensRecord,
         workflowInstanceId: p.workflowInstanceId,
       },
     });

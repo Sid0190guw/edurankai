@@ -470,6 +470,7 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'SAMARTH X progress', table: 'samarth_x_progress', owner: 'src/lib/samarth/schema.ts' },
   // Absent, /admin/hr/documents cannot issue a letter and /verify/document/<serial> verifies nothing.
   { module: 'HR documents register', table: 'hr_issued_documents', owner: 'src/lib/hr/hr-documents-store.ts' },
+  { module: 'Additional roles', table: 'hr_additional_roles', owner: 'src/lib/hr/additional-roles.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

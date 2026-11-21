@@ -231,6 +231,25 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
     // drop the intent, flag the extra charge, and let an admin decide refund/credit
     // — never auto-touch money.
     const dupeEmail = String(d.email || intent.email || '').trim().toLowerCase();
+    // ONE ACTIVE APPLICATION PER PERSON, ACROSS ROLES (src/lib/reapply-eligibility.ts). Step 6 refuses
+    // a second one before payment; this is the backstop for an intent that was started before the
+    // first application existed and paid afterwards. The money is attached to the active application
+    // and flagged for a person to refund or credit, exactly like a same-role duplicate. The intent is
+    // KEPT, so the second application's details are not lost and can be raised once the first is
+    // decided.
+    {
+      const { activeApplicationFor } = await import('@/lib/reapply-eligibility');
+      const act = await activeApplicationFor({ userId: userIdSafe, email: dupeEmail });
+      if (act && (!roleIdSafe || act.roleId !== String(roleIdSafe))) {
+        await db.execute(sql`UPDATE payments SET reference_id = ${act.id}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
+        try {
+          const { sendPushToAdmins } = await import('@/lib/push');
+          const nm = ((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant';
+          await sendPushToAdmins({ type: 'duplicate_application_fee', title: 'Second application refused', body: nm + ' paid for another role while their application for ' + act.roleTitle + ' is still active. No second application was created; review the fee for refund or credit.', url: '/admin/applications/' + act.id, tag: 'second-app-' + orderId });
+        } catch (_) {}
+        return { applicationId: act.id, duplicate: true } as any;
+      }
+    }
     if (roleIdSafe && (userIdSafe || dupeEmail)) {
       // Match by user id OR email: guest applicants have no user id, and the
       // user-id-only guard let their duplicate rows through.

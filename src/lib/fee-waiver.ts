@@ -108,6 +108,16 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
     }
   } catch (_) { appNumSafe = null; }   // nullable column — better null than a blown insert
   const dupeEmail = String(d.email || intent.email || '').trim().toLowerCase();
+  // ONE ACTIVE APPLICATION PER PERSON, ACROSS ROLES. No second application is created while another
+  // is still being decided; the intent stays, so nothing the applicant wrote is lost.
+  {
+    const { activeApplicationFor } = await import('@/lib/reapply-eligibility');
+    const act = await activeApplicationFor({ userId: userIdSafe, email: dupeEmail });
+    if (act && (!roleIdSafe || act.roleId !== String(roleIdSafe))) {
+      console.error('[fee-waiver] refused a second active application for intent', intent.id, '- active application', act.id);
+      return null;
+    }
+  }
   if (roleIdSafe && (userIdSafe || dupeEmail)) {
     const dupe = rows(await db.execute(sql`
       SELECT id FROM applications
