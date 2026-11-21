@@ -357,6 +357,9 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // SAMARTH content pages: no database read, no form, the same bytes for everyone. The form pages
   // (/samarth/register, /samarth/partners, /samarth/x/apply) and every private page stay dynamic.
   '/samarth', '/samarth/industry', '/samarth/government', '/samarth/engineering', '/samarth/consultancy', '/samarth/services', '/samarth/x',
+  // Search-discovery pages (static catalogues). /samarth/start is NOT here: it renders a result from
+  // its query string. /samarth/insights reads the database and stays dynamic.
+  '/samarth/for', '/samarth/industries', '/samarth/questions', '/samarth/international',
 ]);
 function isPublicCacheable(path: string): boolean {
   if (!path) return false;
@@ -371,6 +374,8 @@ function isPublicCacheable(path: string): boolean {
   if (/^\/products\/[^/]+$/.test(path)) return true;
   // SAMARTH capability pages, rendered from a static catalogue.
   if (/^\/samarth\/services\/[a-z0-9-]+$/.test(path)) return true;
+  // SAMARTH client pathways, rendered from a static list.
+  if (/^\/samarth\/for\/[a-z-]+$/.test(path)) return true;
   return false;
 }
 

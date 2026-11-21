@@ -274,7 +274,7 @@ export const TOPICS: readonly Topic[] = [
     deliverables: ['Plant assessment with measured losses', 'Transformation roadmap', 'Pilot system and results', 'Training and maintenance procedures'],
     boundaries: ['Gains are reported as measured on your line, not as industry averages.', 'Equipment purchases are quoted separately.'],
     faq: [
-      { q: 'We are a small manufacturer. Is this for us?', a: 'Yes. The approach starts with the single biggest loss on one line, which is affordable at any size.' },
+      { q: 'We are a small manufacturer. Is this for us?', a: 'Yes. The approach starts with the single biggest loss on one line, so the first step stays small whatever the size of the plant.' },
       { q: 'How long does a pilot take?', a: 'It depends on the line and the data available. The consultation produces a realistic estimate before anything is quoted.' },
     ],
     related: ['industrial-automation', 'robotics', 'intelligent-infrastructure'],
@@ -298,15 +298,15 @@ export const TOPICS: readonly Topic[] = [
   {
     slug: 'enterprise-software',
     title: 'Enterprise software',
-    description: 'Web, mobile and enterprise applications, SaaS platforms, ERP and CRM, APIs and data engineering, built to be owned and maintained by the client.',
-    lead: 'From a website to an enterprise platform, software is only finished when the organisation that owns it can run, change and secure it. SAMARTH builds with that handover in mind from the first week.',
+    description: 'Enterprise applications, SaaS platforms, ERP and CRM, integration and data engineering for organisations whose teams share one system.',
+    lead: 'Enterprise software is the system several teams depend on at once. It is only finished when the organisation that owns it can run, change and secure it, so SAMARTH builds with that handover in mind from the first week.',
     problems: ['Off-the-shelf tools that fit badly', 'Spreadsheets doing the job of a system', 'Several systems holding conflicting versions of the truth', 'A vendor nobody can replace'],
-    scope: ['Websites and web applications', 'Mobile applications', 'Enterprise software and SaaS platforms', 'ERP and CRM implementation and integration', 'API infrastructure', 'Data engineering and integration'],
+    scope: ['Enterprise applications and internal platforms', 'SaaS platforms', 'ERP and CRM implementation and integration', 'Workflow and approval systems across teams', 'API infrastructure and system integration', 'Data engineering and integration'],
     approach: [DISCOVERY_STEP, { step: 'Requirements and design', detail: 'Users, workflows, data and integrations are documented and agreed.' }, { step: 'Iterative delivery', detail: 'Working software in short increments, reviewed with your team.' }, QUOTE_STEP],
     deliverables: ['Source code and deployment configuration', 'Technical and user documentation', 'Automated tests', 'Handover and training'],
     boundaries: ['Licensing and ownership of code are set in each contract.', 'Hosting costs are your own unless the quotation states otherwise.'],
     faq: [
-      { q: 'Can you take on something as small as a website?', a: 'Yes. Projects of any size start the same way: registration, the booking fee and a consultation call.' },
+      { q: 'Is this the right page for a website or a small app?', a: 'Probably not. See the Websites page or the Web and mobile applications page; enterprise software is for systems that several teams share. Every project, of any size, starts with the same consultation.' },
       { q: 'Will we be locked in?', a: 'Systems are built on open standards where possible, documented, and handed over so another team could maintain them.' },
     ],
     related: ['ai-engineering', 'technology-consultancy', 'intelligent-systems'],
@@ -423,6 +423,150 @@ export const TOPICS: readonly Topic[] = [
     ],
     related: ['intelligent-infrastructure', 'industrial-automation', 'data-centres'],
   },
+  {
+    slug: 'websites',
+    title: 'Websites',
+    description: 'Business and institutional websites: structure, content, design, accessibility, search-ready pages and a handover you can run yourself.',
+    lead: 'A website is often the first thing a customer, a student or a funder sees. It has to say clearly what you do, load quickly on a phone, be found in search, and be easy for your own team to keep up to date.',
+    problems: ['An old site nobody on the team can edit', 'Pages that load slowly on a phone', 'Enquiries that never arrive because the form is broken or buried', 'A site that does not appear when people search for what you do'],
+    scope: ['Site structure and page plan', 'Copy and content guidance for each page', 'Design and accessible, mobile-first build', 'Search-ready pages: titles, descriptions, structured data and a sitemap', 'Contact, enquiry and booking forms', 'Hosting set-up and handover to your team'],
+    approach: [DISCOVERY_STEP, { step: 'Page plan', detail: 'Agree who the site is for, which pages it needs and what each page must make the visitor do.' }, { step: 'Build and review', detail: 'Pages built and reviewed with you in short rounds, then checked on phones and for accessibility.' }, QUOTE_STEP],
+    deliverables: ['A live website on your own domain', 'Editing guide for your team', 'Accessibility and speed check results', 'Access to every account and file'],
+    boundaries: ['Domain names and hosting are registered in your name and paid by you unless the quotation says otherwise.', 'No promise of a search ranking: search engines decide that.'],
+    faq: [
+      { q: 'Can a small business or an individual ask for a simple site?', a: 'Yes. A site of a few pages is quoted as one fixed-scope assignment after the consultation.' },
+      { q: 'Will we be able to update it ourselves?', a: 'That is part of the brief. The handover includes an editing guide and access to everything.' },
+    ],
+    related: ['web-and-mobile-applications', 'business-process-automation', 'technology-consultancy'],
+  },
+  {
+    slug: 'web-and-mobile-applications',
+    title: 'Web and mobile applications',
+    description: 'Custom web applications, customer portals and mobile apps, from a first version to a maintained product, with source code you own.',
+    lead: 'When a spreadsheet, a form tool or an off-the-shelf product no longer fits how you work, a custom application can. The aim is the smallest application that does the job well, built so it can grow.',
+    problems: ['Customers or staff juggling several tools for one task', 'An off-the-shelf product that forces the wrong process', 'An app idea with no clear first version', 'An existing app that is slow, insecure or impossible to change'],
+    scope: ['Customer and partner portals', 'Internal tools and dashboards', 'Mobile applications', 'Booking, ordering and payment flows', 'APIs and integrations with the systems you already use', 'Maintenance and support after launch'],
+    approach: [DISCOVERY_STEP, { step: 'First-version scope', detail: 'Define the smallest version that is genuinely useful, and what can wait.' }, { step: 'Build in increments', detail: 'Working software every few weeks, reviewed with your team and tested on real devices.' }, QUOTE_STEP],
+    deliverables: ['Working application in your environment', 'Source code and deployment configuration', 'Automated tests and documentation', 'Handover and, if you want it, a support agreement'],
+    boundaries: ['App-store accounts and hosting are held in your name.', 'Ownership and licensing of the code are set in each contract.'],
+    faq: [
+      { q: 'How is an application priced?', a: 'After the consultation, a defined first version is quoted at a fixed price, and later phases are quoted separately. You can stop after any phase.' },
+      { q: 'Can you take over an app someone else built?', a: 'Often, after a short technical review of the code and hosting. The review is quoted on its own.' },
+    ],
+    related: ['mvp-development', 'enterprise-software', 'cloud-and-modernisation'],
+  },
+  {
+    slug: 'mvp-development',
+    title: 'MVP and product development',
+    description: 'Product discovery, prototypes and minimum viable products for founders and startups, built to test the idea and to grow if it works.',
+    lead: 'A first product should answer one question: will people use it? Building more than that before you know is how money and months disappear. SAMARTH helps founders decide what to build first, then builds it properly.',
+    problems: ['An idea with too many features for a first version', 'A prototype that cannot become a real product', 'Technical choices made before the problem is understood', 'No technical co-founder to judge what is feasible'],
+    scope: ['Product discovery and problem definition', 'Clickable prototypes for user testing', 'Minimum viable product build', 'Architecture that can scale if the product works', 'Analytics to see how the product is used', 'Technical due diligence for investors'],
+    approach: [DISCOVERY_STEP, { step: 'Discovery', detail: 'Who the user is, what they do today, and the one thing the first version must prove.' }, { step: 'Prototype, then build', detail: 'Test the idea cheaply first; build the first version once it holds up.' }, QUOTE_STEP],
+    deliverables: ['Product brief and first-version scope', 'Prototype or working first version', 'Source code and architecture notes you own', 'A plan for the next phase'],
+    boundaries: ['SAMARTH does not take equity for paid work. Any equity arrangement exists only through SAMARTH X, in writing.', 'Product and market decisions stay with the founders.'],
+    faq: [
+      { q: 'We have no technical co-founder. Can you still help?', a: 'Yes. Many founders start with a focused consultation to test feasibility before committing to a build.' },
+      { q: 'Is this the same as SAMARTH X?', a: 'No. MVP development is a paid engagement. SAMARTH X is a separate, selective programme with no fee.' },
+    ],
+    related: ['web-and-mobile-applications', 'ai-engineering', 'technology-consultancy'],
+  },
+  {
+    slug: 'business-process-automation',
+    title: 'Business process automation',
+    description: 'Automating repetitive work: approvals, document handling, data entry, reporting and handovers between teams, for organisations of any size.',
+    lead: 'Most organisations lose hours every week to copying data between systems, chasing approvals and building the same report again. Automation removes that work while keeping a person in charge of the decisions.',
+    problems: ['Staff re-typing the same data into several systems', 'Approvals that stall in inboxes', 'Monthly reports assembled by hand', 'Errors from manual handovers between teams'],
+    scope: ['Process mapping and automation opportunities', 'Workflow and approval systems', 'Document intake and processing', 'Integrations between existing tools', 'Automated reporting', 'AI-assisted steps with human review where judgement is needed'],
+    approach: [DISCOVERY_STEP, { step: 'Map the process', detail: 'Follow one process end to end and measure where the time goes.' }, { step: 'Automate one process first', detail: 'Prove the saving on one process before automating the next.' }, QUOTE_STEP],
+    deliverables: ['Process map with measured time and errors', 'Working automation for the agreed process', 'Runbook for when something fails', 'Training for the people who use it'],
+    boundaries: ['Steps that affect people, money or compliance keep a human approval.', 'Savings are reported as measured in your organisation, not estimated from averages.'],
+    faq: [
+      { q: 'We are a small team. Is automation worth it for us?', a: 'Often it matters most for small teams. The consultation identifies whether one process is worth automating, and if it is not, says so.' },
+      { q: 'Do we have to replace our current software?', a: 'Usually not. Most automation connects the tools you already use.' },
+    ],
+    related: ['ai-engineering', 'enterprise-software', 'data-and-analytics'],
+  },
+  {
+    slug: 'cloud-and-modernisation',
+    title: 'Cloud migration and modernisation',
+    description: 'Moving systems to the cloud or a better-run server, and modernising legacy software so it is secure, maintainable and sensible to run.',
+    lead: 'Old systems keep organisations running long after anyone remembers how they work. Modernisation is done in steps, with the system kept running throughout, so the risk stays small and every step pays for itself.',
+    problems: ['A legacy system only one person understands', 'Hosting costs that keep rising', 'Outages with no clear cause', 'Software that cannot be patched or upgraded'],
+    scope: ['Assessment of current systems and hosting', 'Cloud, hybrid or on-premise options compared', 'Step-by-step migration plans', 'Refactoring and replacement of legacy components', 'Backups, monitoring and disaster recovery', 'Cost reviews after migration'],
+    approach: [DISCOVERY_STEP, { step: 'Assessment', detail: 'Inventory of systems, dependencies, data and costs, with the risks of each.' }, { step: 'Migrate in steps', detail: 'Move or modernise one part at a time, with a tested way back at each step.' }, QUOTE_STEP],
+    deliverables: ['Current-state assessment', 'Migration or modernisation plan', 'Migrated or modernised systems', 'Operating documentation and recovery tests'],
+    boundaries: ['Cloud and licence costs are your own unless the quotation says otherwise.', 'Data residency rules of your jurisdiction are followed.'],
+    faq: [
+      { q: 'Is moving to the cloud always cheaper?', a: 'No. Sometimes it is not, and the assessment says so plainly with the numbers.' },
+      { q: 'Can our system stay online during the move?', a: 'That is the default goal. Where a short pause is unavoidable, it is planned and agreed in advance.' },
+    ],
+    related: ['enterprise-software', 'cybersecurity-architecture', 'data-centres'],
+  },
+  {
+    slug: 'data-and-analytics',
+    title: 'Data platforms and analytics',
+    description: 'Data pipelines, warehouses, dashboards and forecasting that let a business, institution or department see what is happening and act on it.',
+    lead: 'Most organisations already hold the data they need, spread across systems that do not talk to each other. A data platform brings it together once, so reports stop being built by hand and decisions rest on numbers people trust.',
+    problems: ['Different teams reporting different numbers', 'Reports assembled by hand every month', 'Data that exists but cannot be queried', 'Forecasts nobody believes'],
+    scope: ['Data audit and source mapping', 'Pipelines and data integration', 'Data warehouse or lakehouse design', 'Dashboards and self-service reporting', 'Forecasting and predictive analytics', 'Data quality, access control and governance'],
+    approach: [DISCOVERY_STEP, { step: 'Decisions first', detail: 'Start from the decisions people need to make, then find the data they need.' }, { step: 'One trusted report', detail: 'Deliver one report everyone agrees on before widening the platform.' }, QUOTE_STEP],
+    deliverables: ['Source map and data model', 'Working pipelines and dashboards', 'Data quality checks', 'Documentation and training'],
+    boundaries: ['Personal data is processed under the data-protection law that applies to you.', 'Forecast accuracy is reported as tested on held-out data.'],
+    faq: [
+      { q: 'Do we need a large data team for this?', a: 'No. Many platforms are run by one analyst once they are built and documented.' },
+      { q: 'Which tools do you use?', a: 'Whatever fits your skills, budget and data. Open, widely supported tools are preferred, so you are not tied to one vendor.' },
+    ],
+    related: ['intelligent-systems', 'business-process-automation', 'ai-engineering'],
+  },
+  {
+    slug: 'cybersecurity-architecture',
+    title: 'Security architecture and review',
+    description: 'Security design and review for applications and infrastructure: access control, data protection, threat modelling and remediation plans.',
+    lead: 'Security problems cost least to fix in the design and most after an incident. SAMARTH reviews how systems are built and run, and turns findings into a prioritised plan your team can carry out.',
+    problems: ['Unclear who can access which data', 'Shared accounts and passwords', 'No record of who changed what', 'A security questionnaire from a customer that nobody can answer'],
+    scope: ['Architecture and access-control review', 'Threat modelling of applications and data flows', 'Authentication and multi-factor design', 'Audit logging and monitoring design', 'Data protection and retention design', 'Prioritised remediation plans'],
+    approach: [DISCOVERY_STEP, { step: 'Review', detail: 'Architecture, configuration and access are reviewed against the risks that matter to you.' }, { step: 'Remediation plan', detail: 'Findings ranked by risk and effort, with fixes your team can make or we can make under contract.' }, QUOTE_STEP],
+    deliverables: ['Review report with ranked findings', 'Threat model', 'Remediation plan', 'Re-review of fixed items'],
+    boundaries: ['Formal certification audits and penetration tests that must be signed by an accredited body are arranged through qualified partners.', 'Testing is done only on systems you own or are authorised to test, in writing.'],
+    faq: [
+      { q: 'Are you a certification body?', a: 'No. SAMARTH reviews and designs. Where a certificate from an accredited auditor is required, it is arranged through a qualified partner.' },
+      { q: 'Can you help us answer a customer\'s security questionnaire?', a: 'Yes, by establishing what is actually in place and what needs to change before the answers are written.' },
+    ],
+    related: ['cloud-and-modernisation', 'enterprise-software', 'government-digital-infrastructure'],
+  },
+  {
+    slug: 'education-technology',
+    title: 'Education and institutional systems',
+    description: 'Systems for schools, colleges and universities: learning platforms, admissions, examinations, records, research management and campus operations.',
+    lead: 'EduRankAI builds and runs its own learning, assessment and institutional platforms. SAMARTH brings that experience to schools, colleges and universities that need systems which fit how teaching, administration and research actually run.',
+    problems: ['Admissions, fees, records and examinations in separate systems', 'Learning platforms nobody uses', 'Research administration done on paper and email', 'Reports to regulators assembled by hand'],
+    scope: ['Learning management and course delivery', 'Admissions, enrolment and student records', 'Examination and assessment systems with human review', 'Research administration and management systems', 'Institutional ERP and integration', 'Digital campus and identity systems'],
+    approach: [DISCOVERY_STEP, { step: 'Institution assessment', detail: 'Map how teaching, administration and research run today, and which systems hold what.' }, { step: 'Phased roadmap', detail: 'Start with the system that removes the most manual work, then integrate the rest in phases.' }, QUOTE_STEP],
+    deliverables: ['Assessment and roadmap', 'Configured or built systems', 'Data migration from existing records', 'Training for staff and faculty'],
+    boundaries: ['Academic decisions, grades and credentials remain the institution\'s own. Automated assessment is advisory and a person decides.', 'Student data is handled under the law that applies to the institution.'],
+    faq: [
+      { q: 'We are a single school, not a university. Can you help?', a: 'Yes. Scope follows the size of the institution, and a school often starts with one system.' },
+      { q: 'Does EduRankAI award degrees through this?', a: 'No. EduRankAI is a technology company. Credentials are awarded by institutions and accredited partners, never by SAMARTH.' },
+    ],
+    related: ['research-infrastructure', 'data-and-analytics', 'ai-engineering'],
+  },
+  {
+    slug: 'applied-research',
+    title: 'Applied research and scientific computing',
+    description: 'Research consultancy, simulation, modelling and scientific software for laboratories, universities and companies turning research into products.',
+    lead: 'Applied research sits between a promising result and a working product. SAMARTH helps research teams and companies frame the question, build the models and software, and decide what the evidence actually supports.',
+    problems: ['A research result that has never been tested outside the lab', 'Simulation code nobody can maintain', 'Computing that limits what questions can be asked', 'A company that needs research capacity it does not have'],
+    scope: ['Research problem framing and feasibility', 'Simulation and computational modelling', 'Scientific and research software engineering', 'Machine learning for research data', 'Reproducible pipelines and documentation', 'Research-to-product assessment'],
+    approach: [DISCOVERY_STEP, { step: 'Research plan', detail: 'The question, the method, the data and what result would change a decision.' }, { step: 'Build and test', detail: 'Models and software developed against agreed tests, with results reported including their uncertainty.' }, QUOTE_STEP],
+    deliverables: ['Research plan', 'Models, code and data pipelines', 'Results with stated uncertainty', 'Documentation for reproduction'],
+    boundaries: ['Results are reported as found, including negative results.', 'Authorship and intellectual property are agreed in writing before work starts.'],
+    faq: [
+      { q: 'Can you work alongside our own researchers?', a: 'Yes. Most engagements are joint, with your team owning the research direction.' },
+      { q: 'Do you take on physical laboratory work?', a: 'Laboratory work is carried out through qualified partner laboratories where needed, as the contract states.' },
+    ],
+    related: ['research-infrastructure', 'technology-transfer', 'gpu-computing'],
+  },
 ];
 
 export function topicBySlug(slug: unknown): Topic | null {
@@ -441,3 +585,92 @@ export const CONSULTATION_PROCESS: readonly { step: string; detail: string }[] =
 
 export const AI_ASSISTANCE_NOTICE =
   'AI may help you complete your registration and describe your requirements. It is not a consultant: it gives no professional advice, makes no commitments on SAMARTH\'s behalf, and every consultation, recommendation and commercial decision is made by a human SAMARTH consultant.';
+
+// -------------------------------------------------------------------------------------------------
+// WHO EACH CAPABILITY IS FOR, AND HOW IT IS BOUGHT (universal market reach)
+// -------------------------------------------------------------------------------------------------
+//
+// SAMARTH serves people and organisations of every size. Each capability states who it suits, what
+// to prepare, how an engagement can be structured, how it is priced and who does the work, so a
+// small business or an individual can see a way in without reading enterprise language. Pricing
+// statements describe the MODEL only: the consultation booking fee is configured per category and
+// currency (fees.ts), packages carry their published prices (pricing.ts), and everything else is
+// quoted. No amount is stated here.
+
+export type SegmentId = 'individuals' | 'startups' | 'small-businesses' | 'growing-companies' | 'enterprises' | 'institutions' | 'nonprofits' | 'government';
+export type TopicGroup = 'advice' | 'build' | 'ai' | 'industry' | 'infrastructure' | 'public';
+export type EngagementId = 'consultation' | 'focused' | 'fixed_scope' | 'phased' | 'milestones' | 'support' | 'package' | 'contract';
+
+export const TOPIC_GROUPS: readonly { id: TopicGroup; title: string; lead: string }[] = [
+  { id: 'build', title: 'Software, cloud and security', lead: 'Websites, applications, first products, enterprise systems, cloud and security.' },
+  { id: 'ai', title: 'AI, data and automation', lead: 'AI systems, automation of repetitive work, data platforms and decision support.' },
+  { id: 'advice', title: 'Consulting and strategy', lead: 'Independent advice, assessments, roadmaps and technology transfer.' },
+  { id: 'industry', title: 'Industry and manufacturing', lead: 'Automation, robotics and transformation for plants and industrial operations.' },
+  { id: 'infrastructure', title: 'Infrastructure, computing and energy', lead: 'GPU computing, data centres, intelligent facilities and energy technology.' },
+  { id: 'public', title: 'Government, education and research', lead: 'Public digital infrastructure, institutional systems and research capability.' },
+];
+
+/** How an engagement can be structured. Each is something the engagement records support today. */
+export const ENGAGEMENT_OPTIONS: readonly { id: EngagementId; title: string; detail: string }[] = [
+  { id: 'consultation', title: 'A consultation only', detail: 'Register, pay the booking fee shown for your category and currency, and talk to a human consultant. Nothing more is bought unless you choose it.' },
+  { id: 'focused', title: 'Focused consultancy', detail: 'One defined question answered in writing, at the published general-consultancy price.' },
+  { id: 'fixed_scope', title: 'Fixed-scope assignment', detail: 'One clearly defined deliverable, quoted at a fixed price after the consultation.' },
+  { id: 'phased', title: 'Phased delivery', detail: 'Discovery first, then each phase quoted and approved separately. You can stop after any phase.' },
+  { id: 'milestones', title: 'Milestone payments', detail: 'Payment tied to agreed, checkable milestones written into the quotation.' },
+  { id: 'support', title: 'Maintenance and support', detail: 'A recurring agreement for maintenance, operations or advice after delivery.' },
+  { id: 'package', title: 'Consultancy package', detail: 'An assessment and roadmap from the published package table, chosen to fit your category and size.' },
+  { id: 'contract', title: 'Institutional or government contract', detail: 'Delivered under your procurement, approval and contracting rules, with payment against invoice where required.' },
+];
+
+export interface TopicProfile {
+  group: TopicGroup;
+  /** Who it usually suits. Never a restriction: anyone may ask about anything. */
+  audiences: SegmentId[];
+  /** What to have ready before the consultation. Documents are shared as links, never uploaded. */
+  prepare: string[];
+  engagement: EngagementId[];
+  /** How it is priced, as a model. Never an amount. */
+  commercial: string;
+  /** Who does the work. Roles, not named people or claimed credentials. */
+  team: string;
+}
+
+const PRICED_AFTER_CONSULTATION = 'The consultation booking fee is fixed for your applicant category and currency and shown before you pay. Any work after the call is quoted separately';
+
+export const TOPIC_PROFILES: Readonly<Record<string, TopicProfile>> = {
+  'technology-consultancy': { group: 'advice', audiences: ['individuals', 'startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The question or decision in a few sentences', 'What you use today and roughly what it costs', 'Any deadline, budget or rule you must work within'], engagement: ['consultation', 'focused', 'package'], commercial: PRICED_AFTER_CONSULTATION + '. A focused consultancy or a published package follows only if you choose it, at its published price.', team: 'SAMARTH consultants with software, AI and engineering backgrounds.' },
+  'ai-engineering': { group: 'ai', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['The task you want AI to help with', 'A few examples of the data or documents involved, as links', 'Who checks the result today and how'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A defined pilot is usually a fixed-scope assignment; a production rollout is quoted in phases with milestone payments.', team: 'AI and software engineers from EduRankAI research and engineering.' },
+  'intelligent-systems': { group: 'ai', audiences: ['growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['The decisions the system should inform', 'Where the relevant data is held', 'Who acts on the output and how quickly'], engagement: ['consultation', 'phased', 'milestones', 'support'], commercial: PRICED_AFTER_CONSULTATION + ', usually in phases: decision mapping, a first model, then rollout.', team: 'AI, data and software engineers, with domain specialists where the decisions need them.' },
+  'industrial-automation': { group: 'industry', audiences: ['small-businesses', 'growing-companies', 'enterprises'], prepare: ['A description of the process and the equipment', 'Where downtime, waste or safety exposure occurs', 'Site photos or drawings, shared as links'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones'], commercial: PRICED_AFTER_CONSULTATION + '. The site survey and the pilot are quoted on their own; hardware is quoted separately.', team: 'SAMARTH engineers, with qualified site partners for installation and safety-critical work.' },
+  'manufacturing-transformation': { group: 'industry', audiences: ['small-businesses', 'growing-companies', 'enterprises'], prepare: ['What the plant makes and its main lines', 'The losses you already know about', 'Any production data you collect, even on paper'], engagement: ['consultation', 'package', 'phased', 'milestones'], commercial: PRICED_AFTER_CONSULTATION + '. A plant assessment can be a published package; pilots and rollouts are quoted per phase.', team: 'SAMARTH engineers with manufacturing, automation and computer-vision experience, and selected partners for equipment.' },
+  'government-digital-infrastructure': { group: 'public', audiences: ['government'], prepare: ['The department, the level of government and the authorised representative', 'The procurement route and any approvals already in place', 'The services or systems concerned'], engagement: ['consultation', 'contract', 'phased'], commercial: 'Government applicants pay the same consultation booking fee, against an invoice where their rules require it. Projects are quoted individually under the contracting body\'s procurement rules.', team: 'SAMARTH consultants and engineers, with partners selected on the record for any part of the work.' },
+  'enterprise-software': { group: 'build', audiences: ['growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['The teams and workflows the system must serve', 'The systems it must connect to', 'Your security and hosting requirements'], engagement: ['consultation', 'phased', 'milestones', 'support'], commercial: PRICED_AFTER_CONSULTATION + ', in phases with milestone payments, and a support agreement after go-live if you want one.', team: 'Software engineers, architects and testers from EduRankAI engineering.' },
+  'gpu-computing': { group: 'infrastructure', audiences: ['startups', 'enterprises', 'institutions', 'government'], prepare: ['The workloads you expect to run', 'Data volumes and where the data lives', 'Power, space and budget constraints'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A workload study is a fixed-scope assignment; hardware is bought by you or under a separate quotation.', team: 'Engineers who build and run AI computing for EduRankAI research.' },
+  'data-centres': { group: 'infrastructure', audiences: ['enterprises', 'institutions', 'government'], prepare: ['Required capacity and growth', 'Candidate sites and their power and connectivity', 'Security and data-residency rules'], engagement: ['consultation', 'phased', 'milestones', 'contract'], commercial: PRICED_AFTER_CONSULTATION + ', starting with feasibility; construction is quoted by licensed contractors.', team: 'SAMARTH architects and coordinators, with licensed construction and electrical partners.' },
+  'research-infrastructure': { group: 'public', audiences: ['institutions', 'government', 'nonprofits'], prepare: ['The research groups and their workloads', 'Data volumes and how long data must be kept', 'Funding constraints and timelines'], engagement: ['consultation', 'fixed_scope', 'phased', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. A needs survey is a fixed-scope assignment; capacity is acquired by the institution.', team: 'Engineers who run research computing, with institutional partners where needed.' },
+  'technology-transfer': { group: 'advice', audiences: ['startups', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['What the technology is and who owns it', 'Where it has been tested so far', 'What you want to do with it'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. Due diligence is usually a fixed-scope assignment; legal work is done by qualified lawyers.', team: 'SAMARTH consultants with research and engineering backgrounds, and qualified lawyers for agreements.' },
+  robotics: { group: 'industry', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions'], prepare: ['The task and how it is done today', 'Cycle times, part variety and volumes', 'Photos or video of the task, shared as links'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones'], commercial: PRICED_AFTER_CONSULTATION + '. Feasibility and proof of concept come before any cell is bought.', team: 'Robotics and vision engineers, with integration partners for equipment.' },
+  'intelligent-infrastructure': { group: 'infrastructure', audiences: ['enterprises', 'institutions', 'government'], prepare: ['The site or campus and its current systems', 'What you want to measure or control', 'Budget and timeline'], engagement: ['consultation', 'phased', 'milestones', 'contract', 'support'], commercial: PRICED_AFTER_CONSULTATION + ', across the lifecycle in phases; construction work is quoted by licensed contractors.', team: 'SAMARTH architects and engineers, with licensed contractors for construction and electrical work.' },
+  'energy-technology': { group: 'infrastructure', audiences: ['small-businesses', 'enterprises', 'institutions', 'government'], prepare: ['Energy bills or consumption data', 'Sites and roof or land available', 'Any regulatory approvals already held'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. An energy assessment is a fixed-scope assignment; regulated work goes through licensed partners.', team: 'SAMARTH engineers, with licensed and authorised partners for any regulated scope.' },
+  websites: { group: 'build', audiences: ['individuals', 'startups', 'small-businesses', 'nonprofits', 'institutions'], prepare: ['Who the site is for and what visitors should do', 'Your logo, photos and existing text, shared as links', 'Your domain name, if you already have one'], engagement: ['consultation', 'fixed_scope', 'support'], commercial: PRICED_AFTER_CONSULTATION + ', usually as one fixed-scope assignment. Hosting and the domain are paid by you.', team: 'Web designers and engineers from EduRankAI engineering.' },
+  'web-and-mobile-applications': { group: 'build', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits'], prepare: ['Who will use it and what they do today', 'The tools it must connect to', 'Examples of screens or apps you like, as links'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A first version is a fixed-scope assignment; later phases are quoted one at a time.', team: 'Software engineers and designers from EduRankAI engineering.' },
+  'mvp-development': { group: 'build', audiences: ['individuals', 'startups'], prepare: ['The problem and who has it', 'What you have learned from potential users', 'Your budget and timeline for a first version'], engagement: ['consultation', 'focused', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. Discovery or a prototype can be a fixed-scope assignment before any full build is quoted.', team: 'Product engineers and designers from EduRankAI engineering.' },
+  'business-process-automation': { group: 'ai', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['One process you want automated, step by step', 'The tools used in that process', 'How long it takes and how often it goes wrong'], engagement: ['consultation', 'fixed_scope', 'phased', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. Automating one process is usually a fixed-scope assignment; more processes follow as separate phases.', team: 'Software and automation engineers from EduRankAI engineering.' },
+  'cloud-and-modernisation': { group: 'build', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['A list of your systems and where they run', 'Current hosting and licence costs', 'Known outages or limits'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. The assessment is a fixed-scope assignment; migration is quoted step by step.', team: 'Infrastructure and software engineers from EduRankAI engineering.' },
+  'data-and-analytics': { group: 'ai', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The decisions or reports that matter most', 'Where the data lives today', 'Who will use the dashboards'], engagement: ['consultation', 'fixed_scope', 'phased', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A first trusted report is a fixed-scope assignment; the platform grows in phases.', team: 'Data engineers and analysts from EduRankAI engineering.' },
+  'cybersecurity-architecture': { group: 'build', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['Your systems and who uses them', 'Any security requirement from a customer or regulator', 'Incidents you know about'], engagement: ['consultation', 'fixed_scope', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A review is a fixed-scope assignment; fixes are quoted separately if you want us to make them.', team: 'Security-minded software and infrastructure engineers, with accredited partners for formal audits.' },
+  'education-technology': { group: 'public', audiences: ['institutions', 'government', 'nonprofits'], prepare: ['How admissions, teaching, examinations and records run today', 'The systems already in use', 'Regulatory reporting you must produce'], engagement: ['consultation', 'package', 'phased', 'milestones', 'support', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. An institution assessment can be a published package; systems are delivered in phases, under contract where your rules require it.', team: 'Engineers who build EduRankAI\'s own learning and assessment platforms.' },
+  'applied-research': { group: 'public', audiences: ['individuals', 'startups', 'growing-companies', 'enterprises', 'institutions'], prepare: ['The research question and what decision it informs', 'Existing data, code or papers, shared as links', 'Constraints on time, data and publication'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A feasibility study is a fixed-scope assignment; longer research is quoted in phases.', team: 'Researchers and research software engineers from EduRankAI research.' },
+};
+
+export function topicProfile(slug: unknown): TopicProfile | null {
+  return TOPIC_PROFILES[String(slug || '')] || null;
+}
+
+export function topicsInGroup(group: TopicGroup): Topic[] {
+  return TOPICS.filter((t) => TOPIC_PROFILES[t.slug]?.group === group);
+}
+
+export function engagementOption(id: EngagementId): { id: EngagementId; title: string; detail: string } | undefined {
+  return ENGAGEMENT_OPTIONS.find((e) => e.id === id);
+}

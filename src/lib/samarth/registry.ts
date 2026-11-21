@@ -90,9 +90,19 @@ export const MODULES: readonly SamarthModule[] = [
   },
   {
     id: '11', name: 'Global SEO, GEO and content discovery', status: 'partial', release: 7, dependsOn: ['02'],
-    built: ['Fourteen capability pages with original content and FAQ structured data', 'Canonical URLs, sitemap entries, breadcrumbs, organisation and service data'],
-    pending: ['Translated pages and hreflang (none exist yet, so none are declared)', 'Search-console and webmaster verification (needs the owner\'s accounts)', 'Publications and case studies (none may be published until real and permitted)'],
-    surfaces: ['/samarth/services'],
+    built: [
+      'Twenty-three capability pages with who it suits, what to prepare, ways to engage, pricing model and FAQ',
+      'Seven client pathways (individuals to enterprises, institutions, non-profits) plus government',
+      'Industries hub, questions page (answer engine optimisation), international page',
+      'Starting-point recommender: smallest sufficient engagement, never the most expensive by default',
+      'Search architecture: every intent mapped to one page, with a cannibalisation check',
+      'Discovery dashboard: landings by channel and segment, conversions, imported search data, IndexNow',
+      'AI-visibility (GEO) register with a fixed question bank and method',
+      'Editorial insights with a named human review before publication',
+      'Canonical URLs, sitemap from one page list, breadcrumbs, organisation, service, FAQ and article data',
+    ],
+    pending: ['Translated pages and hreflang (none exist yet, so none are declared)', 'Search Console and webmaster verification and the first data import (needs the owner\'s accounts)', 'Reviewing and publishing the starter insights; case studies only once real and permitted', 'Making edurankai.in the primary domain so sitemap URLs stop redirecting (a Vercel setting)'],
+    surfaces: ['/samarth/services', '/samarth/for', '/samarth/start', '/samarth/questions', '/admin/samarth/discovery', '/admin/samarth/geo', '/admin/samarth/insights'],
   },
   {
     id: '12', name: 'Security, performance, accessibility and QA', status: 'partial', release: 8, dependsOn: ['01'],

@@ -249,3 +249,61 @@ CREATE TABLE IF NOT EXISTS samarth_x_progress (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS samarth_x_progress_idx ON samarth_x_progress (candidate_id, created_at);
+
+CREATE TABLE IF NOT EXISTS samarth_articles (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug           TEXT NOT NULL UNIQUE,
+  title          TEXT NOT NULL,
+  summary        TEXT,
+  body           TEXT NOT NULL DEFAULT '',
+  kind           TEXT NOT NULL DEFAULT 'guide',
+  audience       TEXT,
+  search_intent  TEXT,
+  related_topics JSONB,
+  sources        JSONB,
+  status         TEXT NOT NULL DEFAULT 'draft',
+  ai_assisted    BOOLEAN NOT NULL DEFAULT false,
+  author_name    TEXT,
+  author_role    TEXT,
+  created_by     UUID,
+  reviewer_name  TEXT,
+  reviewer_role  TEXT,
+  reviewed_by    UUID,
+  reviewed_at    TIMESTAMPTZ,
+  review_note    TEXT,
+  published_at   TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS samarth_articles_status_idx ON samarth_articles (status, published_at DESC);
+
+CREATE TABLE IF NOT EXISTS samarth_geo_checks (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  checked_on    DATE NOT NULL,
+  platform      TEXT NOT NULL,
+  query         TEXT NOT NULL,
+  segment       TEXT,
+  mentioned     BOOLEAN NOT NULL DEFAULT false,
+  cited         BOOLEAN NOT NULL DEFAULT false,
+  cited_url     TEXT,
+  accuracy      TEXT NOT NULL DEFAULT 'not_mentioned',
+  others_named  TEXT,
+  notes         TEXT,
+  recorded_by   UUID,
+  recorded_name TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS samarth_geo_checks_date_idx ON samarth_geo_checks (checked_on DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS samarth_search_imports (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source        TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  period_label  TEXT NOT NULL,
+  data          JSONB NOT NULL,
+  row_count     INT NOT NULL DEFAULT 0,
+  imported_by   UUID,
+  imported_name TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS samarth_search_imports_idx ON samarth_search_imports (kind, created_at DESC);

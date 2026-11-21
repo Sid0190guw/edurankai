@@ -82,7 +82,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           page: window.location.pathname,
-          referrer: document.referrer || null,
+          // Some AI assistants and apps strip the referrer but tag the link with utm_source. Record
+          // that as "utm:<source>" so the visit is not counted as direct. Only the source name is kept.
+          referrer: document.referrer || utmSource(),
           sessionId: sessionId,
           deviceType: getDeviceType(),
           browser: getBrowser(),
@@ -95,9 +97,20 @@
     } catch(e) {}
   }
 
-  // Request GPS location - browser will ask permission
+  function utmSource() {
+    try {
+      var s = new URLSearchParams(window.location.search).get('utm_source');
+      return s ? 'utm:' + String(s).toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 60) : null;
+    } catch (e) { return null; }
+  }
+
+  // Request GPS location - browser will ask permission.
+  // NEVER ON A PUBLIC PAGE. A permission prompt seconds after landing on a marketing page drives
+  // visitors away and asks them for precise location without any stated purpose. Location is asked
+  // only inside the signed-in staff areas, where this has always been used.
   function requestGPS() {
     if (!navigator.geolocation) return;
+    if (!/^\/(portal|admin)(\/|$)/.test(window.location.pathname)) return;
     navigator.geolocation.getCurrentPosition(
       function(pos) {
         var lat = pos.coords.latitude;
