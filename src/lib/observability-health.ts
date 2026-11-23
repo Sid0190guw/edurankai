@@ -474,6 +474,9 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // Absent, /admin/hr/documents cannot issue a letter and /verify/document/<serial> verifies nothing.
   { module: 'HR documents register', table: 'hr_issued_documents', owner: 'src/lib/hr/hr-documents-store.ts' },
   { module: 'Additional roles', table: 'hr_additional_roles', owner: 'src/lib/hr/additional-roles.ts' },
+  // Absent, /admin/courses/external cannot curate anything and /portal/courses/external shows nothing.
+  { module: 'External learning library', table: 'xl_resources', owner: 'src/lib/external-learning.ts' },
+  { module: 'External learning progress', table: 'xl_progress', owner: 'src/lib/external-learning.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

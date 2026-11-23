@@ -1,0 +1,114 @@
+---
+// /portal/courses/external - a learner's external learning library: the paths, cohorts, department
+// groups and communities offered to them, each resource opening on the provider's site, and their
+// own progress record here (src/lib/external-learning.ts). Excluded and disabled resources never
+// appear, and progress can be recorded only against resources this learner can see.
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { libraryFor, recordProgress, RESOURCE_KINDS, PATH_KINDS } from '@/lib/external-learning';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent('/portal/courses/external'));
+
+// Declared before the POST handler that reads them.
+const PAGE = '/portal/courses/external';
+const role = String(user.role || 'applicant');
+
+if (Astro.request.method === 'POST') {
+  let fd: FormData;
+  try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+  const get = (n: string) => String(fd.get(n) ?? '');
+  const state = get('state') === 'completed' ? 'completed' : 'started';
+  const r = await recordProgress(String(user.id), role, get('resource_id'), state, get('evidence_url'), get('note'));
+  const msg = r.ok ? (state === 'completed' ? 'Marked complete. The learning team will verify it.' : 'Marked as started.') : r.error;
+  return Astro.redirect(PAGE + '?msg=' + encodeURIComponent(msg) + '#r-' + get('resource_id'));
+}
+
+const msg = Astro.url.searchParams.get('msg') || '';
+const lib = await libraryFor(String(user.id), role);
+const paths = lib.ok ? lib.value : [];
+const kindLabel = (k: string) => RESOURCE_KINDS.find((x) => x.value === k)?.label || k;
+const pathKindLabel = (k: string) => PATH_KINDS.find((x) => x.value === k)?.label || k;
+const total = paths.reduce((n, p) => n + p.items.length, 0);
+const done = paths.reduce((n, p) => n + p.items.filter((i) => i.progress?.state === 'completed').length, 0);
+const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+---
+<BaseLayout title="Learning library" description="Courses and communities offered to you, with your progress." noindex={true}>
+  <main class="lib">
+    <a href="/portal/courses" class="back">Learning</a>
+    <h1>Learning library</h1>
+    <p class="lede">Courses, programmes and learner communities chosen for you. Each one opens on the provider's own site, where you sign in with your own account (creating one is free, and most courses can be audited without paying). Record your progress here so your team can see it.</p>
+    {msg && <div class="flash" role="status">{msg}</div>}
+    {!lib.ok && <div class="flash warn">{lib.missing ? 'The learning library is not available yet.' : 'Your library could not be loaded just now. Please try again shortly.'}</div>}
+    {lib.ok && paths.length === 0 && <p class="empty">Nothing has been assigned to you yet. When your learning team adds you to a path or cohort, it appears here.</p>}
+    {lib.ok && total > 0 && <p class="sum">{done} of {total} completed</p>}
+
+    {paths.map((lp) => (
+      <section class="path">
+        <h2>{lp.path.name} <span class="tag">{pathKindLabel(lp.path.kind)}</span></h2>
+        {lp.path.description && <p class="desc">{lp.path.description}</p>}
+        {lp.items.length === 0 && <p class="empty">No resources in this yet.</p>}
+        <div class="cards">
+          {lp.items.map((it) => (
+            <article class="card" id={'r-' + it.resource.id}>
+              <div class="top">
+                <span class="tag">{kindLabel(it.resource.kind)}</span>
+                {!it.required && <span class="tag">Optional</span>}
+                {it.progress?.state === 'completed' && <span class="tag ok">{it.progress.verifiedAt ? 'Completed, verified' : 'Completed'}</span>}
+                {it.progress?.state === 'started' && <span class="tag mid">In progress</span>}
+              </div>
+              <h3>{it.resource.title}</h3>
+              {it.resource.description && <p class="desc">{it.resource.description}</p>}
+              <p class="meta">On {it.resource.host}{it.resource.estHours ? ' · about ' + it.resource.estHours + ' hours' : ''}{it.resource.level ? ' · ' + it.resource.level : ''}</p>
+              {it.resource.accessNote && <p class="meta">{it.resource.accessNote}</p>}
+              <div class="acts">
+                <a class="btn" href={it.resource.url} target="_blank" rel="noopener noreferrer">Open on {it.resource.host}</a>
+                {it.assessmentUrl && <a class="btn ghost" href={it.assessmentUrl}>Assessment</a>}
+              </div>
+              {it.progress?.verifiedAt && <p class="meta">Verified by {it.progress.verifiedName} on {fmt(it.progress.verifiedAt)}</p>}
+              <details class="prog" open={!it.progress}>
+                <summary>{it.progress ? 'Update your progress' : 'Record your progress'}</summary>
+                <form method="POST">
+                  <input type="hidden" name="resource_id" value={it.resource.id} />
+                  <label>Certificate or completion page (optional)<input type="url" name="evidence_url" maxlength="1000" placeholder="https://" value={it.progress?.evidenceUrl || ''} /></label>
+                  <label>Note (optional)<input type="text" name="note" maxlength="1000" value={it.progress?.note || ''} /></label>
+                  <div class="acts">
+                    <button class="btn ghost" type="submit" name="state" value="started">I have started</button>
+                    <button class="btn" type="submit" name="state" value="completed">Mark complete</button>
+                  </div>
+                </form>
+              </details>
+            </article>
+          ))}
+        </div>
+      </section>
+    ))}
+  </main>
+  <style>
+    .lib { max-width: 980px; margin: 0 auto; padding: 32px 16px 80px; color: #16130f; }
+    .back { font-size: 13px; color: #6b635c; text-decoration: none; }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.4rem); margin: 8px 0 8px; }
+    .lede { color: #4a443c; line-height: 1.6; max-width: 720px; }
+    .flash { background: #ecf7f0; border: 1px solid #86efac; color: #14532d; border-radius: 10px; padding: 10px 14px; margin: 14px 0; }
+    .flash.warn { background: #fffbea; border-color: #fcd34d; color: #713f12; }
+    .empty { color: #6b635c; }
+    .sum { font-weight: 650; margin: 10px 0 0; }
+    .path { margin-top: 28px; }
+    .path h2 { font-size: 1.3rem; margin: 0 0 6px; }
+    .desc { color: #4a443c; line-height: 1.55; margin: 0 0 10px; }
+    .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+    .card { background: #fff; border: 1px solid #e7dcc8; border-radius: 14px; padding: 16px; }
+    .card h3 { font-size: 1.05rem; margin: 8px 0 6px; }
+    .top { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #f4efe6; color: #5a544b; vertical-align: middle; }
+    .tag.ok { background: #dcfce7; color: #14532d; } .tag.mid { background: #fef3c7; color: #713f12; }
+    .meta { font-size: 13px; color: #6b635c; margin: 4px 0; }
+    .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .btn { background: #b83a00; color: #fff; font-weight: 650; border: 0; border-radius: 9px; padding: 8px 14px; cursor: pointer; text-decoration: none; font-size: 14px; }
+    .btn.ghost { background: #fff; color: #16130f; border: 1px solid #d8cfc0; }
+    .prog { margin-top: 12px; border-top: 1px solid #efe8db; padding-top: 8px; }
+    .prog summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #5a544b; }
+    .prog form { display: grid; gap: 8px; margin-top: 8px; }
+    .prog label { display: grid; gap: 4px; font-size: 12px; color: #5a544b; }
+    .prog input { padding: 8px 10px; border: 1px solid #d8cfc0; border-radius: 8px; font: inherit; font-size: 14px; }
+  </style>
+</BaseLayout>
