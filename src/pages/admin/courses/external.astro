@@ -1,0 +1,332 @@
+---
+// /admin/courses/external - the external learning library (src/lib/external-learning.ts).
+// Curate resources that live on an outside learning provider, group them into paths, cohorts,
+// departments and communities, decide who sees each, exclude what must never be offered, verify
+// completions and read the analytics. Learners use their own provider accounts; nothing here stores a
+// credential or serves provider content.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { db } from '@/lib/db';
+import { sql } from 'drizzle-orm';
+import { logAudit } from '@/lib/audit';
+import {
+  RESOURCE_KINDS, PATH_KINDS, AUDIENCES, BUILT_IN_EXCLUSIONS,
+  listResources, saveResource, setResourceStatus, listExclusions, addExclusion, removeExclusion,
+  listPaths, savePath, setPathStatus, pathItems, addPathItem, removePathItem, pathMembers, addMembersByEmail, removeMember,
+  completionsAwaitingReview, verifyCompletion, pathAnalytics,
+} from '@/lib/external-learning';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'lms', 'view'))) return Astro.redirect('/admin?denied=lms');
+const mayEdit = await canAccessSection(user, 'lms', 'edit');
+
+// Declared before the POST handler that reads them.
+const PAGE = '/admin/courses/external';
+const who = { id: user.id ? String(user.id) : null, name: String(user.name || user.email || 'Admin') };
+const qp = Astro.url.searchParams;
+
+if (Astro.request.method === 'POST') {
+  let fd: FormData;
+  try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+  const get = (n: string) => String(fd.get(n) ?? '');
+  const action = get('action');
+  const back = get('back') || PAGE;
+  let msg = '';
+  if (!mayEdit) msg = 'Changing the library needs edit access to Courses.';
+  else {
+    let r: { ok: boolean; error?: string } & Record<string, any> = { ok: false, error: 'Unknown action.' };
+    if (action === 'resource') r = await saveResource({ title: get('title'), url: get('url'), kind: get('kind'), description: get('description'), level: get('level'), estHours: get('est_hours'), accessNote: get('access_note') }, who, get('id') || undefined);
+    else if (action === 'resource_status') r = await setResourceStatus(get('id'), get('status') === 'enabled' ? 'enabled' : 'disabled');
+    else if (action === 'exclude') r = await addExclusion(get('match_text'), get('reason'), who);
+    else if (action === 'unexclude') r = await removeExclusion(get('id'));
+    else if (action === 'path') r = await savePath({ name: get('name'), description: get('description'), kind: get('kind'), audience: get('audience'), departmentId: get('department_id') }, who, get('id') || undefined);
+    else if (action === 'path_status') r = await setPathStatus(get('id'), get('status') === 'enabled' ? 'enabled' : 'disabled');
+    else if (action === 'item_add') r = await addPathItem(get('path_id'), get('resource_id'), get('required') === 'yes', get('assessment_url'));
+    else if (action === 'item_remove') r = await removePathItem(get('id'));
+    else if (action === 'members_add') r = await addMembersByEmail(get('path_id'), get('emails').split(/[\s,;]+/), who);
+    else if (action === 'member_remove') r = await removeMember(get('path_id'), get('user_id'));
+    else if (action === 'verify') r = await verifyCompletion(get('id'), who);
+    if (r.ok) {
+      await logAudit({ userId: who.id, action: 'external_learning.' + action, entity: 'external_learning', entityId: get('id') || get('path_id') || undefined, diff: { title: get('title') || undefined, url: get('url') || undefined, match: get('match_text') || undefined } }).catch(() => {});
+      msg = action === 'members_add' ? ('Added ' + r.added + (r.unknown?.length ? '. No portal account for: ' + r.unknown.slice(0, 10).join(', ') : '.'))
+        : action === 'exclude' ? ('Exclusion added' + (r.disabled ? '; ' + r.disabled + ' resource(s) disabled.' : '.'))
+        : 'Saved.';
+    } else msg = r.error || 'Nothing was saved.';
+  }
+  return Astro.redirect(back + (back.includes('?') ? '&' : '?') + 'msg=' + encodeURIComponent(msg.slice(0, 400)));
+}
+
+const msg = qp.get('msg') || '';
+const pathId = qp.get('path') || '';
+const editId = qp.get('edit') || '';
+const [resRead, exRead, pathRead, compRead, anaRead] = await Promise.all([listResources(), listExclusions(), listPaths(), completionsAwaitingReview(80), pathAnalytics()]);
+const resources = resRead.ok ? resRead.value : [];
+const exclusions = exRead.ok ? exRead.value : [];
+const paths = pathRead.ok ? pathRead.value : [];
+const completions = compRead.ok ? compRead.value : [];
+const analytics = anaRead.ok ? anaRead.value : [];
+const notSetUp = !resRead.ok ? resRead.error : '';
+const editing = resources.find((r) => r.id === editId) || null;
+const focus = paths.find((p) => p.id === pathId) || null;
+const focusItems = focus ? await pathItems(focus.id) : null;
+const focusMembers = focus ? await pathMembers(focus.id) : null;
+let departments: { id: string; name: string }[] = [];
+try {
+  const d: any = await db.execute(sql`SELECT id, name FROM departments ORDER BY name ASC LIMIT 300`);
+  departments = (Array.isArray(d) ? d : (d?.rows || [])).map((x: any) => ({ id: String(x.id), name: String(x.name) }));
+} catch (e: any) { console.error('[admin/courses/external] departments', e?.cause?.message || e?.message); }
+const kindLabel = (k: string) => RESOURCE_KINDS.find((x) => x.value === k)?.label || k;
+const pathKindLabel = (k: string) => PATH_KINDS.find((x) => x.value === k)?.label || k;
+const audienceLabel = (a: string, dept: string) => (a === 'department' ? 'Department: ' + (dept || 'unknown') : AUDIENCES.find((x) => x.value === a)?.label || a);
+const enabledResources = resources.filter((r) => r.status === 'enabled' && !r.excludedReason);
+const pending = completions.filter((c) => !c.verifiedAt);
+const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) + '%' : '-');
+const fmt = (iso: string | null) => (iso ? iso.slice(0, 10) : '-');
+const backToPath = focus ? PAGE + '?path=' + focus.id : PAGE;
+---
+<AdminLayout title="External learning library" activeNav="courses">
+  <div class="xl">
+    <a href="/admin/courses" class="back">Courses</a>
+    <h1>External learning library</h1>
+    <p class="lede">Offer courses, programmes and learner communities that live on an outside learning provider, organised into paths, cohorts, departments and communities, with your own progress records and analytics. Each learner opens a resource on the provider's site with their own account.</p>
+
+    <details class="panel why">
+      <summary>Why learners use their own accounts</summary>
+      <div class="pad">
+        <p>Sharing one person's logged-in provider account with other learners is not something this library does, and it must not be built:</p>
+        <ul>
+          <li><strong>Not permitted.</strong> Provider terms grant a personal, non-transferable licence and forbid letting anyone else use your account.</li>
+          <li><strong>Not offered.</strong> Providers offer no way to delegate a personal account. Giving many people paid access is done through the provider's organisation plan: licensed seats, single sign-on and the provider's reporting, bought from the provider.</li>
+          <li><strong>Not safe.</strong> It would mean holding your password, cookies or session on our servers and acting as you.</li>
+        </ul>
+        <p>So the library stores only titles and addresses. Most courses can be audited, and most learner communities joined, with a free account. If you later buy the provider's organisation plan, add its programme links here the same way. Learners then join through the provider, and this page still organises and tracks their learning.</p>
+        <p><strong>Excluded content.</strong> Degree programmes are admission-based and personal to each enrolled student, so they are refused by rule: any address with a /degrees/ path, and any title naming a degree. Add your own exclusions below.</p>
+      </div>
+    </details>
+
+    {msg && <div class="flash" role="status">{msg}</div>}
+    {notSetUp && <div class="flash warn">{notSetUp}</div>}
+
+    {!notSetUp && (
+      <>
+        <h2>Learning paths, cohorts, departments and communities</h2>
+        {paths.length === 0 && <p class="hint">No paths yet. Create one, then add resources and decide who sees it.</p>}
+        {paths.length > 0 && (
+          <div class="scroll"><table class="tbl">
+            <thead><tr><th>Name</th><th>Kind</th><th>Offered to</th><th>Resources</th><th>Members</th><th>Status</th><th></th></tr></thead>
+            <tbody>{paths.map((p) => (
+              <tr class={p.id === pathId ? 'on' : ''}>
+                <td><a href={PAGE + '?path=' + p.id}>{p.name}</a></td>
+                <td>{pathKindLabel(p.kind)}</td>
+                <td>{audienceLabel(p.audience, p.departmentName)}</td>
+                <td>{p.itemCount}</td>
+                <td>{p.audience === 'members' ? p.memberCount : '-'}</td>
+                <td><span class={'chip ' + p.status}>{p.status === 'enabled' ? 'Enabled' : 'Disabled'}</span></td>
+                <td>{mayEdit && (
+                  <form method="POST" class="inl"><input type="hidden" name="action" value="path_status" /><input type="hidden" name="id" value={p.id} />
+                    <input type="hidden" name="status" value={p.status === 'enabled' ? 'disabled' : 'enabled'} />
+                    <button class="btn ghost sm" type="submit">{p.status === 'enabled' ? 'Disable' : 'Enable'}</button></form>
+                )}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+
+        {mayEdit && (
+          <details class="panel" open={paths.length === 0}>
+            <summary>Create a path, cohort, department group or community</summary>
+            <form method="POST" class="form">
+              <input type="hidden" name="action" value="path" />
+              <label>Name<input name="name" required maxlength="200" placeholder="Data Science and AI community" /></label>
+              <div class="row">
+                <label>Kind<select name="kind">{PATH_KINDS.map((k) => <option value={k.value}>{k.label}</option>)}</select></label>
+                <label>Offered to<select name="audience">{AUDIENCES.map((a) => <option value={a.value}>{a.label}</option>)}</select></label>
+                <label>Department (when offered to a department)<select name="department_id"><option value="">None</option>{departments.map((d) => <option value={d.id}>{d.name}</option>)}</select></label>
+              </div>
+              <label>Description<textarea name="description" rows="2" maxlength="2000"></textarea></label>
+              <button class="btn" type="submit">Create</button>
+            </form>
+          </details>
+        )}
+
+        {focus && (
+          <section class="panel focus">
+            <div class="pad">
+              <h3>{focus.name} <span class="hint">{pathKindLabel(focus.kind)} · {audienceLabel(focus.audience, focus.departmentName)}</span></h3>
+              {focusItems && !focusItems.ok && <p class="flash warn">{focusItems.error}</p>}
+              {focusItems && focusItems.ok && focusItems.value.length === 0 && <p class="hint">No resources in it yet.</p>}
+              {focusItems && focusItems.ok && focusItems.value.length > 0 && (
+                <ol class="items">{focusItems.value.map((it) => (
+                  <li>
+                    <strong>{it.resource.title}</strong> <span class="hint">{kindLabel(it.resource.kind)} · {it.resource.host}{it.required ? ' · required' : ' · optional'}{it.assessmentUrl ? ' · assessment ' + it.assessmentUrl : ''}{it.resource.status === 'disabled' ? ' · DISABLED, hidden from learners' : ''}{it.resource.excludedReason ? ' · EXCLUDED, hidden from learners' : ''}</span>
+                    {mayEdit && <form method="POST" class="inl"><input type="hidden" name="action" value="item_remove" /><input type="hidden" name="id" value={it.id} /><input type="hidden" name="back" value={backToPath} /><button class="btn ghost sm" type="submit">Remove</button></form>}
+                  </li>
+                ))}</ol>
+              )}
+              {mayEdit && (
+                <form method="POST" class="form" style="padding:0;margin-top:10px;">
+                  <input type="hidden" name="action" value="item_add" /><input type="hidden" name="path_id" value={focus.id} /><input type="hidden" name="back" value={backToPath} />
+                  <div class="row">
+                    <label>Add a resource<select name="resource_id" required><option value="">Choose</option>{enabledResources.map((r) => <option value={r.id}>{r.title} ({r.host})</option>)}</select></label>
+                    <label>Internal assessment or assignment (optional)<input name="assessment_url" maxlength="300" placeholder="/aquintutor/..." /></label>
+                    <label class="check"><input type="checkbox" name="required" value="yes" checked /> Required</label>
+                  </div>
+                  <button class="btn" type="submit">Add to {focus.name}</button>
+                </form>
+              )}
+
+              {focus.audience === 'members' && (
+                <>
+                  <h4>Members</h4>
+                  {focusMembers && focusMembers.ok && focusMembers.value.length === 0 && <p class="hint">Nobody yet. Only the people added here see this path.</p>}
+                  {focusMembers && focusMembers.ok && focusMembers.value.length > 0 && (
+                    <ul class="members">{focusMembers.value.map((m) => (
+                      <li>{m.name || m.email} <span class="hint">{m.email}</span>
+                        {mayEdit && <form method="POST" class="inl"><input type="hidden" name="action" value="member_remove" /><input type="hidden" name="path_id" value={focus.id} /><input type="hidden" name="user_id" value={m.userId} /><input type="hidden" name="back" value={backToPath} /><button class="btn ghost sm" type="submit">Remove</button></form>}
+                      </li>
+                    ))}</ul>
+                  )}
+                  {mayEdit && (
+                    <form method="POST" class="form" style="padding:0;">
+                      <input type="hidden" name="action" value="members_add" /><input type="hidden" name="path_id" value={focus.id} /><input type="hidden" name="back" value={backToPath} />
+                      <label>Add people by their portal email, one per line<textarea name="emails" rows="3"></textarea></label>
+                      <button class="btn" type="submit">Add members</button>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+        )}
+
+        <h2>Resources</h2>
+        {resources.length === 0 && <p class="hint">No resources yet.</p>}
+        {resources.length > 0 && (
+          <div class="scroll"><table class="tbl">
+            <thead><tr><th>Title</th><th>Kind</th><th>Provider</th><th>Access</th><th>Status</th><th></th></tr></thead>
+            <tbody>{resources.map((r) => (
+              <tr>
+                <td><a href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a>{r.excludedReason && <div class="warn-text">{r.excludedReason}</div>}</td>
+                <td>{kindLabel(r.kind)}</td>
+                <td>{r.host}</td>
+                <td class="hint">{r.accessNote || '-'}</td>
+                <td><span class={'chip ' + (r.excludedReason ? 'disabled' : r.status)}>{r.excludedReason ? 'Excluded' : r.status === 'enabled' ? 'Enabled' : 'Disabled'}</span></td>
+                <td>{mayEdit && (
+                  <div class="acts">
+                    <a class="btn ghost sm" href={PAGE + '?edit=' + r.id + '#resource-form'}>Edit</a>
+                    <form method="POST" class="inl"><input type="hidden" name="action" value="resource_status" /><input type="hidden" name="id" value={r.id} />
+                      <input type="hidden" name="status" value={r.status === 'enabled' ? 'disabled' : 'enabled'} />
+                      <button class="btn ghost sm" type="submit">{r.status === 'enabled' ? 'Disable' : 'Enable'}</button></form>
+                  </div>
+                )}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+        {mayEdit && (
+          <details class="panel" id="resource-form" open={!!editing || resources.length === 0}>
+            <summary>{editing ? 'Edit ' + editing.title : 'Add a resource'}</summary>
+            <form method="POST" class="form">
+              <input type="hidden" name="action" value="resource" />
+              {editing && <input type="hidden" name="id" value={editing.id} />}
+              <label>Title<input name="title" required maxlength="300" value={editing?.title || ''} /></label>
+              <label>Address on the provider's site (https)<input name="url" type="url" required maxlength="1000" value={editing?.url || ''} placeholder="https://" /></label>
+              <div class="row">
+                <label>Kind<select name="kind">{RESOURCE_KINDS.map((k) => <option value={k.value} selected={editing?.kind === k.value}>{k.label}</option>)}</select></label>
+                <label>Level<input name="level" maxlength="40" value={editing?.level || ''} placeholder="Beginner" /></label>
+                <label>Estimated hours<input name="est_hours" inputmode="decimal" value={editing?.estHours ?? ''} /></label>
+              </div>
+              <label>How a learner gets access<input name="access_note" maxlength="500" value={editing?.accessNote || ''} placeholder="Free to audit with your own account; the certificate is paid" /></label>
+              <label>Description<textarea name="description" rows="2" maxlength="2000">{editing?.description || ''}</textarea></label>
+              <button class="btn" type="submit">{editing ? 'Save' : 'Add resource'}</button>
+              <p class="hint">Only the title and address are stored. Tracking and session parameters are removed from the address. Degree programmes and excluded content are refused.</p>
+            </form>
+          </details>
+        )}
+
+        <h2>Excluded content</h2>
+        <ul class="excl">
+          {BUILT_IN_EXCLUSIONS.map((b) => <li><span class="chip disabled">Always</span> {b.reason}</li>)}
+          {exclusions.map((e) => (
+            <li><span class="chip disabled">Excluded</span> Anything containing <code>{e.match_text}</code>: {e.reason}
+              {mayEdit && <form method="POST" class="inl"><input type="hidden" name="action" value="unexclude" /><input type="hidden" name="id" value={e.id} /><button class="btn ghost sm" type="submit">Remove</button></form>}
+            </li>
+          ))}
+        </ul>
+        {mayEdit && (
+          <form method="POST" class="form row-form">
+            <input type="hidden" name="action" value="exclude" />
+            <label>Part of an address or a title phrase<input name="match_text" required maxlength="300" placeholder="/degrees/bsc-data-science" /></label>
+            <label>Why<input name="reason" required maxlength="300" placeholder="A degree programme for enrolled students only" /></label>
+            <button class="btn" type="submit">Exclude</button>
+          </form>
+        )}
+
+        <h2>Completions to verify</h2>
+        <p class="hint">A learner marks a resource complete and may link the provider's certificate or completion page. Open it, check it, then verify. Changing a completion clears its verification.</p>
+        {pending.length === 0 && <p class="hint">Nothing waiting.</p>}
+        {pending.length > 0 && (
+          <div class="scroll"><table class="tbl">
+            <thead><tr><th>Learner</th><th>Resource</th><th>Completed</th><th>Evidence</th><th></th></tr></thead>
+            <tbody>{pending.map((c) => (
+              <tr>
+                <td>{c.userName || c.email}</td><td>{c.resourceTitle}</td><td>{fmt(c.completedAt)}</td>
+                <td>{c.evidenceUrl ? <a href={c.evidenceUrl} target="_blank" rel="noopener noreferrer">Open</a> : <span class="hint">None linked</span>}</td>
+                <td>{mayEdit && <form method="POST" class="inl"><input type="hidden" name="action" value="verify" /><input type="hidden" name="id" value={c.progressId} /><button class="btn sm" type="submit">Verify</button></form>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+
+        <h2>Analytics</h2>
+        {analytics.length === 0 ? <p class="hint">No paths yet.</p> : (
+          <div class="scroll"><table class="tbl">
+            <thead><tr><th>Path</th><th>Resources</th><th>Learners started</th><th>Completions</th><th>Verified</th><th>Verified share</th></tr></thead>
+            <tbody>{analytics.map((a) => <tr><td>{a.name}</td><td>{a.items}</td><td>{a.learnersStarted}</td><td>{a.completions}</td><td>{a.verified}</td><td>{pct(a.verified, a.completions)}</td></tr>)}</tbody>
+          </table></div>
+        )}
+        <p class="hint" style="margin-top:8px;">Learners see their library at <a href="/portal/courses/external">/portal/courses/external</a>.</p>
+      </>
+    )}
+  </div>
+
+  <style>
+    .xl { max-width: 1120px; padding: 6px 4px 80px; color: rgba(255,255,255,0.85); }
+    .back { font-size: 12px; color: rgba(255,255,255,0.5); text-decoration: none; }
+    h1 { font-size: 26px; color: #fff; margin: 8px 0 4px; font-weight: 650; }
+    h2 { font-size: 16px; color: #fff; margin: 26px 0 8px; }
+    h3 { font-size: 15px; color: #fff; margin: 0 0 8px; }
+    h4 { font-size: 13px; color: #fff; margin: 16px 0 6px; }
+    .lede { color: rgba(255,255,255,0.62); font-size: 14px; max-width: 800px; line-height: 1.55; margin: 0 0 12px; }
+    .panel { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; margin: 10px 0; }
+    .panel > summary { cursor: pointer; padding: 12px 16px; font-size: 13px; font-weight: 650; color: #FF8A55; }
+    .pad { padding: 4px 16px 14px; font-size: 13px; line-height: 1.6; }
+    .pad ul { margin: 6px 0 10px 18px; }
+    .focus { border-color: rgba(255,106,42,0.45); }
+    .form { display: grid; gap: 10px; padding: 0 16px 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; } .row > label { flex: 1; min-width: 200px; }
+    .row-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; padding: 0; } .row-form label { flex: 1; min-width: 220px; }
+    label { display: grid; gap: 4px; font-size: 12px; color: rgba(255,255,255,0.7); }
+    label.check { display: flex; gap: 6px; align-items: center; }
+    input, select, textarea { width: 100%; padding: 8px 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; color: #fff; font: inherit; font-size: 13px; }
+    input[type=checkbox] { width: auto; } select option { background: #0a0a0c; }
+    .btn { background: #FF6A2A; color: #0a0a0c; font-weight: 700; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 13px; text-decoration: none; justify-self: start; display: inline-block; }
+    .btn.ghost { background: rgba(255,255,255,0.08); color: #fff; } .btn.sm { padding: 5px 10px; font-size: 12px; }
+    .inl { display: inline; margin-left: 6px; } .acts { display: flex; gap: 6px; align-items: center; }
+    .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 10px 0; background: rgba(34,197,94,0.12); border: 1px solid rgba(34,197,94,0.35); color: #bbf7d0; }
+    .flash.warn { background: rgba(234,179,8,0.1); border-color: rgba(234,179,8,0.3); color: #fde68a; }
+    .hint { font-size: 12px; color: rgba(255,255,255,0.55); }
+    .warn-text { font-size: 11.5px; color: #fca5a5; margin-top: 3px; }
+    .scroll { overflow-x: auto; }
+    .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .tbl th { text-align: left; color: rgba(255,255,255,0.55); font-weight: 600; font-size: 12px; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.12); }
+    .tbl td { padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; }
+    .tbl tr.on td { background: rgba(255,106,42,0.07); }
+    .tbl a, .pad a, .hint a { color: #FF8A55; }
+    .chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(34,197,94,0.15); color: #bbf7d0; white-space: nowrap; }
+    .chip.disabled { background: rgba(239,68,68,0.15); color: #fecaca; }
+    .items, .members, .excl { margin: 6px 0 0 18px; font-size: 13px; line-height: 1.8; } .excl { list-style: none; margin-left: 0; }
+    code { background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px; }
+  </style>
+</AdminLayout>

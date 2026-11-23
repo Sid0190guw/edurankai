@@ -120,6 +120,8 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'hr-documents', run: async () => (await import('@/lib/hr/hr-documents-store')).ensureHrDocumentsSchema() },
   // Additional roles: one table, no REFERENCES. Read by /admin/hr/promotions and the HR documents desk.
   { name: 'hr-additional-roles', run: async () => (await import('@/lib/hr/additional-roles')).ensureAdditionalRolesSchema() },
+  // External learning library: six xl_* tables, no REFERENCES. Read by /admin/courses/external and /portal/courses/external.
+  { name: 'external-learning', run: async () => (await import('@/lib/external-learning')).ensureExternalLearningSchema() },
   // HORIZON governance: four tables (hgov_*), CREATE TABLE/INDEX IF NOT EXISTS only, no REFERENCES.
   // Their ensure always existed in src/lib/horizon/governance/schema.ts but was never registered here,
   // so /admin/setup listed them as "this button cannot make them" and the only way to create them was

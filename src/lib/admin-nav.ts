@@ -683,6 +683,8 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'aquintutor-teaching', label: 'Teaching: assignments & grading', href: '/aquintutor/admin/lms', icon: 'book', section: 'lms' },
       { id: 'schools', label: 'Schools & Departments', href: '/admin/schools', icon: 'book', section: 'lms' },
       { id: 'courses', label: 'Courses', href: '/admin/courses', icon: 'book', section: 'lms' },
+      // Courses and communities on outside providers, offered to learners who use their own accounts.
+      { id: 'courses-external', label: 'External learning library', href: '/admin/courses/external', icon: 'book', section: 'lms' },
       { id: 'paths', label: 'Learning Paths', href: '/admin/paths', icon: 'grid', section: 'lms' },
       { id: 'instructors', label: 'Faculty', href: '/admin/instructors', icon: 'users', section: 'lms' },
       // THE ACCREDITED-PARTNER REGISTRY, which is not the partner console. AquinAdminLayout's nav
