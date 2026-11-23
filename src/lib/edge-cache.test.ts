@@ -84,6 +84,13 @@ describe('the signed-in hint', () => {
     expect(foot).toContain('data-era-signin');
     expect(foot).toContain('data-era-signup');
   });
+  it('a signed-out page view does not call the notifications endpoint', () => {
+    const layout = readFileSync('src/layouts/BaseLayout.astro', 'utf8');
+    const guard = layout.indexOf('era_in=(a|s)');
+    const poll = layout.indexOf("fetch('/api/portal/notifications-recent'");
+    expect(guard).toBeGreaterThan(0);
+    expect(poll).toBeGreaterThan(guard);
+  });
 });
 
 describe('visitor location comes from the edge, not an outside lookup', () => {
