@@ -1,7 +1,8 @@
 import { defineMiddleware } from 'astro:middleware';
 import type { AstroCookies } from 'astro';
 import { validateSessionToken } from '@/lib/auth/session';
-import { readSessionCookie, setSessionCookie, clearSessionCookie } from '@/lib/auth/cookie';
+import { readSessionCookie, setSessionCookie, clearSessionCookie, setSignedInHint, readSignedInHint, clearSignedInHint } from '@/lib/auth/cookie';
+import { isPublicCacheable, ANON_EDGE_CACHE_CONTROL } from '@/lib/edge-cache';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 // A DATABASE THAT WILL NOT ANSWER MUST PRODUCE A PAGE, NOT A GATEWAY TIMEOUT.
@@ -341,44 +342,6 @@ function dbUnavailable(where: string, context: { request: Request; cookies: Astr
   return new Response(body, { status: 503, headers });
 }
 
-// Public pages safe to edge-cache for ANONYMOUS visitors so repeat hits are served
-// from the CDN and never touch the database. Excludes auth, forms (contact/apply/waiver),
-// portal, and admin — those stay dynamic/private. Signed-in users never hit this
-// path (they carry a session token), and Vary:Cookie keeps the two apart.
-const PUBLIC_CACHEABLE_EXACT = new Set([
-  '/', '/careers', '/about', '/research', '/team', '/ecosystem',
-  '/developers', '/faq', '/accessibility', '/policy', '/hei', '/events',
-  '/resume',
-  // Added with the Fluid Active CPU pass. Same test as every entry above it: the page is public,
-  // it is the same bytes for every visitor, and it is not a form. /labs and /academy are catalogue
-  // indexes, /verify is the credential-check LANDING (the per-certificate /verify/<cert> page is
-  // one person's record and is deliberately NOT here), /products/meet is a product page.
-  '/labs', '/academy', '/verify', '/products/meet',
-  // SAMARTH content pages: no database read, no form, the same bytes for everyone. The form pages
-  // (/samarth/register, /samarth/partners, /samarth/x/apply) and every private page stay dynamic.
-  '/samarth', '/samarth/industry', '/samarth/government', '/samarth/engineering', '/samarth/consultancy', '/samarth/services', '/samarth/x',
-  // Search-discovery pages (static catalogues). /samarth/start is NOT here: it renders a result from
-  // its query string. /samarth/insights reads the database and stays dynamic.
-  '/samarth/for', '/samarth/industries', '/samarth/questions', '/samarth/international',
-]);
-function isPublicCacheable(path: string): boolean {
-  if (!path) return false;
-  if (PUBLIC_CACHEABLE_EXACT.has(path)) return true;
-  if (path.startsWith('/policy/')) return true;
-  // Public venture/product detail pages — content is the same for everyone.
-  if (/^\/ecosystem\/[^/]+$/.test(path)) return true;
-  // Public role-detail pages (job descriptions); the two form pages stay dynamic.
-  if (/^\/careers\/[^/]+$/.test(path) && path !== '/careers/fee-waiver' && path !== '/careers/hr-support') return true;
-  // Top-level product pages. One segment only: /products/visvambhara is a public description,
-  // /products/visvambhara/access is the gated door to it and must never be served from a cache.
-  if (/^\/products\/[^/]+$/.test(path)) return true;
-  // SAMARTH capability pages, rendered from a static catalogue.
-  if (/^\/samarth\/services\/[a-z0-9-]+$/.test(path)) return true;
-  // SAMARTH client pathways, rendered from a static list.
-  if (/^\/samarth\/for\/[a-z-]+$/.test(path)) return true;
-  return false;
-}
-
 export const onRequest = defineMiddleware(async (context, next) => {
   // NORMALISED ONCE, HERE, AND EVERY GATE BELOW READS THIS VALUE.
   //
@@ -563,6 +526,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (anonAdmin) return anonAdmin;
     if (isGatedLab(path) && !(await gatedLabAllowedByEmbed())) return new Response(null, { status: 302, headers: { Location: '/aquintutor/login?next=' + encodeURIComponent(path) } });
     // Anonymous + public page -> let the CDN cache it so repeat hits never touch the database.
+    //
+    // NO `Vary: Cookie`. The CDN stopped storing any response whose Vary names Cookie, so that one
+    // header turned every public page into a function invocation and a database read on every
+    // request. Only pages that render identically for every visitor are on this list; see
+    // src/lib/edge-cache.ts for why that is the whole safety argument now.
     if (context.request.method === 'GET' && isPublicCacheable(path)) {
       const res = await next();
       // Never CDN-cache a DEGRADED render (a DB hiccup that emptied the page): otherwise that broken
@@ -572,11 +540,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
         res.headers.set('Cache-Control', 'no-store');
         res.headers.delete('x-era-degraded');
       } else {
-        res.headers.set('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=900');
+        res.headers.set('Cache-Control', ANON_EDGE_CACHE_CONTROL);
       }
-      res.headers.set('Vary', 'Cookie');
       return res;
     }
+    // A leftover signed-in hint with no session (the session cookie was cleared somewhere that did
+    // not clear the hint). Removed here and never on the cacheable branch above, because any
+    // Set-Cookie on that branch would stop the CDN storing the page.
+    if (readSignedInHint(context.cookies)) clearSignedInHint(context.cookies);
     return next();
   }
   // BOUNDED, AND A TIMEOUT IS NOT THE SAME AS AN INVALID SESSION. Falling into the !result branch on
@@ -623,6 +594,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return next();
   }
   setSessionCookie(context.cookies, token, result.session.expiresAt);
+  // Public pages come from the CDN as their signed-out render, so the shared header reads this
+  // to show "My Applications" / "Admin" instead of "Sign in". It carries no identity, only which
+  // of the two links to show.
+  setSignedInHint(context.cookies, result.user.role === 'applicant' ? 'a' : 's', result.session.expiresAt);
   context.locals.user = result.user;
 
   // Belt-and-braces auto-promote: any applicant who is still on

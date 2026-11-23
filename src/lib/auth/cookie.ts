@@ -46,8 +46,47 @@ export function clearSessionCookie(cookies: AstroCookies): void {
     path: '/',
     maxAge: 0
   });
+  clearSignedInHint(cookies);
 }
 
 export function readSessionCookie(cookies: AstroCookies): string | null {
   return cookies.get(COOKIE_NAME)?.value ?? null;
+}
+
+/**
+ * The signed-in HINT: a readable, non-secret cookie that says only "a signed-in applicant" ('a') or
+ * "a signed-in staff member" ('s').
+ *
+ * Public pages are served from the CDN as one cached signed-out render for everybody (the cache key
+ * has no cookies in it; see src/lib/edge-cache.ts), so the shared header on those pages cannot know
+ * on the server who is looking. A small script in Nav.astro reads this cookie and swaps "Sign in"
+ * for the right link. It is NOT an authentication signal and nothing on the server trusts it: forging
+ * it changes one link's text, and the page it points to still checks the real session.
+ */
+export const SIGNED_IN_HINT_COOKIE = 'era_in';
+export type SignedInHint = 'a' | 's';
+
+export function setSignedInHint(cookies: AstroCookies, hint: SignedInHint, expiresAt: Date): void {
+  cookies.set(SIGNED_IN_HINT_COOKIE, hint, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: import.meta.env.PROD,
+    path: '/',
+    expires: expiresAt
+  });
+}
+
+export function readSignedInHint(cookies: AstroCookies): SignedInHint | null {
+  const v = cookies.get(SIGNED_IN_HINT_COOKIE)?.value;
+  return v === 'a' || v === 's' ? v : null;
+}
+
+export function clearSignedInHint(cookies: AstroCookies): void {
+  cookies.set(SIGNED_IN_HINT_COOKIE, '', {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: import.meta.env.PROD,
+    path: '/',
+    maxAge: 0
+  });
 }
