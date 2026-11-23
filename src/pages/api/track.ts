@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { geoFromHeaders } from '@/lib/request-geo';
 
 export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
   try {
@@ -8,17 +9,9 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
     const { page, referrer, sessionId, deviceType, browser, os, duration, deviceInfo } = body;
     const loggedInUser = locals.user;
 
-    let country = null, city = null, region = null, isp = null, lat = null, lon = null;
-    try {
-      const ip = clientAddress?.startsWith('::ffff:') ? clientAddress.slice(7) : clientAddress;
-      if (ip && ip !== '127.0.0.1' && ip !== '::1') {
-        const geo = await fetch(`http://ip-api.com/json/${ip}?fields=status,country,regionName,city,isp,lat,lon`, { signal: AbortSignal.timeout(2000) });
-        if (geo.ok) {
-          const g = await geo.json();
-          if (g.status === 'success') { country=g.country; city=g.city; region=g.regionName; isp=g.isp; lat=g.lat; lon=g.lon; }
-        }
-      }
-    } catch(e) {}
+    // From the edge's own request headers: no outside lookup, no visitor IP sent anywhere, no wait.
+    const { country, city, region, lat, lon } = geoFromHeaders(request.headers);
+    const isp = null;
 
     const ipHash = clientAddress ? Buffer.from(clientAddress).toString('base64').substring(0, 16) : null;
     let referrerSource = 'direct';

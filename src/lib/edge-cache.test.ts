@@ -1,0 +1,109 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { isPublicCacheable, ANON_EDGE_CACHE_CONTROL } from '@/lib/edge-cache';
+import { setSignedInHint, readSignedInHint, clearSignedInHint, clearSessionCookie, SIGNED_IN_HINT_COOKIE } from '@/lib/auth/cookie';
+import { geoFromHeaders } from '@/lib/request-geo';
+
+describe('the CDN can store public pages', () => {
+  const mw = readFileSync('src/middleware.ts', 'utf8');
+  it('never sends Vary: Cookie, which the CDN refuses to store', () => {
+    expect(mw).not.toMatch(/headers\.set\(\s*['"]Vary['"]\s*,\s*['"][^'"]*Cookie/i);
+    expect(mw).toContain('ANON_EDGE_CACHE_CONTROL');
+    expect(ANON_EDGE_CACHE_CONTROL).toMatch(/s-maxage=\d+/);
+    expect(ANON_EDGE_CACHE_CONTROL).not.toMatch(/private|no-store|no-cache/);
+  });
+  it('caches the public pages', () => {
+    for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet']) {
+      expect(isPublicCacheable(p), p).toBe(true);
+    }
+  });
+  it('never caches a page that renders differently for a signed-in visitor', () => {
+    // With no Vary on the cookie, a cached page is what EVERY visitor gets, signed in or not.
+    for (const p of ['/resume', '/products/akasha-q', '/products/visvambhara', '/careers/fee-waiver', '/careers/hr-support', '/careers/campus-ambassador', '/careers/membership']) {
+      expect(isPublicCacheable(p), p).toBe(false);
+    }
+  });
+  it('never caches private, gated or form pages', () => {
+    for (const p of ['', '/portal', '/admin', '/apply', '/products/visvambhara/access', '/samarth/register', '/samarth/start', '/samarth/insights', '/verify/ABC123', '/api/track']) {
+      expect(isPublicCacheable(p), p).toBe(false);
+    }
+  });
+  it('every cached page reads no signed-in user to decide what to show', () => {
+    const pages: Record<string, string> = {
+      '/': 'src/pages/index.astro', '/about': 'src/pages/about.astro', '/careers': 'src/pages/careers/index.astro',
+      '/samarth': 'src/pages/samarth/index.astro',
+    };
+    for (const [path, file] of Object.entries(pages)) {
+      let src = '';
+      try { src = readFileSync(file, 'utf8'); } catch { continue; }
+      expect(isPublicCacheable(path), path).toBe(true);
+      expect(src, file).not.toMatch(/Astro\.locals\.(user|session)/);
+    }
+  });
+});
+
+function fakeCookies() {
+  const jar = new Map<string, { value: string; opts: any }>();
+  return {
+    jar,
+    set(name: string, value: string, opts: any) { jar.set(name, { value, opts }); },
+    get(name: string) { const c = jar.get(name); return c && c.value !== '' ? { value: c.value } : undefined; },
+  } as any;
+}
+
+describe('the signed-in hint', () => {
+  it('is readable by the page, carries no identity, and expires with the session', () => {
+    const c = fakeCookies();
+    const exp = new Date(Date.now() + 86400000);
+    setSignedInHint(c, 's', exp);
+    const set = c.jar.get(SIGNED_IN_HINT_COOKIE);
+    expect(set.value).toBe('s');
+    expect(set.opts.httpOnly).toBe(false);
+    expect(set.opts.expires).toBe(exp);
+    expect(readSignedInHint(c)).toBe('s');
+  });
+  it('is cleared on sign-out with the session', () => {
+    const c = fakeCookies();
+    setSignedInHint(c, 'a', new Date(Date.now() + 1000));
+    clearSessionCookie(c);
+    expect(readSignedInHint(c)).toBeNull();
+    expect(c.jar.get(SIGNED_IN_HINT_COOKIE).opts.maxAge).toBe(0);
+  });
+  it('ignores any value it did not write', () => {
+    const c = fakeCookies();
+    c.set(SIGNED_IN_HINT_COOKIE, 'admin', {});
+    expect(readSignedInHint(c)).toBeNull();
+    clearSignedInHint(c);
+    expect(readSignedInHint(c)).toBeNull();
+  });
+  it('the header swaps the sign-in links from it', () => {
+    const nav = readFileSync('src/components/Nav.astro', 'utf8');
+    const foot = readFileSync('src/components/Footer.astro', 'utf8');
+    expect(nav).toContain('era_in=(a|s)');
+    expect((nav.match(/data-era-signin/g) || []).length).toBeGreaterThanOrEqual(3);
+    expect(foot).toContain('data-era-signin');
+    expect(foot).toContain('data-era-signup');
+  });
+});
+
+describe('visitor location comes from the edge, not an outside lookup', () => {
+  it('reads country, region, city and coordinates from the request headers', () => {
+    const g = geoFromHeaders(new Headers({
+      'x-vercel-ip-country': 'IN', 'x-vercel-ip-country-region': 'KA', 'x-vercel-ip-city': 'Bengaluru%20Urban',
+      'x-vercel-ip-latitude': '12.97', 'x-vercel-ip-longitude': '77.59',
+    }));
+    expect(g).toEqual({ country: 'India', region: 'KA', city: 'Bengaluru Urban', lat: 12.97, lon: 77.59 });
+  });
+  it('gives nulls when the headers are absent or malformed', () => {
+    expect(geoFromHeaders(new Headers())).toEqual({ country: null, region: null, city: null, lat: null, lon: null });
+    const g = geoFromHeaders(new Headers({ 'x-vercel-ip-country': 'India', 'x-vercel-ip-latitude': '999', 'x-vercel-ip-city': '%E0%A4' }));
+    expect(g.country).toBeNull();
+    expect(g.lat).toBeNull();
+    expect(g.city).toBe('%E0%A4');
+  });
+  it('the tracking endpoint sends nothing to an outside service', () => {
+    const src = readFileSync('src/pages/api/track.ts', 'utf8');
+    expect(src).not.toMatch(/fetch\(/);
+    expect(src).toContain('geoFromHeaders(request.headers)');
+  });
+});
