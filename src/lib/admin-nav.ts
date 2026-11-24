@@ -406,6 +406,9 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'hr-role-compare', label: 'Role comparison', href: '/admin/hr/role-compare',         icon: 'grid',     section: 'hr' },
       { id: 'hr-bgv',         label: 'BGV (verification)', href: '/admin/hr/bgv',                icon: 'shield',   section: 'hr' },
       { id: 'hr-classification',label: 'Classification register', href: '/admin/hr/classification', icon: 'grid', section: 'hr' },
+      // Which portal each person is in (Employee, Intern, Contract, Freelance, Consultant, Volunteer,
+      // Leadership) and what each shows. Read-only; the portal follows the classification above.
+      { id: 'hr-portals',     label: 'Portals',         href: '/admin/hr/portals',               icon: 'grid',     section: 'hr' },
       // THE EMPLOYEE LIFECYCLE. Every one is an /admin/hr/* page, which middleware.ts already gates on
       // the 'hr' section (longest-prefix match on '/admin/hr'), so mapping them to 'hr' RECORDS the
       // gate the door already applies rather than inventing a second one. Each page asks the same

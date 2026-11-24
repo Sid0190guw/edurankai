@@ -321,3 +321,34 @@ export async function peopleUnder(
   }
   return { ok: true, people, endedHidden, graphReady, truncated };
 }
+
+/**
+ * How many people are under this viewer, from the records alone: one SQL count, no engagement-end
+ * reading. For deciding whether somebody gets the Leadership portal, where a person whose internship
+ * just ended but whose record is still open counting once more changes nothing.
+ */
+export async function countPeopleUnder(
+  viewerUserId: string,
+  scopeDepartmentId?: string | null,
+): Promise<{ ok: boolean; n: number }> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!UUID_RE.test(viewer)) return { ok: true, n: 0 };
+  const graphReady = await orgGraphReady();
+  const run = async (narrow: boolean) => rowsOf(await db.execute(sql`
+    SELECT COUNT(*)::int AS n
+      FROM hr_employees e
+     WHERE (e.id IN (${underViewerIdsSql(viewer, graphReady)})
+            OR ${headedDepartmentSql(viewer, scopeDepartmentId, graphReady)})
+       AND (e.user_id IS NULL OR e.user_id <> ${viewer})
+       AND ${engagedSql(narrow)}`))[0];
+  try {
+    return { ok: true, n: Number((await run(false))?.n) || 0 };
+  } catch (e: any) {
+    if (isMissingColumn(e)) {
+      try { return { ok: true, n: Number((await run(true))?.n) || 0 }; } catch (e2: any) { console.error('[people-under] count (narrow)', why(e2)); }
+    } else {
+      console.error('[people-under] count', why(e));
+    }
+    return { ok: false, n: 0 };
+  }
+}
