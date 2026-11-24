@@ -1,0 +1,178 @@
+---
+// /portal/lead — THE LEADERSHIP PORTAL. The level-wise portal: for anybody with people under them, and
+// every Lead, Director and C-level role.
+//
+// WHO IS LISTED. Everybody under this person, from src/lib/workforce/people-under.ts: direct reports,
+// the rest of the reporting chain at any depth (by the employee record's reporting manager OR the
+// Organization Graph), and any department they head. People who have left, and interns whose
+// internship has ended, are not listed; the page says how many were left out.
+//
+// WHAT IS SHOWN ABOUT THEM. Name, title, engagement and who they report to. No personal fields, no
+// health, leave reasons, pay or contact details. Each row offers one action: assign them a task, which
+// opens /portal/tasks with them chosen — and that page re-checks the right to assign before writing.
+//
+// An administrator who may manage employee records can preview the layout with ?preview=1.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import { can } from '@/lib/auth/permissions';
+import { resolvePortalIdentity } from '@/lib/workforce/portal-identity';
+import { PORTALS, resolveTrack, LEVEL_LABELS, type Track } from '@/lib/workforce/portals';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent('/portal/lead'));
+
+// Everything the markup reads, declared before it. `const` is not hoisted.
+const portal = PORTALS.lead;
+const preview = Astro.url.searchParams.get('preview') === '1' && can(user, 'employee.manage');
+const gate = preview ? null : await resolvePortalIdentity(user, '/portal/lead', { withPeople: true });
+if (gate && !gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+const denied = gate && !gate.ok ? gate : null;
+const id = gate && gate.ok ? gate.identity : null;
+const under = id ? id.under : null;
+const people = under && under.ok ? under.people : [];
+
+const TRACK_WORD: Record<Track, string> = {
+  employee: 'Employee', intern: 'Intern', contract: 'Contract', freelance: 'Freelance',
+  consultant: 'Consultant', volunteer: 'Volunteer',
+};
+const rows = people.map((p) => ({
+  ...p,
+  trackWord: TRACK_WORD[resolveTrack({ employmentType: p.employmentType }).track],
+  assignHref: '/portal/tasks?assign=' + encodeURIComponent(p.id) + '#assign',
+  line: [p.designation, p.relation === 'indirect' && p.managerName ? 'reports to ' + p.managerName : ''].filter(Boolean).join(' · '),
+}));
+const direct = rows.filter((r) => r.relation === 'direct');
+const indirect = rows.filter((r) => r.relation === 'indirect');
+const dept = rows.filter((r) => r.relation === 'department');
+
+// The mix by engagement, as plain pairs (no keyed map is read inside the markup).
+const mix = (['employee', 'intern', 'contract', 'freelance', 'consultant', 'volunteer'] as Track[])
+  .map((t) => ({ word: TRACK_WORD[t], n: rows.filter((r) => r.trackWord === TRACK_WORD[t]).length }))
+  .filter((m) => m.n > 0);
+
+const groups = [
+  { title: 'Report to you', list: direct },
+  { title: 'Further down your reporting line', list: indirect },
+  { title: 'In a department you head', list: dept },
+].filter((g) => g.list.length > 0);
+
+const ownPortal = id ? id.portal : null;
+const levelLabel = id ? LEVEL_LABELS[id.level.band] : '';
+const endedHidden = under && under.ok ? under.endedHidden : 0;
+const graphReady = under ? under.graphReady : true;
+const readFailed = !!id && (!under || !under.ok);
+const truncated = !!under && under.truncated;
+const nobody = !!id && !readFailed && rows.length === 0;
+---
+<EmployeeShell title={portal.name} person={id ? id.workspace.fullName : ''} back={ownPortal ? ownPortal.path : '/portal/employee'} backLabel={ownPortal ? ownPortal.name : 'Workspace'} width={920}>
+  <div class="ld">
+    {preview && (
+      <p class="ld-note" role="status">Preview of the Leadership portal. In a real session this lists the people under the signed-in person; a preview reads nobody&rsquo;s record.</p>
+    )}
+    {denied && <section class="ld-card"><p class="ld-text">{denied.reason}</p></section>}
+
+    {(id || preview) && (
+      <section class="ld-hero">
+        <p class="ld-eyebrow">{portal.name}</p>
+        <h2 class="ld-title">{id ? 'Your people' : 'The people under a lead'}</h2>
+        {id && <p class="ld-sub">{levelLabel}{id.workspace.designation ? ' · ' + id.workspace.designation : ''}</p>}
+        {id && !readFailed && (
+          <dl class="ld-facts">
+            <div><dt>Report to you</dt><dd>{direct.length}</dd></div>
+            <div><dt>Further down</dt><dd>{indirect.length}</dd></div>
+            <div><dt>Your departments</dt><dd>{dept.length}</dd></div>
+          </dl>
+        )}
+        {mix.length > 0 && (
+          <p class="ld-mix">{mix.map((m) => m.n + ' ' + m.word.toLowerCase()).join(' · ')}</p>
+        )}
+      </section>
+    )}
+
+    {(id || preview) && (
+      <nav class="ld-grid" aria-label="Leadership sections">
+        {portal.sections.map((sec) => (
+          <a class="ld-tile" href={sec.href}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={sec.glyph} /></svg>
+            <span class="ld-tile-label">{sec.label}</span>
+            <span class="ld-tile-blurb">{sec.blurb}</span>
+          </a>
+        ))}
+      </nav>
+    )}
+
+    {readFailed && (
+      <section class="ld-card warn"><p class="ld-text">The people under you could not be read just now, so nobody is listed. That is not the same as having nobody; try again in a moment.</p></section>
+    )}
+
+    {nobody && (
+      <section class="ld-card">
+        <p class="ld-text"><strong>Nobody is recorded under you yet.</strong></p>
+        <p class="ld-text">
+          People appear here when HR sets you as their reporting manager on their employee record, when
+          somebody who reports to you has people of their own, or when you are recorded as heading a
+          department. Ask the people desk to set your reporting lines.
+        </p>
+        {!graphReady && <p class="ld-text dim">Reporting lines are being read from employee records only: the Organization Graph is not set up on this deployment.</p>}
+      </section>
+    )}
+
+    {groups.map((g) => (
+      <section class="ld-group">
+        <h3 class="ld-h">{g.title} <span>{g.list.length}</span></h3>
+        <ul class="ld-list">
+          {g.list.map((r) => (
+            <li class="ld-row">
+              <div class="ld-who">
+                <span class="ld-name">{r.name}</span>
+                {r.line && <span class="ld-line">{r.line}</span>}
+              </div>
+              <span class="ld-chip">{r.trackWord}</span>
+              <a class="ld-act" href={r.assignHref}>Assign a task</a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))}
+
+    {endedHidden > 0 && (
+      <p class="ld-text dim">{endedHidden === 1 ? '1 person is' : endedHidden + ' people are'} not listed because their internship or fixed term has ended.</p>
+    )}
+    {truncated && <p class="ld-text dim">Only the first 500 people are listed.</p>}
+  </div>
+</EmployeeShell>
+
+<style>
+  .ld { display: grid; gap: 14px; padding: 16px 0 8px; }
+  .ld-note { margin: 0; padding: 11px 13px; border-radius: 10px; background: var(--emp-warn-bg); border: 1px solid var(--emp-warn-line); color: var(--emp-warn-ink); font-size: 13px; }
+  .ld-hero, .ld-card { background: var(--emp-surface); border: 1px solid var(--emp-line); border-radius: 16px; padding: 18px; }
+  .ld-card.warn { background: var(--emp-warn-bg); border-color: var(--emp-warn-line); }
+  .ld-eyebrow { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--emp-accent); }
+  .ld-title { margin: 6px 0 2px; font-size: 22px; color: var(--emp-ink); }
+  .ld-sub { margin: 0; font-size: 14px; color: var(--emp-muted); }
+  .ld-facts { margin: 14px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .ld-facts div { background: var(--emp-surface-2); border: 1px solid var(--emp-line); border-radius: 10px; padding: 9px 11px; }
+  .ld-facts dt { font-size: 11px; color: var(--emp-dim); text-transform: uppercase; letter-spacing: .06em; }
+  .ld-facts dd { margin: 3px 0 0; font-size: 20px; font-weight: 700; color: var(--emp-ink); }
+  .ld-mix { margin: 12px 0 0; font-size: 13px; color: var(--emp-muted); }
+  .ld-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .ld-tile { display: grid; gap: 4px; align-content: start; min-height: 96px; padding: 13px; border-radius: 14px; background: var(--emp-surface); border: 1px solid var(--emp-line); color: var(--emp-ink); text-decoration: none; }
+  .ld-tile svg { color: var(--emp-accent); }
+  .ld-tile-label { font-size: 14px; font-weight: 650; }
+  .ld-tile-blurb { font-size: 12px; color: var(--emp-muted); line-height: 1.45; }
+  .ld-tile:focus-visible, .ld-act:focus-visible { outline: 3px solid var(--emp-accent-deep); outline-offset: 2px; }
+  .ld-group { background: var(--emp-surface); border: 1px solid var(--emp-line); border-radius: 16px; padding: 6px 16px; }
+  .ld-h { margin: 10px 0 4px; font-size: 15px; color: var(--emp-ink); }
+  .ld-h span { font-size: 12px; color: var(--emp-dim); font-weight: 500; margin-left: 4px; }
+  .ld-list { list-style: none; margin: 0; padding: 0; }
+  .ld-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--emp-line); }
+  .ld-row:first-child { border-top: 0; }
+  .ld-who { display: grid; gap: 2px; flex: 1; min-width: 180px; }
+  .ld-name { font-size: 14px; font-weight: 650; color: var(--emp-ink); }
+  .ld-line { font-size: 12px; color: var(--emp-muted); }
+  .ld-chip { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--emp-surface-2); border: 1px solid var(--emp-line); color: var(--emp-muted); }
+  .ld-act { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 10px; background: var(--emp-accent); color: var(--emp-accent-ink); font-size: 13px; font-weight: 650; text-decoration: none; }
+  .ld-text { margin: 0 0 8px; font-size: 14px; line-height: 1.6; color: var(--emp-ink); }
+  .ld-text:last-child { margin-bottom: 0; }
+  .ld-text.dim { color: var(--emp-dim); font-size: 13px; }
+  @media (max-width: 420px) { .ld-facts { grid-template-columns: 1fr 1fr 1fr; } .ld-facts dd { font-size: 17px; } }
+</style>
