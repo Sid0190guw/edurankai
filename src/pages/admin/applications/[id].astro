@@ -349,6 +349,21 @@ if (Astro.request.method === 'POST') {
       } else {
         errorMsg = 'Score must be 0-100';
       }
+    } else if (action === 'reinstate_employee') {
+      // Reopening a closed employee record is an employee-record act, so it takes the same capability
+      // as every other change to that record, not merely access to this page.
+      const { can } = await import('@/lib/auth/permissions');
+      if (!can(user as any, 'employee.manage')) {
+        errorMsg = 'Reopening an employee record needs permission to manage employee records. Nothing was changed.';
+      } else {
+        const { reinstateClosedHire } = await import('@/lib/hr/sync');
+        const r = await reinstateClosedHire(id, user.id);
+        if (!r.ok) errorMsg = 'The employee record was not reopened: ' + (r.error || 'unknown reason');
+        else if (r.action === 'reinstated') successMsg = 'Back on the employee register' + (r.employeeCode ? ' as ' + r.employeeCode : '') + '. They now appear in the employee lists, the directory and the task pickers.';
+        else if (r.action === 'separated') errorMsg = 'Not reopened: that record was closed by a completed separation. Reopen it on the employee record if this person is returning.';
+        else if (r.action === 'open') successMsg = 'That employee record is already open. Nothing was changed.';
+        else errorMsg = 'No employee record belongs to this application.';
+      }
     } else if (action === 'archive') {
       await db.update(applications).set({ isArchived: true, updatedAt: new Date() }).where(eq(applications.id, id));
       successMsg = 'Application archived. It still exists in the system; remove the archived filter to see it again.';
@@ -384,6 +399,29 @@ try {
   console.error('[applications/[id]] offer lookup failed:', e?.cause?.message || e?.message);
 }
 const clock = offerClock(offerRow, civilToday());
+
+// HIRED ON THE APPLICATION, CLOSED ON THE REGISTER. Hired -> Withdrawn closes the employee record, and
+// setting the application back to Hired used to leave it closed: the person read Hired here and was
+// missing from every employee list. Read once, and only for a hired application.
+let closedRecord: { code: string; closedOn: string } | null = null;
+if (app.status === 'hired') {
+  try {
+    const er = await db.execute(sql`
+      SELECT employee_code, is_active, exit_date FROM hr_employees
+       WHERE application_id = ${id}::uuid
+       ORDER BY is_active DESC, created_at DESC LIMIT 1`);
+    const e0 = (Array.isArray(er) ? er : ((er as any)?.rows || []))[0] as any;
+    if (e0 && e0.is_active === false) {
+      const d = e0.exit_date ? new Date(e0.exit_date) : null;
+      closedRecord = {
+        code: String(e0.employee_code || ''),
+        closedOn: d && !isNaN(d.getTime()) ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '',
+      };
+    }
+  } catch (e: any) {
+    console.error('[applications/[id]] employee record lookup:', e?.cause?.message || e?.message);
+  }
+}
 const clockTone = clock.state === 'expired' || clock.state === 'overdue' ? '#f87171'
   : clock.state === 'due_soon' ? '#fbbf24'
   : clock.state === 'signed' ? '#7dd3a8'
@@ -498,6 +536,17 @@ function formatMsgTime(d: Date): string {
   {successMsg && <div style="margin:10px 16px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);color:#6ee7b7;border-radius:8px;padding:10px 14px;font-size:13px;">{successMsg}</div>}
   {hrSyncWarning && <div style="margin:10px 16px;background:rgba(232,196,106,0.1);border:1px solid rgba(232,196,106,0.35);color:#e8c46a;border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.55;">{hrSyncWarning}</div>}
   {stageWarning && <div style="margin:10px 16px;background:rgba(232,196,106,0.1);border:1px solid rgba(232,196,106,0.35);color:#e8c46a;border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.55;">{stageWarning}</div>}
+  {closedRecord && (
+    <div style="margin:10px 16px;background:rgba(232,196,106,0.1);border:1px solid rgba(232,196,106,0.35);color:#e8c46a;border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.55;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <span style="flex:1;min-width:220px;">
+        This application is Hired, but the employee record{closedRecord.code ? ' ' + closedRecord.code : ''} is closed{closedRecord.closedOn ? ' (closed ' + closedRecord.closedOn + ')' : ''}, so this person is missing from the employee lists, the directory and the task pickers.
+      </span>
+      <form method="POST" style="margin:0;">
+        <input type="hidden" name="action" value="reinstate_employee" />
+        <button type="submit" style="background:#FF4F00;border:none;color:#fff;font-weight:600;font-size:12px;padding:7px 14px;border-radius:8px;cursor:pointer;white-space:nowrap;">Put back on the employee register</button>
+      </form>
+    </div>
+  )}
 
   <!-- Quick actions bar -->
   <div style="padding:10px 16px;display:flex;gap:8px;border-bottom:1px solid #1a1a1f;overflow-x:auto;">

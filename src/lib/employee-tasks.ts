@@ -79,6 +79,10 @@ const logFail = (tag: string, e: any) => console.error('[employee-tasks] ' + tag
 /** One message for every refusal, so probing ids cannot distinguish "no such task" from "not yours". */
 const NOT_AVAILABLE = 'That task is not available.';
 
+/** Refusal for an assignee whose internship or fixed term has ended. Says where to go if it has not. */
+const ENGAGEMENT_ENDED = 'That person’s engagement has ended, so work is not assigned to them. '
+  + 'If they are continuing, start a new term for them on /admin/hr/completions first.';
+
 /**
  * What a person is shown when a write fails. Deliberately NOT the database's own words.
  *
@@ -1754,6 +1758,12 @@ export async function createTask(input: {
   /** 'draft' keeps it off the assignee's list until it is deliberately assigned. Defaults to assigned. */
   status?: 'draft' | 'assigned';
   ipAddress?: string | null;
+  /**
+   * The SESSION user, when it is the assigner. Used for one question only — may they manage employee
+   * records, which lets them assign to anybody — and ignored unless its id IS assignedByUserId, so a
+   * caller cannot borrow somebody else's authority by passing their object.
+   */
+  actor?: any;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const title = (input.title || '').trim();
   const assigner = String(input.assignedByUserId || '').trim();
@@ -1777,24 +1787,50 @@ export async function createTask(input: {
   const dueOn = dueRaw || null;
 
   const scope = String(input.scopeDepartmentId || '').trim();
-  const leadClause = scope ? sql`OR e.department_id::text = ${scope}` : sql``;
 
   try {
     await ensureTaskSchema();
-    const r = rows(await db.execute(sql`
+
+    // THE SAME SCOPE THE BOARD DRAWS ITS PICKER FROM (src/lib/workforce/people-under.ts). This used to
+    // be its own narrower clause — yourself, the reporting_manager_id column, your department — while
+    // the board offered the whole company to anybody who manages employee records and everybody under
+    // them through the Organization Graph. Every one of those picks came back "not available".
+    const { assignableScopeSql, engagedSql, orgGraphReady, endedEngagements } = await import('@/lib/workforce/people-under');
+    let orgWide = false;
+    if (input.actor && String(input.actor.id || '').trim() === assigner) {
+      const { can } = await import('@/lib/auth/permissions');
+      orgWide = can(input.actor, 'employee.manage');
+    }
+    const graphReady = await orgGraphReady();
+    const scopeSql = assignableScopeSql({ viewerUserId: assigner, scopeDepartmentId: scope || null, orgWide, graphReady });
+
+    // An internship that has ended (certificate issued, or its end date passed) still has an open
+    // record until somebody closes it. Work is not put on it.
+    const ended = await endedEngagements(employeeId);
+    if (ended.ok && ended.ended.has(employeeId)) {
+      return { ok: false, error: ENGAGEMENT_ENDED };
+    }
+
+    const insert = async (narrow: boolean) => rows(await db.execute(sql`
       INSERT INTO employee_tasks (employee_id, assigned_by_user_id, title, description, priority, status, due_on)
       SELECT e.id, ${assigner}::uuid, ${title.slice(0, 300)},
              ${(input.description || '').trim().slice(0, 4000) || null},
              ${priority}, ${status}, ${dueOn}::date
         FROM hr_employees e
        WHERE e.id::text = ${employeeId}
-         AND e.is_active = true
-         AND (
-           e.user_id::text = ${assigner}
-           OR e.reporting_manager_id::text = ${assigner}
-           ${leadClause}
-         )
+         AND ${engagedSql(narrow)}
+         AND ${scopeSql}
       RETURNING id, employee_id`))[0];
+
+    let r: any;
+    try {
+      r = await insert(false);
+    } catch (e: any) {
+      // 42703: a lifecycle column (exit_date, employment_status) was never added on this database.
+      // Ask again with is_active alone rather than refuse every assignment.
+      if (String(e?.cause?.code || e?.code || '') !== '42703') throw e;
+      r = await insert(true);
+    }
 
     if (!r?.id) return { ok: false, error: NOT_AVAILABLE };
 
@@ -2480,11 +2516,19 @@ export async function createProjectTask(input: {
   const dueOn = dueRaw || null;
 
   const scope = String(input.scopeDepartmentId || '').trim();
-  const leadClause = scope ? sql`OR e.department_id::text = ${scope}` : sql``;
 
   try {
     await ensureTaskSchema();
-    const r = rows(await db.execute(sql`
+
+    // The same people createTask() accepts — yourself, everyone under you by either kind of reporting
+    // line, the departments you head — plus anybody, when you run this project.
+    const { assignableScopeSql, engagedSql, orgGraphReady, endedEngagements } = await import('@/lib/workforce/people-under');
+    const graphReady = await orgGraphReady();
+    const scopeSql = assignableScopeSql({ viewerUserId: assigner, scopeDepartmentId: scope || null, orgWide: false, graphReady });
+    const ended = await endedEngagements(employeeId);
+    if (ended.ok && ended.ended.has(employeeId)) return { ok: false, error: ENGAGEMENT_ENDED };
+
+    const insert = async (narrow: boolean) => rows(await db.execute(sql`
       INSERT INTO employee_tasks
         (employee_id, assigned_by_user_id, title, description, priority, status, due_on, project_id)
       SELECT e.id, ${assigner}::uuid, ${title.slice(0, 300)},
@@ -2492,14 +2536,20 @@ export async function createProjectTask(input: {
              ${priority}, ${status}, ${dueOn}::date, ${projectId}::uuid
         FROM hr_employees e
        WHERE e.id::text = ${employeeId}
-         AND e.is_active = true
+         AND ${engagedSql(narrow)}
          AND (
-           e.user_id::text = ${assigner}
-           OR e.reporting_manager_id::text = ${assigner}
-           ${leadClause}
+           ${scopeSql}
            OR ${runsProjectSql(assigner, projectId)}
          )
       RETURNING id, employee_id`))[0];
+
+    let r: any;
+    try {
+      r = await insert(false);
+    } catch (e: any) {
+      if (String(e?.cause?.code || e?.code || '') !== '42703') throw e;
+      r = await insert(true);
+    }
 
     if (!r?.id) return { ok: false, error: NOT_AVAILABLE };
 

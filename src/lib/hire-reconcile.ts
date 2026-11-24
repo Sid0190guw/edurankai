@@ -737,7 +737,62 @@ export async function closeLeaverEdge(
 // THE WHOLE PICTURE, IN ONE ROUND OF READS
 // -------------------------------------------------------------------------------------------------
 
+// -------------------------------------------------------------------------------------------------
+// 11. HIRED, AND THE EMPLOYEE RECORD IS CLOSED
+// -------------------------------------------------------------------------------------------------
+
+export interface HiredButClosed {
+  applicationId: string;
+  employeeId: string;
+  fullName: string;
+  employeeCode: string | null;
+  roleTitle: string;
+  closedOn: string | null;
+  setHiredOn: string | null;
+}
+
+/**
+ * The application reads Hired and its employee record is closed, and the record was closed BEFORE
+ * the application was last set to Hired.
+ *
+ * That ordering is the signature of Hired -> Withdrawn -> Hired: the withdrawal closed the record
+ * and, until the fix beside this check, setting the application back to Hired left it closed. A
+ * person who genuinely left has a closed record too, but their exit came AFTER their application was
+ * last touched, and an exit closed by a completed separation is excluded outright. Neither appears.
+ */
+export async function hiredButClosed(limit = 50): Promise<Check<HiredButClosed>> {
+  return check('hiredButClosed', async () => {
+    const sepReady = rowsOf(await db.execute(sql`SELECT to_regclass('public.hr_separations') IS NOT NULL AS ok`))[0]?.ok === true;
+    const notSeparated = sepReady
+      ? sql`AND NOT EXISTS (SELECT 1 FROM hr_separations s WHERE s.employee_id = e.id AND s.status = 'closed')`
+      : sql``;
+    return rowsOf(await db.execute(sql`
+      SELECT a.id AS application_id, e.id AS employee_id, e.full_name, e.employee_code,
+             a.role_title_snapshot, e.exit_date, a.reviewed_at
+        FROM applications a
+        JOIN hr_employees e ON e.application_id = a.id
+       WHERE a.status = 'hired'
+         AND e.is_active = false
+         AND e.exit_date IS NOT NULL
+         AND a.reviewed_at IS NOT NULL
+         AND a.reviewed_at::date >= e.exit_date
+         AND NOT EXISTS (SELECT 1 FROM hr_employees x WHERE x.application_id = a.id AND x.is_active = true)
+         ${notSeparated}
+       ORDER BY a.reviewed_at DESC
+       LIMIT ${cap(limit)}`)).map((r: any) => ({
+      applicationId: String(r.application_id),
+      employeeId: String(r.employee_id),
+      fullName: String(r.full_name || ''),
+      employeeCode: r.employee_code ? String(r.employee_code) : null,
+      roleTitle: String(r.role_title_snapshot || ''),
+      closedOn: dateOnly(r.exit_date),
+      setHiredOn: dateOnly(r.reviewed_at),
+    }));
+  });
+}
+
 export interface ReconciliationReport {
+  hiredButClosed: Check<HiredButClosed>;
   signedNoEmployee: Check<SignedNoEmployee>;
   incompleteHandoffs: Check<IncompleteHandoff>;
   noAccount: Check<EmployeeNoAccount>;
@@ -767,7 +822,7 @@ export async function reconciliationReport(): Promise<ReconciliationReport> {
 
   const [
     signedNoEmployee, handoffs, noAccount, placementGaps, onboardingOpen,
-    rejectedDocs, lapsed, openLeavers, openEdges, exitsWithReports,
+    rejectedDocs, lapsed, openLeavers, openEdges, exitsWithReports, closedHires,
   ] = await Promise.all([
     signedOffersWithoutEmployee(),
     incompleteHandoffs(),
@@ -779,12 +834,14 @@ export async function reconciliationReport(): Promise<ReconciliationReport> {
     leaversStillActive(),
     leaversWithOpenEdges(),
     exitsWithReportsAttached(),
+    hiredButClosed(),
   ]);
 
   const all = [signedNoEmployee, handoffs, noAccount, placementGaps, onboardingOpen,
-    rejectedDocs, lapsed, openLeavers, openEdges, exitsWithReports];
+    rejectedDocs, lapsed, openLeavers, openEdges, exitsWithReports, closedHires];
 
   return {
+    hiredButClosed: closedHires,
     signedNoEmployee,
     incompleteHandoffs: handoffs,
     noAccount,
@@ -801,7 +858,7 @@ export async function reconciliationReport(): Promise<ReconciliationReport> {
     // noAccount counts only the BLOCKED rows. An employee whose address already has an account is
     // linked the moment they sign in, and counting them as urgent is how this number stopped meaning
     // anything — see the note on employeesWithoutAccount().
-    urgentCount: signedNoEmployee.rows.length + handoffs.rows.length
+    urgentCount: closedHires.rows.length + signedNoEmployee.rows.length + handoffs.rows.length
       + noAccount.rows.filter((r) => r.blocked).length
       + openLeavers.rows.length + openEdges.rows.length + exitsWithReports.rows.length,
     failedChecks: all.filter((c) => c.error).length,

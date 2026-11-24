@@ -382,6 +382,58 @@ export async function reopenCompletion(employeeId: string, userId: string | null
   await logAudit({ userId, action: 'hr.completion.reopened', entity: 'hr_engagement', entityId: employeeId }).catch(() => {});
 }
 
+/**
+ * THE ENGAGEMENT IS OVER: CLOSE THE RECORD.
+ *
+ * Issuing the certificate ends an internship on paper and left the employee record OPEN, so a finished
+ * intern stayed on every manager's team list, every task picker and the directory until somebody
+ * deactivated them by hand. This is that step, from the screen where the ending is decided: the
+ * record is closed as of the end date (or today, if the end is still ahead), with the reason
+ * 'engagement_completed'. A promotion on /admin/hr/promotions reopens it if they stay on.
+ *
+ * Refused while the engagement is still running: only a certificate, or an end date already passed
+ * without a hold, closes a record from here.
+ */
+export async function closeConcludedRecord(e: Engagement, userId: string | null): Promise<{ ok: boolean; message: string }> {
+  const today = civilToday();
+  const ended = e.outcome === 'certificate_issued' || (!!e.endDate && e.endDate < today && e.outcome !== 'held');
+  if (!ended) {
+    return { ok: false, message: 'This engagement has not ended: issue the certificate, or wait for the end date, before closing the record.' };
+  }
+  const day = e.endDate && e.endDate <= today ? e.endDate : today;
+  let hit: any;
+  try {
+    hit = rows(await db.execute(sql`
+      UPDATE hr_employees SET
+        is_active = false,
+        employment_status = 'completed',
+        exit_date = COALESCE(exit_date, ${day}::date),
+        exit_reason = COALESCE(NULLIF(exit_reason, ''), 'engagement_completed'),
+        updated_at = NOW()
+      WHERE id = ${e.employeeId}::uuid AND is_active = true
+      RETURNING employee_code`))[0];
+  } catch (err: any) {
+    // 42703: a lifecycle column was never added here. Close it on the columns every reader checks.
+    if (String(err?.cause?.code || err?.code || '') !== '42703') throw err;
+    hit = rows(await db.execute(sql`
+      UPDATE hr_employees SET is_active = false, exit_date = COALESCE(exit_date, ${day}::date), updated_at = NOW()
+       WHERE id = ${e.employeeId}::uuid AND is_active = true
+      RETURNING employee_code`))[0];
+  }
+  if (!hit) return { ok: false, message: 'No open record matched, so nothing was changed. It may already be closed.' };
+  await logAudit({
+    userId, action: 'hr.completion.record_closed', entity: 'hr_employee', entityId: e.employeeId,
+    diff: { closedOn: day, outcome: e.outcome || null, certificateSerial: e.certificateSerial || null },
+  }).catch(() => {});
+  return {
+    ok: true,
+    message: 'Record ' + (hit.employee_code ? String(hit.employee_code) + ' ' : '') + 'closed as of ' + day
+      + '. They no longer appear on team lists, the directory or task pickers. If they had people or a manager '
+      + 'recorded on the Organization Graph, close those lines on /admin/hr/reconciliation. To keep them on, '
+      + 'record a promotion on /admin/hr/promotions, which reopens the record.',
+  };
+}
+
 export async function setEndDate(employeeId: string, iso: string | null, userId: string | null): Promise<void> {
   await upsert(employeeId, { end_date_override: iso || null });
   await logAudit({ userId, action: 'hr.completion.end_date_set', entity: 'hr_engagement', entityId: employeeId, diff: { endDate: iso } }).catch(() => {});

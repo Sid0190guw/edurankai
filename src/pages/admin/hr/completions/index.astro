@@ -10,7 +10,7 @@ import AdminLayout from '@/layouts/AdminLayout.astro';
 import { canAccessSection, can } from '@/lib/auth/permissions';
 import {
   listEngagements, evaluateEngagement, notifyLead, issueCompletionCertificate, holdCompletion,
-  reopenCompletion, setEndDate, runEngine, type Engagement, type EvaluationDetail, type RunLine,
+  reopenCompletion, setEndDate, runEngine, closeConcludedRecord, type Engagement, type EvaluationDetail, type RunLine,
 } from '@/lib/hr/completion-engine';
 import { NOTIFY_LEAD_DAYS_BEFORE } from '@/lib/hr/completion-rules';
 import { longDate } from '@/lib/hr/brand-doc';
@@ -36,6 +36,28 @@ if (Astro.request.method === 'POST') {
   try {
     if (!mayWrite) {
       flash = 'Acting on a completion needs the employee-records permission.';
+    } else if (action === 'close_all_ended' && String(fd.get('sure') || '') !== '1') {
+      flash = 'Tick the box to confirm their engagements are over. Nothing was closed.';
+    } else if (action === 'close_all_ended') {
+      // Every engagement already over (certificate issued, or end date passed with no hold), closed in
+      // one press. Each goes through the same closeConcludedRecord() as the single button, which
+      // re-checks that it has ended, so a stale page cannot close somebody still running.
+      const all = await listEngagements();
+      if (!all.ready) flash = all.error;
+      else {
+        let closed = 0; let failed = 0;
+        for (const x of all.value) {
+          const over = x.outcome === 'certificate_issued' || (x.daysLeft != null && x.daysLeft < 0 && x.outcome !== 'held');
+          if (!over) continue;
+          try { const r = await closeConcludedRecord(x, user.id); if (r.ok) closed++; else failed++; }
+          catch (err: any) { failed++; console.error('[admin/hr/completions] close_all_ended', err?.cause?.message || err?.message); }
+        }
+        flash = closed === 0 && failed === 0
+          ? 'No engagement has finished, so nothing was closed.'
+          : 'Closed ' + closed + ' record(s) whose engagement had finished.'
+            + (failed ? ' ' + failed + ' could not be closed; open each to see why.' : '')
+            + ' To keep somebody on, record a promotion on /admin/hr/promotions.';
+      }
     } else if (action === 'run' || action === 'preview') {
       runWasDry = action === 'preview';
       const r = await runEngine({ dryRun: runWasDry, actorUserId: user.id });
@@ -71,6 +93,8 @@ if (Astro.request.method === 'POST') {
       } else if (e && action === 'reopen') {
         await reopenCompletion(employeeId, user.id);
         flash = 'Reopened. The engine will evaluate it again on its next pass, or press Evaluate.';
+      } else if (e && action === 'close_record') {
+        flash = (await closeConcludedRecord(e, user.id)).message;
       }
     }
   } catch (err: any) {
@@ -96,6 +120,13 @@ if (focus) {
   try { detail = await evaluateEngagement(focus); } catch (e: any) { evalError = String(e?.cause?.message || e?.message || 'unknown error'); }
 }
 
+// The engagement is over (certificate issued, or the end date passed with no hold), so the record can
+// be closed from here. Worked out above the markup: no comparison operators inside JSX in this repo.
+const focusEnded = !!focus && (focus.outcome === 'certificate_issued'
+  || (focus.daysLeft != null && focus.daysLeft < 0 && focus.outcome !== 'held'));
+// Engagements already over whose record is still open: what the bulk close button acts on.
+const finishedCount = engagements.filter((x) => x.outcome === 'certificate_issued'
+  || (x.daysLeft != null && x.daysLeft < 0 && x.outcome !== 'held')).length;
 const endingSoon = engagements.filter((x) => x.daysLeft != null && x.daysLeft >= 0 && x.daysLeft <= 30 && !x.outcome).length;
 const atEnd = engagements.filter((x) => x.daysLeft != null && x.daysLeft <= 0 && !x.outcome).length;
 const issued = engagements.filter((x) => x.outcome === 'certificate_issued').length;
@@ -160,6 +191,15 @@ function tone(state: string): string {
     <div class="runbar">
       <form method="POST"><input type="hidden" name="action" value="preview" /><button class="btn ghost" type="submit">Preview the engine</button></form>
       <form method="POST"><input type="hidden" name="action" value="run" /><button class="btn" type="submit">Run the engine now</button></form>
+      {finishedCount > 0 && (
+        <form method="POST" class="inline">
+          <input type="hidden" name="action" value="close_all_ended" />
+          {/* A ticked box rather than a confirm() dialog: admin pages open in a side panel framed
+              without allow-modals, where confirm() silently returns false. */}
+          <label class="sub"><input type="checkbox" name="sure" value="1" required /> Their engagement is over</label>
+          <button class="btn ghost" type="submit">Close the {finishedCount} finished record{finishedCount === 1 ? '' : 's'}</button>
+        </form>
+      )}
     </div>
   )}
 
@@ -209,6 +249,12 @@ function tone(state: string): string {
             <input type="hidden" name="action" value="notify" /><input type="hidden" name="employee_id" value={focus.employeeId} />
             <button class="btn ghost" type="submit">{focus.leadNotifiedAt ? 'Ask the lead again' : 'Ask the lead to review now'}</button>
           </form>
+          {focusEnded && (
+            <form method="POST" class="inline">
+              <input type="hidden" name="action" value="close_record" /><input type="hidden" name="employee_id" value={focus.employeeId} />
+              <button class="btn" type="submit">Close the record: engagement finished</button>
+            </form>
+          )}
           {focus.outcome ? (
             <form method="POST" class="inline">
               <input type="hidden" name="action" value="reopen" /><input type="hidden" name="employee_id" value={focus.employeeId} />
