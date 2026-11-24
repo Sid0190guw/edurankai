@@ -440,6 +440,11 @@ export async function getDirectReports(
   if (!isUuid(managerEmployeeId)) return [];
   const at = asOfIso(opts);
   if (!at) return [];
+  // "WHO REPORTS TO ME NOW" MEANS PEOPLE WHO ARE STILL HERE. An edge whose report has left stays open
+  // until somebody closes it on /admin/hr/reconciliation, and until then a closed record kept showing
+  // up as a current report on every team list, calendar and digest that reads this. A question about
+  // a past date (opts.asOf) is history and keeps everyone who was in force then.
+  const stillHere = opts?.asOf ? sql`` : sql`AND e.is_active = true`;
   try {
     await ensureOrgGraphSchema();
     const r = await (await database()).execute(sql`
@@ -449,6 +454,7 @@ export async function getDirectReports(
        WHERE r.type = 'reporting_manager'
          AND r.subject_employee_id = ${managerEmployeeId}::uuid
          AND ${inForce('r', at)}
+         ${stillHere}
        ORDER BY e.full_name ASC`);
     return rows(r).map(mapPerson);
   } catch (e: any) {

@@ -263,20 +263,68 @@ export async function completeHire(input: CompleteHireInput): Promise<HireComple
   // STEP 1 — THE EMPLOYEE RECORD
   // ---------------------------------------------------------------------------------------------
   try {
+    // An OPEN record wins over a closed one, and this application's own record over anybody else's,
+    // so a person with an old closed internship and a current contract resolves to the contract.
     const existing = rows(await db.execute(sql`
-      SELECT id, employee_code FROM hr_employees
+      SELECT id, employee_code, is_active, application_id::text AS application_id FROM hr_employees
        WHERE (${applicationId}::uuid IS NOT NULL AND application_id = ${applicationId}::uuid)
           OR (${joinerUserId}::uuid IS NOT NULL AND user_id = ${joinerUserId}::uuid)
           OR (${candidateEmail} <> '' AND lower(COALESCE(personal_email, '')) = lower(${candidateEmail}))
           OR (${candidateEmail} <> '' AND lower(COALESCE(email, '')) = lower(${candidateEmail}))
+       ORDER BY is_active DESC,
+                (${applicationId}::uuid IS NOT NULL AND application_id = ${applicationId}::uuid) DESC,
+                created_at DESC
        LIMIT 1`));
 
-    if (existing.length) {
+    const closed = existing.length > 0 && existing[0].is_active === false;
+    const ownRecord = closed && !!applicationId && String(existing[0].application_id || '') === applicationId;
+
+    if (existing.length && !closed) {
       out.employeeId = String(existing[0].id);
       out.employeeCode = existing[0].employee_code ? String(existing[0].employee_code) : null;
       out.ok = true;
       step('employee_record', true, 'Already on the employee register'
         + (out.employeeCode ? ' as ' + out.employeeCode : '') + '; no second record was created.');
+    } else if (ownRecord) {
+      // THIS application's record, closed when the application was marked Withdrawn or Rejected and
+      // now set back to Hired. Reading it as "already on the register" left the person hired on paper
+      // and absent from every employee list. It is reopened, unless a completed exit closed it.
+      const { reinstateClosedHire } = await import('@/lib/hr/sync');
+      const back = await reinstateClosedHire(applicationId!, actor);
+      out.employeeId = String(existing[0].id);
+      out.employeeCode = existing[0].employee_code ? String(existing[0].employee_code) : null;
+      if (back.ok && back.action === 'reinstated') {
+        out.ok = true;
+        step('employee_record', true, 'Back on the employee register'
+          + (out.employeeCode ? ' as ' + out.employeeCode : '')
+          + ': the record closed' + (back.closedOn ? ' on ' + back.closedOn : '')
+          + ' when this application was withdrawn has been reopened.');
+      } else if (back.ok && back.action === 'separated') {
+        out.ok = false;
+        out.error = 'The employee record ' + (out.employeeCode || '') + ' was closed by a completed separation, '
+          + 'so it was not reopened from the application. Reopen it on the employee record if this person is returning.';
+        // Nothing below may write onto, or start onboarding for, a record that stays closed.
+        out.employeeId = null;
+        step('employee_record', false, out.error);
+      } else if (back.ok) {
+        out.ok = true;
+        step('employee_record', true, 'Already on the employee register'
+          + (out.employeeCode ? ' as ' + out.employeeCode : '') + '.');
+      } else {
+        out.ok = false;
+        out.error = 'The employee record ' + (out.employeeCode || '') + ' is closed and could not be reopened: ' + (back.error || 'unknown reason');
+        out.employeeId = null;
+        step('employee_record', false, out.error);
+      }
+    } else if (existing.length) {
+      // A CLOSED record from an EARLIER engagement (matched by their account or email). It is not
+      // reopened from here: it belongs to a different application, and a returning person is a
+      // promotion or a rehire decision. Said out loud instead of reported as "already on the register".
+      const code = existing[0].employee_code ? String(existing[0].employee_code) : 'an earlier record';
+      out.ok = false;
+      out.error = 'This person has a CLOSED employee record from an earlier engagement (' + code + '), and no open one. '
+        + 'Nothing was reopened automatically. Reopen ' + code + ' from /admin/hr/employees, or record the move on /admin/hr/promotions.';
+      step('employee_record', false, out.error);
     } else if (applicationId) {
       // THROUGH THE SAME DOOR AS AN ADMIN HIRE. hr/sync.ts sets department_id from the role and mints
       // the code with a collision retry; a candidate signing their own offer used to bypass it.

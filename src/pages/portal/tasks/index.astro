@@ -53,27 +53,16 @@
 // shut by default at the top of it rather than a second screen to navigate to. Shut, it costs one
 // 44px row; the columns are not pushed down by a form nobody is filling in right now.
 //
-// WHO MAY BE ASSIGNED TO, AND WHY THE LIST IS THIS SHORT. createTask() authorises three routes and
-// re-derives every one of them inside its own INSERT ... SELECT, against the TARGET's row:
+// WHO MAY BE ASSIGNED TO. One clause, assignableScopeSql() in src/lib/workforce/people-under.ts, used
+// by this picker, by the POST check below AND by createTask()'s own INSERT ... SELECT:
 //
-//     e.user_id = the assigner            -- themselves; self-assigned work is ordinary
-//  OR e.reporting_manager_id = the assigner  -- their own reports (this column holds a USERS id)
-//  OR e.department_id = scopeDepartmentId    -- present ONLY when the caller passes that scope
+//     yourself
+//  OR everybody under you, at any depth, by reporting_manager_id OR the Organization Graph
+//  OR the departments you head (session scope, or a department-head line in the graph)
+//  OR anybody, if you may manage employee records (employee.manage)
 //
-// and its own doc says `scopeDepartmentId` is the department-head route and must come from
-// gate.scopeDepartmentId — which workspace-access.ts populates for role === 'department_head' and
-// leaves null for everyone else. So "their own department" here means THE DEPARTMENT THEY LEAD, and
-// this page builds its dropdown from exactly those three routes and passes exactly that scope.
-//
-// The wider reading was considered and rejected: passing the actor's OWN hr_employees.department_id
-// as scopeDepartmentId would let any employee put work on any colleague's list, which is a rights
-// model this page would be inventing on top of the engine's — and the second copy is always the one
-// nobody remembers to update. If assigning across a department without leading it is wanted, it
-// belongs in employee-tasks.ts next to the other three routes, not in a dropdown here.
-//
-// Somebody with no reports and no department to lead therefore sees exactly one option: themselves.
-// That is honest — self-assigned work is real work and it puts real rows on their board — and it is
-// what the engine will actually accept from them.
+// and never somebody who has left or whose internship has ended. The picker and the engine used to
+// carry separate clauses, and the engine's was narrower, so most picks were refused at the write.
 //
 // THE OPTIONS ARE NOT THE CHECK. The dropdown is drawn from a query, and a query result is a
 // suggestion; the POST handler re-asks the database whether this actor may assign to the id that
@@ -256,16 +245,10 @@ const selfUrl = boardUrl({});
 // never clicked. Here the SELECT that draws the options and the SELECT that authorises the POST are
 // the same text with a different projection.
 //
-// It mirrors createTask()'s own WHERE clause, and deliberately cannot be wider than it: the lead
-// route appears only when the SESSION carries a department scope, which is exactly the value passed
-// to createTask() as `scopeDepartmentId`. Every comparison is ::text — reporting_manager_id holds a
-// USERS id, department_id is a varchar(50) slug in src/lib/db/schema.ts and a UUID in
-// db/hr-schema.sql, and a ::uuid cast would throw on half the estate rather than return no rows.
-//
-// An unresolvable viewer compiles to `false`: nobody, never everybody.
-const assignLeadClause: SQL = scopeDepartmentId
-  ? sql`OR e.department_id::text = ${scopeDepartmentId}`
-  : sql``;
+// It IS createTask()'s own WHERE clause now (assignableScopeSql in src/lib/workforce/people-under.ts),
+// so it cannot be wider than the write. The department route appears only for the departments this
+// person heads: the SESSION's scope (role department_head) or a department-head line in the
+// Organization Graph. An unresolvable viewer compiles to `false`: nobody, never everybody.
 
 // THE PEOPLE-WIDE ROUTE, and the reason the dropdown was empty for the founder.
 //
@@ -286,16 +269,21 @@ const assignLeadClause: SQL = scopeDepartmentId
 // employee.manage gets the same reach and 'super_admin' appears nowhere in this file.
 const { can } = await import('@/lib/auth/permissions');
 const assignsAcrossOrg = can(user as any, 'employee.manage');
-const assignOrgClause: SQL = assignsAcrossOrg
-  ? sql`OR e.is_active = true`
-  : sql``;
 
-const assignableScope: SQL = viewerUserId
-  ? sql`(e.user_id::text = ${viewerUserId}
-      OR e.reporting_manager_id::text = ${viewerUserId}
-      ${assignLeadClause}
-      ${assignOrgClause})`
-  : sql`false`;
+// ONE SCOPE, SHARED WITH THE ENGINE. assignableScopeSql() is the clause createTask() writes with, so
+// the people this picker offers are exactly the people the write accepts. It reads reporting lines
+// from the employee record AND the Organization Graph, follows the chain all the way down (a Chief
+// Officer's people are the whole subtree), and adds the departments this person heads. Before, the
+// picker and the engine each had their own clause, and the engine's was narrower: every pick from
+// "Everyone else" came back "That task is not available".
+const peopleMod = await import('@/lib/workforce/people-under');
+const graphReady = await peopleMod.orgGraphReady();
+const assignableScope: SQL = peopleMod.assignableScopeSql({
+  viewerUserId,
+  scopeDepartmentId,
+  orgWide: assignsAcrossOrg,
+  graphReady,
+});
 
 /**
  * May this actor put work on this employee, and what is that person called?
@@ -427,7 +415,7 @@ if (Astro.request.method === 'POST') {
         } else if (!target.ok) {
           // One sentence whether the record does not exist, is closed, or is simply not theirs to
           // assign to. Probing ids must not be able to tell those apart.
-          assignError = 'You cannot assign work to that person. You can assign to yourself, to anyone HR has recorded as reporting to you, and to your department if you lead one.';
+          assignError = 'You cannot assign work to that person. You can assign to yourself, to anyone under you in the reporting line (at any level), and to a department you head.';
           renderInstead = true;
           // A posted assignee outside the scope is worth a record. It is not proof of anything on
           // its own — a stale page reaches here honestly — but a change to who somebody can put
@@ -457,6 +445,9 @@ if (Astro.request.method === 'POST') {
             scopeDepartmentId,
             status: 'assigned',
             ipAddress: Astro.clientAddress,
+            // The session user, so the engine can ask the one question the picker asked: may they
+            // manage employee records (and so assign to anybody).
+            actor: user,
           });
 
           if (res.ok) {
@@ -578,11 +569,13 @@ const truncated = boardOk && allTasks.length >= BOARD_LIMIT;
 // gender, Aadhaar, PAN and bank details into the render context of a page that shows none of them —
 // `gender` is the exact column read in the 2026-08-02 breach. A picker needs an id, a name, and
 // enough to tell two people with the same name apart.
-const ASSIGN_ROSTER_LIMIT = 200;
+const ASSIGN_ROSTER_LIMIT = 400;
 
 let assignRosterOk = false;
 let assignRosterTruncated = false;
 const assignPeople: any[] = [];
+/** Open records left out of the picker because their internship or fixed term has ended. */
+let assignEndedHidden = 0;
 
 if (mayUse) {
   try {
@@ -590,27 +583,46 @@ if (mayUse) {
     // checkAssignable() for why a query that names an absent column is a different animal from one
     // that does not.
     await ensureTaskSchema();
-    const roster = rowsOf(await db.execute(sql`
+    const viewerIsUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(viewerUserId);
+    // CLOSEST FIRST, so the people under this person are never the ones a long company-wide list
+    // pushes past the limit: yourself, then your chain by depth, then your department, then everyone.
+    // People who have left (engagedSql) are not offered at all.
+    const readRoster = async (narrow: boolean) => rowsOf(await db.execute(sql`
       SELECT e.id::text AS id,
              e.full_name,
              e.designation,
              e.department_id::text AS department_id,
              e.employment_type,
-             (e.user_id::text = ${viewerUserId}) AS is_me,
-             (e.reporting_manager_id::text = ${viewerUserId}) AS is_report,
-             ${scopeDepartmentId ? sql`(e.department_id::text = ${scopeDepartmentId})` : sql`false`} AS is_dept
+             ${viewerIsUuid ? sql`(e.user_id = ${viewerUserId})` : sql`false`} AS is_me,
+             u.depth AS depth,
+             ${peopleMod.headedDepartmentSql(viewerUserId, scopeDepartmentId, graphReady)} AS is_dept
         FROM hr_employees e
-       WHERE e.is_active = true
+        LEFT JOIN (${peopleMod.underWithDepthSql(viewerUserId, graphReady)}) u ON u.emp_id = e.id
+       WHERE ${peopleMod.engagedSql(narrow)}
          AND ${assignableScope}
-       ORDER BY e.full_name ASC
+       ORDER BY is_me DESC NULLS LAST, (u.depth IS NULL), u.depth, is_dept DESC NULLS LAST, e.full_name ASC
        LIMIT ${ASSIGN_ROSTER_LIMIT}`));
+    let roster: any[];
+    try {
+      roster = await readRoster(false);
+    } catch (e: any) {
+      // 42703: exit_date or employment_status was never added on this database.
+      if (String(e?.cause?.code || e?.code || '') !== '42703') throw e;
+      roster = await readRoster(true);
+    }
 
     assignRosterOk = true;
     assignRosterTruncated = roster.length >= ASSIGN_ROSTER_LIMIT;
 
+    // An internship whose certificate was issued, or whose end date has passed, still has an open
+    // record until somebody closes it. It is not offered here, and the engine refuses it too.
+    const ended = await peopleMod.endedEngagements();
+
     for (const r of roster) {
       const id = String(r.id || '').trim();
       if (!id) continue;
+      if (r.is_me !== true && ended.ok && ended.ended.has(id)) { assignEndedHidden++; continue; }
+      const depth = r.depth === null || r.depth === undefined ? null : Number(r.depth);
       assignPeople.push({
         id,
         // A name is not a permission and its absence is not an error. Never render a bare UUID.
@@ -618,16 +630,13 @@ if (mayUse) {
         designation: String(r.designation || '').trim(),
         departmentId: String(r.department_id || '').trim(),
         employmentType: String(r.employment_type || '').trim(),
-        // is_me, is_report and is_dept come back NULL when the underlying column is NULL, so each is
-        // tested for an explicit true. The order matters: somebody can be your report AND in the
-        // department you lead AND in the company, and they are listed ONCE under the closest
-        // relationship. 'org' is last precisely because it is the weakest claim — being reachable
-        // because you administer employee records is not the same as somebody reporting to you, and
-        // an optgroup that said "your department" over the whole company would be a lie the reader
-        // has no way to catch.
+        // Each person is listed ONCE under the closest relationship. 'org' is last precisely because
+        // it is the weakest claim: being reachable because you administer employee records is not
+        // the same as somebody being under you.
         relation: r.is_me === true ? 'me'
-          : (r.is_report === true ? 'report'
-          : (r.is_dept === true ? 'dept' : 'org')),
+          : depth === 1 ? 'report'
+          : depth !== null ? 'indirect'
+          : r.is_dept === true ? 'dept' : 'org',
       });
     }
   } catch (e: any) {
@@ -643,6 +652,7 @@ if (mayUse) {
 // JSX is a known parser trap in .astro files here.
 const assignMine = assignPeople.filter((p: any) => p.relation === 'me');
 const assignReports = assignPeople.filter((p: any) => p.relation === 'report');
+const assignIndirect = assignPeople.filter((p: any) => p.relation === 'indirect');
 const assignDept = assignPeople.filter((p: any) => p.relation === 'dept');
 const assignOrg = assignPeople.filter((p: any) => p.relation === 'org');
 
@@ -921,6 +931,13 @@ try {
                     ))}
                   </optgroup>
                 )}
+                {assignIndirect.length > 0 && (
+                  <optgroup label="Further down your reporting line">
+                    {assignIndirect.map((p: any) => (
+                      <option value={p.id} selected={assignWho === p.id}>{personLabel(p)}</option>
+                    ))}
+                  </optgroup>
+                )}
                 {assignDept.length > 0 && (
                   <optgroup label="The department you lead">
                     {assignDept.map((p: any) => (
@@ -990,13 +1007,24 @@ try {
         )}
 
         <p class="asn__scope">
-          {scopeDepartmentId
-            ? 'You can give work to yourself, to anyone HR has recorded as reporting to you, and to the department you lead.'
-            : 'You can give work to yourself and to anyone HR has recorded as reporting to you.'}
+          {assignsAcrossOrg
+            ? 'You can give work to anyone at EduRankAI. The people under you are listed first: your direct reports, then the rest of your reporting line, then any department you head.'
+            : 'You can give work to yourself, to everyone under you in the reporting line (at any level), and to any department you head.'}
           {' '}
           If somebody who reports to you is missing, ask HR to set you as their reporting manager on
           their employee record.
         </p>
+        {assignEndedHidden > 0 && (
+          <p class="asn__scope">
+            {assignEndedHidden === 1 ? '1 person is' : assignEndedHidden + ' people are'} not listed because their internship or fixed term has ended.
+            {' '}If somebody is continuing, HR starts a new term for them on the completions screen and they reappear here.
+          </p>
+        )}
+        {!graphReady && (
+          <p class="asn__scope">
+            Reporting lines are being read from employee records only: the Organization Graph is not set up on this deployment.
+          </p>
+        )}
 
         {scopeDepartmentId && <p class="asn__scope">{DEPARTMENT_COVERAGE_NOTICE}</p>}
 

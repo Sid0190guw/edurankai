@@ -27,7 +27,7 @@ import { civilToday } from '@/lib/page-safety';
 export type HrSyncResult = {
   ok: boolean;
   /** What actually happened, so a caller can say "already on the register" rather than "created". */
-  action: 'none' | 'created' | 'already_exists' | 'offboarded' | 'no_application';
+  action: 'none' | 'created' | 'already_exists' | 'reinstated' | 'offboarded' | 'no_application';
   employeeCode?: string;
   /** Present only when ok is false. The Postgres reason, not the failed statement. */
   error?: string;
@@ -79,7 +79,15 @@ async function syncHiredToEmployee(applicationId: string, actorUserId: string): 
     `);
     const _existingRows = Array.isArray(existing) ? existing : (existing?.rows || []);
     if (_existingRows.length > 0) {
-      return { ok: true, action: 'already_exists', employeeCode: String((_existingRows[0] as any)?.employee_code || '') };
+      // Set back to Hired after a withdrawal closed the record: open it again rather than report a
+      // closed record as "already on the register".
+      const back = await reinstateClosedHire(applicationId, actorUserId || null);
+      if (!back.ok) return { ok: false, action: 'none', error: 'The employee record exists but is closed, and reopening it failed: ' + (back.error || 'unknown') };
+      if (back.action === 'separated') {
+        return { ok: false, action: 'already_exists', employeeCode: back.employeeCode,
+          error: 'The employee record ' + (back.employeeCode || '') + ' was closed by a completed separation, so it was not reopened from here. Reopen it on the employee record if this person is returning.' };
+      }
+      return { ok: true, action: back.action === 'reinstated' ? 'reinstated' : 'already_exists', employeeCode: String((_existingRows[0] as any)?.employee_code || '') };
     }
 
     const fullName = ((a.first_name || '') + ' ' + (a.last_name || '')).trim();
@@ -128,6 +136,98 @@ async function syncHiredToEmployee(applicationId: string, actorUserId: string): 
     // e.cause carries the real Postgres reason; err.message is only the failed statement.
     const reason = err?.cause?.message || err?.message || 'unknown';
     logEvent('error', 'hr.sync.employee_create_failed', { applicationId, reason });
+    return { ok: false, action: 'none', error: reason };
+  }
+}
+
+export type ReinstateResult = {
+  ok: boolean;
+  /**
+   * 'reinstated'  the record was closed and is open again.
+   * 'open'        it was never closed; nothing to do.
+   * 'separated'   it was closed by a completed exit, which a status flip must not undo.
+   * 'none'        there is no record for this application.
+   */
+  action: 'reinstated' | 'open' | 'separated' | 'none';
+  employeeId?: string;
+  employeeCode?: string;
+  /** The exit that was undone, so the screen can say what it reversed. */
+  closedOn?: string | null;
+  error?: string;
+};
+
+/**
+ * PUT A HIRE BACK ON THE REGISTER WHEN THE APPLICATION IS SET BACK TO HIRED.
+ *
+ * Hired -> Withdrawn closes the employee record (syncOffboardEmployee above: is_active false, an exit
+ * date, an exit reason). Withdrawn -> Hired then found that same record, said "already on the
+ * employee register", and left it CLOSED — so the person read Hired on their application while they
+ * were missing from every employee list, every directory and every task picker. This is the other
+ * half of that pair.
+ *
+ * It reopens only the record that belongs to THIS application, and never one closed by a completed
+ * separation: an exit with clearances, an interview and a settlement behind it is a decision, and a
+ * dropdown on the application must not quietly reverse it. That case comes back as 'separated' so
+ * the screen says where to go instead.
+ */
+export async function reinstateClosedHire(applicationId: string, actorUserId: string | null): Promise<ReinstateResult> {
+  try {
+    const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+    const rec = rowsOf(await db.execute(sql`
+      SELECT id, employee_code, is_active, exit_date
+        FROM hr_employees
+       WHERE application_id = ${applicationId}::uuid
+       ORDER BY is_active DESC, created_at DESC
+       LIMIT 1`))[0];
+    if (!rec) return { ok: true, action: 'none' };
+    const employeeId = String(rec.id);
+    const employeeCode = rec.employee_code ? String(rec.employee_code) : undefined;
+    if (rec.is_active !== false) return { ok: true, action: 'open', employeeId, employeeCode };
+
+    // hr_separations is created by a bootstrap, so on a database where it was never created there is
+    // no completed exit to protect and the question is simply not asked.
+    const sepReady = rowsOf(await db.execute(sql`SELECT to_regclass('public.hr_separations') IS NOT NULL AS ok`))[0]?.ok === true;
+    if (sepReady) {
+      const sep = rowsOf(await db.execute(sql`
+        SELECT 1 AS hit FROM hr_separations
+         WHERE employee_id = ${employeeId}::uuid AND status = 'closed'
+         LIMIT 1`));
+      if (sep.length) return { ok: true, action: 'separated', employeeId, employeeCode };
+    }
+
+    const closedOn = rec.exit_date ? String(rec.exit_date instanceof Date ? rec.exit_date.toISOString() : rec.exit_date).slice(0, 10) : null;
+    try {
+      await db.execute(sql`
+        UPDATE hr_employees SET
+          is_active = true,
+          employment_status = 'active',
+          exit_date = NULL,
+          exit_reason = NULL,
+          last_working_day = NULL,
+          updated_at = NOW()
+        WHERE id = ${employeeId}::uuid AND is_active = false`);
+    } catch (e: any) {
+      // 42703: one of the lifecycle columns was never added on this database. Reopen with the two
+      // columns every reader of "is this person here" checks, rather than leave them closed.
+      if (String(e?.cause?.code || e?.code || '') !== '42703') throw e;
+      await db.execute(sql`
+        UPDATE hr_employees SET is_active = true, exit_date = NULL, updated_at = NOW()
+         WHERE id = ${employeeId}::uuid AND is_active = false`);
+    }
+    try {
+      const { logAudit } = await import('@/lib/audit');
+      await logAudit({
+        userId: actorUserId || null, action: 'hr.employee.reinstated', entity: 'hr_employee', entityId: employeeId,
+        diff: { applicationId, employeeCode, closedOn, reason: 'application set back to hired' },
+      });
+    } catch (e: any) {
+      console.error('[hr/sync] reinstate audit', e?.cause?.message || e?.message);
+    }
+    logEvent('info', 'hr.sync.employee_reinstated', { applicationId, employeeCode });
+    return { ok: true, action: 'reinstated', employeeId, employeeCode, closedOn };
+  } catch (err: any) {
+    const reason = err?.cause?.message || err?.message || 'unknown';
+    logEvent('error', 'hr.sync.employee_reinstate_failed', { applicationId, reason });
     return { ok: false, action: 'none', error: reason };
   }
 }

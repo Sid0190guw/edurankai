@@ -477,6 +477,7 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // Absent, /admin/courses/external cannot curate anything and /portal/courses/external shows nothing.
   { module: 'External learning library', table: 'xl_resources', owner: 'src/lib/external-learning.ts' },
   { module: 'External learning progress', table: 'xl_progress', owner: 'src/lib/external-learning.ts' },
+  { module: 'Organization Graph (reporting lines)', table: 'org_relationships', owner: 'src/lib/org-graph-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed
