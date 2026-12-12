@@ -4,7 +4,7 @@
 // `samarth` section at export level.
 import AdminFrame from '@/components/samarth/AdminFrame.astro';
 import { canAccessSection } from '@/lib/auth/permissions';
-import { listApplications } from '@/lib/samarth/applications';
+import { listApplications, siblingCounts, archiveEmptyDuplicates } from '@/lib/samarth/applications';
 import { APPLICATION_STATUSES, statusLabel } from '@/lib/samarth/workflow';
 import { APPLICANT_CATEGORIES, categoryLabel } from '@/lib/samarth/categories';
 import { PATHWAYS, pathwayById } from '@/lib/samarth/pathways';
@@ -38,9 +38,25 @@ if (u.get('export') === 'csv') {
   return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="samarth-consultation-requests.csv"', 'Cache-Control': 'no-store' } });
 }
 
+// ARCHIVE THE EMPTY COPIES. Somebody who lost their link registered again and again; the copies hold
+// nothing and the newest of each set is kept. A POST, recorded on every request it touches.
+if (Astro.request.method === 'POST') {
+  if (!(await canAccessSection(user, 'samarth', 'edit'))) return Astro.redirect('/admin/samarth/applications?err=' + encodeURIComponent('Archiving needs the SAMARTH edit permission.'));
+  const r = await archiveEmptyDuplicates({ userId: user.id, name: user.name || user.email || 'Staff' });
+  return Astro.redirect('/admin/samarth/applications?' + (r.ok ? 'msg=' + encodeURIComponent(r.archived ? r.archived + ' empty copies archived. Nothing was deleted.' : 'There are no empty copies to archive.') : 'err=' + encodeURIComponent(r.error)));
+}
+
 const list = await listApplications({ ...filter, limit: 50 });
 const items = list.ready ? list.value.items : [];
 const next = list.ready ? list.value.next : null;
+const siblings = await siblingCounts(items.map((a) => a.contactEmail));
+const rows = items.map((a) => ({
+  ...a,
+  // What the request is, or where it stopped. A request with no title has not reached its project
+  // requirements yet; "Untitled" read like a record somebody had forgotten to name.
+  what: a.title || (a.status === 'DRAFT' ? 'Registered, details not given yet' : a.status === 'DETAILS_COMPLETE' ? 'Details given, project not described yet' : 'No project title'),
+  others: Math.max(0, (siblings.get(String(a.contactEmail || '').toLowerCase()) || 1) - 1),
+}));
 const qs = (extra: Record<string, string>) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries({ q: filter.q, status: filter.status, category: filter.category, country: filter.country, pathway: filter.pathway, archived: filter.archived ? '1' : '', ...extra })) if (v) p.set(k, v);
@@ -65,6 +81,10 @@ const tone = (s: string) => (['BOOKING_REQUESTED', 'FEE_PENDING'].includes(s) ? 
       <a class="sa-btn ghost" href={qs({ export: 'csv' })}>Export CSV</a>
     </div>
   </form>
+  <form method="POST" class="sa-inline" style="margin:-4px 0 14px;">
+    <button class="sa-btn ghost" type="submit">Archive empty copies</button>
+    <span class="hint">Archives requests at their first two steps with no project described, where the same person has a newer request in the same category. Nothing is deleted.</span>
+  </form>
 
   {!list.ready && <div class="sa-flash warn">{list.error}</div>}
   {list.ready && items.length === 0 && <div class="sa-empty">No consultation requests match. {filter.q || filter.status || filter.category ? 'Try clearing the filters.' : 'Requests appear here as soon as someone registers at /samarth/register.'}</div>}
@@ -72,10 +92,10 @@ const tone = (s: string) => (['BOOKING_REQUESTED', 'FEE_PENDING'].includes(s) ? 
     <div class="sa-scroll"><table class="sa-table">
       <thead><tr><th>Request</th><th>Applicant</th><th>Status</th><th>Fee</th><th>Consultant</th><th>Received</th></tr></thead>
       <tbody>
-        {items.map((a) => (
+        {rows.map((a) => (
           <tr>
-            <td><a href={'/admin/samarth/applications/' + a.id}><strong>{a.ref}</strong></a><br /><span style="color:#c8c8d0;">{a.title || 'Untitled'}</span><br /><span class="hint">{pathwayById(a.pathway)?.label || ''}</span></td>
-            <td>{a.orgName || a.contactName}<br /><span class="hint">{categoryLabel(a.category)}, {countryName(a.country)}{a.official?.level ? ' · ' + a.official.level : ''}</span></td>
+            <td><a href={'/admin/samarth/applications/' + a.id}><strong>{a.ref}</strong></a><br /><span style={a.title ? 'color:#c8c8d0;' : 'color:#8a8a94;font-style:italic;'}>{a.what}</span><br /><span class="hint">{pathwayById(a.pathway)?.label || ''}</span></td>
+            <td>{a.orgName || a.contactName}{a.orgName && a.contactName ? <span class="hint"> ({a.contactName})</span> : null}<br /><span class="hint">{categoryLabel(a.category)}, {countryName(a.country)}{a.official?.level ? ' · ' + a.official.level : ''}</span>{a.others > 0 && <><br /><a class="hint" style="color:#fbbf24;" href={'/admin/samarth/applications?q=' + encodeURIComponent(a.contactEmail)}>{a.others === 1 ? '1 other request from this email' : a.others + ' other requests from this email'}</a></>}</td>
             <td><span class={tone(a.status)}>{statusLabel('application', a.status)}</span></td>
             <td>{a.feeTotalMinor ? formatMoney(a.feeTotalMinor, a.feeCurrency) : '-'}<br /><span class="hint">{a.paidAt ? 'Paid ' + (a.paymentMethod === 'offline' ? '(recorded)' : '(online)') : a.paymentMethod === 'invoice' ? 'Invoice requested' : ''}</span></td>
             <td>{a.consultantName || '-'}</td>

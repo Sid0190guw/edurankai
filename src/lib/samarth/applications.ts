@@ -540,6 +540,53 @@ export async function staffMessage(id: string, body: string, toApplicant: boolea
   });
 }
 
+/**
+ * Other open requests from the same email, for every email on a page of the admin list. One query.
+ * An empty map on any failure: the list still renders, it just cannot point out the copies.
+ */
+export async function siblingCounts(emails: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  // Stored emails are already lower-case (cleanEmail on every write), so the plain column comparison
+  // uses samarth_app_email_idx.
+  const list = Array.from(new Set(emails.map((e) => cleanEmail(e)).filter(Boolean))) as string[];
+  if (!list.length) return out;
+  try {
+    const r = rows(await db.execute(sql`
+      SELECT contact_email AS email, COUNT(*)::int AS n FROM samarth_applications
+       WHERE archived = false AND contact_email IN (${sql.join(list.map((e) => sql`${e}`), sql`, `)})
+       GROUP BY 1`));
+    for (const x of r) out.set(str(x.email), Number(x.n) || 0);
+  } catch (e: any) {
+    console.error('[samarth] sibling counts', e?.cause?.message || e?.message);
+  }
+  return out;
+}
+
+/**
+ * Archive the empty copies: requests still at their first two steps, with no project described,
+ * where the same email has a newer request in the same category. The newest of each set is kept.
+ * Archiving hides, never deletes, and each one is recorded on its own timeline.
+ */
+export async function archiveEmptyDuplicates(who: ActorRef): Promise<Write<{ archived: number }>> {
+  return writeSafely('archiving copies', async () => {
+    const r = rows(await db.execute(sql`
+      SELECT a.id FROM samarth_applications a
+       WHERE a.archived = false AND a.status IN ('DRAFT', 'DETAILS_COMPLETE') AND COALESCE(a.title, '') = ''
+         AND EXISTS (SELECT 1 FROM samarth_applications b
+                      WHERE b.archived = false AND b.id <> a.id AND lower(b.contact_email) = lower(a.contact_email)
+                        AND b.category = a.category AND b.created_at > a.created_at)
+       LIMIT 500`));
+    let n = 0;
+    for (const x of r) {
+      await db.execute(sql`UPDATE samarth_applications SET archived = true, updated_at = NOW() WHERE id = ${str(x.id)}::uuid AND archived = false`);
+      await addEvent('application', str(x.id), { kind: 'system', body: 'Archived as an empty copy: the same person has a newer request in the same category.', actor: who });
+      n++;
+    }
+    if (n) await audit(who, 'samarth.application.archive_copies', 'samarth_application', '', { archived: n });
+    return { ok: true, archived: n };
+  });
+}
+
 export async function setArchived(id: string, archived: boolean, who: ActorRef): Promise<Write> {
   return writeSafely('archiving', async () => {
     await db.execute(sql`UPDATE samarth_applications SET archived = ${archived}, updated_at = NOW() WHERE id = ${id}::uuid`);

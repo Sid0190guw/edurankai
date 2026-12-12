@@ -20,7 +20,7 @@ export const SAMARTH = {
   philosophy: 'We identify the opportunity, understand the challenge, mobilise the best expertise and engineer the future.',
   description:
     'SAMARTH is the research, technology consulting, engineering, technology transfer, intelligent infrastructure and venture-building initiative of EduRankAI. It works with governments, public bodies, businesses, manufacturers, universities, research institutions and individuals worldwide.',
-  reach: 'Based in India. Working with organisations in every country.',
+  reach: 'Based in India. Open to organisations in every country.',
 };
 
 export interface Sector {
