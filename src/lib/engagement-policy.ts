@@ -155,12 +155,16 @@ export interface EngagementPolicy {
 const H = 60;
 
 /**
- * THE PUBLISHED INTERNSHIP POLICY, verbatim in structure:
- *   6 working days a week. Approximately 40 hours per week of total engagement — about 480 hours
- *   over 12 weeks. Of each day, approximately 5 hours of project work and departmental
- *   responsibilities, plus approximately 1 hour 40 minutes of holistic well-being and personal
- *   development. Offered under the applicable AICTE internship framework, and unpaid unless a
- *   stipend is explicitly recorded. Completion does not constitute or guarantee employment.
+ * THE INTERNSHIP DEFAULT: SIX HOURS A DAY, UNLESS THE OFFER SAYS OTHERWISE.
+ *
+ * Set by the founder on 2026-12-04. Six working days a week, six hours a day: five hours of project
+ * work and departmental responsibility, and one hour of well-being and personal development INSIDE
+ * the six, not on top of them. That is 36 hours a week. Offered under the applicable AICTE
+ * internship framework, unpaid unless a stipend is explicitly recorded, and completing it does not
+ * constitute employment.
+ *
+ * IT REPLACED 5 h + 1 h 40 min (6 h 40 min a day, 40 a week). Letters issued under that figure keep
+ * it: see LEGACY_POLICIES below. A signed document is never rewritten by a later default.
  */
 const INTERN: EngagementPolicy = {
   level: 'Intern',
@@ -170,14 +174,14 @@ const INTERN: EngagementPolicy = {
   daysPerWeek: 6,
   restDaysPerWeek: 1,
   projectMinutesPerDay: 5 * H,
-  wellbeingMinutesPerDay: H + 40,
-  totalMinutesPerWeek: 6 * (5 * H + H + 40),   // 2400 = 40 h exactly
-  notionalWeekMinutes: 6 * (5 * H + H + 40),
+  wellbeingMinutesPerDay: 1 * H,
+  totalMinutesPerWeek: 6 * (5 * H + 1 * H),   // 2160 = 36 h exactly
+  notionalWeekMinutes: 6 * (5 * H + 1 * H),
   durationWeeks: 12,
   coreOverlapMinutes: null,
   hoursAreDeliverable: true,
-  headline: 'Six days a week. About 40 hours of total engagement — 5 hours a day of project work, plus 1 hour 40 minutes a day of well-being and personal development.',
-  statutoryNote: 'Offered under the applicable AICTE internship framework, where one academic credit corresponds to a minimum of 45 hours of work — which is why these hours are counted and certified. The engagement sits well inside the 9-hour day and 48-hour week ceiling of the applicable state Shops and Establishments Act, and the seventh day is a full rest day.',
+  headline: 'Six days a week, six hours a day: 5 hours of project work and 1 hour of well-being and personal development.',
+  statutoryNote: 'Offered under the applicable AICTE internship framework, where one academic credit corresponds to a minimum of 45 hours of work, which is why these hours are counted and certified. The engagement sits well inside the 9-hour day and 48-hour week ceiling of the applicable state Shops and Establishments Act, and the seventh day is a full rest day.',
   measuredBy: 'Weekly mentor review against a published rubric, plus the completion of the recorded hours. Working materially over the commitment is treated the same as working under it.',
 };
 
@@ -186,8 +190,31 @@ const APPRENTICE: EngagementPolicy = {
   level: 'Apprentice',
   label: 'Apprenticeship',
   durationWeeks: 26,
-  headline: 'Six days a week over six months. About 40 hours of total engagement a week — 5 hours a day of structured practice, plus 1 hour 40 minutes a day of well-being and personal development.',
+  headline: 'Six days a week, six hours a day over six months: 5 hours of structured practice and 1 hour of well-being and personal development.',
   measuredBy: 'A structured competency pathway with periodic rubric evaluations, plus the completion of the recorded hours.',
+};
+
+/**
+ * THE FIGURES LETTERS WERE ISSUED WITH BEFORE THE SIX-HOUR DAY.
+ *
+ * An offer letter is rendered from its record each time it is opened, so changing a default here
+ * would have silently rewritten the hours in letters people have already signed. A letter with no
+ * version stamp (src/lib/hr/offer-letter-doc.ts) reads these instead.
+ */
+const LEGACY_INTERN: EngagementPolicy = {
+  ...INTERN,
+  wellbeingMinutesPerDay: H + 40,
+  totalMinutesPerWeek: 6 * (5 * H + H + 40),   // 2400 = 40 h exactly
+  notionalWeekMinutes: 6 * (5 * H + H + 40),
+  headline: 'Six days a week. About 40 hours of total engagement: 5 hours a day of project work, plus 1 hour 40 minutes a day of well-being and personal development.',
+};
+export const LEGACY_POLICIES: Readonly<Partial<Record<EngagementLevel, EngagementPolicy>>> = {
+  Intern: LEGACY_INTERN,
+  Apprentice: {
+    ...LEGACY_INTERN, level: 'Apprentice', label: 'Apprenticeship', durationWeeks: 26,
+    headline: 'Six days a week over six months. About 40 hours of total engagement a week: 5 hours a day of structured practice, plus 1 hour 40 minutes a day of well-being and personal development.',
+    measuredBy: APPRENTICE.measuredBy,
+  },
 };
 
 /** A standard working week: five days, eight hours. 40 of the statutory 48. */
@@ -370,9 +397,53 @@ export function resolveEngagementPolicy(input: ResolveInput): EngagementPolicy {
   return MID;
 }
 
+/**
+ * THE PROGRAMME LENGTH COMES FROM THE AGREED DURATION, NOT FROM A CONSTANT.
+ *
+ * describeProgrammeTotal() multiplied the week by the policy's own 12 weeks whatever the letter said,
+ * so a three-month and a six-month internship both printed "about 480 hours over 12 weeks". Months
+ * are converted at 52 weeks to the year and rounded to whole weeks: 3 months is 13, 6 months is 26.
+ * Text with no duration in it leaves the policy as it was; a permanent engagement never gains one.
+ */
+export function weeksFromDuration(text: string | null | undefined): number | null {
+  const s = String(text ?? '').toLowerCase().replace(/,/g, ' ');
+  const re = /(\d+(?:\.\d+)?)\s*-?\s*(years?|yrs?|months?|mos?|weeks?|wks?|days?)\b/g;
+  let weeks = 0; let hit = false; let m: RegExpExecArray | null;
+  while ((m = re.exec(s))) {
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const u = m[2];
+    weeks += u.startsWith('y') ? n * 52 : u.startsWith('mo') ? (n * 52) / 12 : u.startsWith('w') ? n : n / 7;
+    hit = true;
+  }
+  if (!hit) return null;
+  const whole = Math.max(1, Math.round(weeks));
+  return whole <= 260 ? whole : null;
+}
+
+export function withAgreedDuration(p: EngagementPolicy, durationText: string | null | undefined): EngagementPolicy {
+  if (p.timeModel !== 'counted') return p;
+  const w = weeksFromDuration(durationText);
+  return w == null || w === p.durationWeeks ? p : { ...p, durationWeeks: w };
+}
+
 /** True when this engagement is genuinely on the internship policy and may be shown its numbers. */
 export function isInternshipPolicy(p: EngagementPolicy): boolean {
   return p.timeModel === 'counted';
+}
+
+function num0(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** The figures every catalogue role was stamped with before the six-hour day. */
+function isPreviousDefault(o: { daysPerWeek?: number | null; hoursPerWeek?: number | null; projectHoursPerDay?: number | null; wellbeingHoursPerDay?: number | null }): boolean {
+  const w = num0(o.wellbeingHoursPerDay);
+  return (num0(o.daysPerWeek) ?? 6) === 6
+    && (num0(o.hoursPerWeek) ?? 40) === 40
+    && (num0(o.projectHoursPerDay) ?? 5) === 5
+    && (w == null || (w >= 1.6 && w <= 1.7))
+    && (num0(o.hoursPerWeek) != null || w != null);
 }
 
 /**
@@ -398,6 +469,11 @@ export function applyRoleOverrides(
   } | null | undefined,
 ): EngagementPolicy {
   if (!o || p.timeModel !== 'counted') return p;
+  // A ROLE SAVED WITH THE OLD DEFAULT DID NOT CHOOSE IT. Every catalogue role was written with the
+  // previous house figures (6 days, 5 h + 1.67 h, 40 h), so treating them as deliberate would leave
+  // every advert on the old week while the policy says six hours. They are read as "not specified";
+  // a role with any other figure keeps it.
+  if (isPreviousDefault(o)) return num0(o.durationWeeks) != null ? { ...p, durationWeeks: num0(o.durationWeeks) } : p;
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 
   const days = num(o.daysPerWeek) ?? p.daysPerWeek;
@@ -533,9 +609,10 @@ export function formatMinutesShort(mins: number | null | undefined): string {
 export function describeCommitment(p: EngagementPolicy): string {
   if (p.timeModel === 'counted') {
     const total = hoursPerWeek(p);
-    return p.daysPerWeek + ' days a week, about ' + total + ' hours of total engagement — '
-      + formatMinutes(p.projectMinutesPerDay) + ' a day of project work and departmental responsibilities, plus '
-      + formatMinutes(p.wellbeingMinutesPerDay) + ' a day of holistic well-being and personal development.';
+    const perDay = formatMinutes((p.projectMinutesPerDay || 0) + (p.wellbeingMinutesPerDay || 0));
+    return p.daysPerWeek + ' days a week, ' + perDay + ' a day (' + total + ' hours a week): '
+      + formatMinutes(p.projectMinutesPerDay) + ' of project work and departmental responsibilities and '
+      + formatMinutes(p.wellbeingMinutesPerDay) + ' of well-being and personal development.';
   }
   if (p.timeModel === 'scheduled') {
     const perDay = p.projectMinutesPerDay;
@@ -552,9 +629,9 @@ export function describeCommitment(p: EngagementPolicy): string {
 /** Compact form for a "Working Hours" field in a summary table or an offer letter. */
 export function shortCommitment(p: EngagementPolicy): string {
   if (p.timeModel === 'counted') {
-    return p.daysPerWeek + ' days/week, ~' + hoursPerWeek(p) + ' h total engagement ('
-      + formatMinutesShort(p.projectMinutesPerDay) + ' project + '
-      + formatMinutesShort(p.wellbeingMinutesPerDay) + ' well-being per day)';
+    return formatMinutes((p.projectMinutesPerDay || 0) + (p.wellbeingMinutesPerDay || 0)) + ' a day, '
+      + p.daysPerWeek + ' days a week (' + formatMinutes(p.projectMinutesPerDay) + ' of project work, '
+      + formatMinutes(p.wellbeingMinutesPerDay) + ' of well-being)';
   }
   if (p.timeModel === 'scheduled') {
     return p.daysPerWeek + ' days/week, ' + formatMinutesShort(p.projectMinutesPerDay) + '/day';
@@ -565,15 +642,29 @@ export function shortCommitment(p: EngagementPolicy): string {
   return 'Not hour-counted; outcome and accountability based';
 }
 
+/**
+ * The hours text to open a form with. The two sentences earlier forms filled in by themselves
+ * ("6 days/week, ~40 h total engagement (...)" and "2.5 hrs/day, 5 days/week") were never anybody's
+ * decision, so a letter reopened for editing offers the current default instead. Anything a person
+ * typed comes back exactly as typed.
+ */
+export function hoursForEditing(saved: string | null | undefined, p: EngagementPolicy): string {
+  const s = String(saved ?? '').trim();
+  if (!s) return shortCommitment(p);
+  const oldDefault = /^6 days\/week, ~40 h total engagement \(5h project \+ 1h 40m well-being per day\)$/i.test(s)
+    || /^2\.5 hrs?\/day,? 5 days\/week$/i.test(s);
+  return oldDefault && p.timeModel === 'counted' ? shortCommitment(p) : s;
+}
+
 /** The programme total, spelled out with its split. Empty string for permanent roles. */
 export function describeProgrammeTotal(p: EngagementPolicy): string {
   const total = totalEngagementHours(p);
   if (total == null || p.durationWeeks == null) return '';
   const proj = totalProjectHours(p);
   const well = totalWellbeingHours(p);
-  const base = 'About ' + total + ' hours of total engagement over ' + p.durationWeeks + ' weeks';
+  const base = 'About ' + total + ' hours over ' + p.durationWeeks + ' weeks';
   if (proj == null || well == null) return base + '.';
-  return base + ' — ' + proj + ' hours of project work and ' + well + ' hours of well-being and personal development.';
+  return base + ': ' + proj + ' hours of project work and ' + well + ' hours of well-being and personal development.';
 }
 
 /**
@@ -628,7 +719,8 @@ export function commitmentFacts(p: EngagementPolicy): { k: string; v: string }[]
   if (p.daysPerWeek != null) out.push({ k: 'Working days', v: p.daysPerWeek + ' per week' });
   out.push({ k: 'Rest days', v: p.restDaysPerWeek + ' per week' });
   if (p.timeModel === 'counted') {
-    out.push({ k: 'Total engagement', v: '~' + hoursPerWeek(p) + ' hrs/week' });
+    out.push({ k: 'Per day', v: formatMinutesShort((p.projectMinutesPerDay || 0) + (p.wellbeingMinutesPerDay || 0)) });
+    out.push({ k: 'Per week', v: hoursPerWeek(p) + ' hours' });
     out.push({ k: 'Project work', v: formatMinutesShort(p.projectMinutesPerDay) + ' per day' });
     out.push({ k: 'Well-being', v: formatMinutesShort(p.wellbeingMinutesPerDay) + ' per day' });
     if (p.durationWeeks) out.push({ k: 'Duration', v: p.durationWeeks + ' weeks' });

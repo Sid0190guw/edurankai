@@ -408,6 +408,9 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'hr-classification',label: 'Classification register', href: '/admin/hr/classification', icon: 'grid', section: 'hr' },
       // Which portal each person is in (Employee, Intern, Contract, Freelance, Consultant, Volunteer,
       // Leadership) and what each shows. Read-only; the portal follows the classification above.
+      // Formal warnings, and the register of every conduct flag behind them.
+      { id: 'hr-warnings',    label: 'Warnings',        href: '/admin/hr/warnings',              icon: 'shield',   section: 'hr' },
+      { id: 'hr-flags',       label: 'Conduct register', href: '/admin/hr/flags',                icon: 'shield',   section: 'hr' },
       { id: 'hr-portals',     label: 'Portals',         href: '/admin/hr/portals',               icon: 'grid',     section: 'hr' },
       // THE EMPLOYEE LIFECYCLE. Every one is an /admin/hr/* page, which middleware.ts already gates on
       // the 'hr' section (longest-prefix match on '/admin/hr'), so mapping them to 'hr' RECORDS the

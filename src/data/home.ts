@@ -36,7 +36,7 @@ export const PILLARS = [
   {
     eyebrow: 'Careers',
     title: 'Open roles',
-    description: 'We are hiring across every level, from senior leadership to research interns. Remote-first. Every application read personally.',
+    description: 'We are hiring at every level, from senior leadership to research interns. A person reads every application.',
     href: '/careers',
     cta: 'View open roles'
   }

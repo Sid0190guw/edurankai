@@ -3,14 +3,10 @@ import BaseLayout from '@/layouts/BaseLayout.astro';
 import { db } from '@/lib/db';
 import { markOfferOpened } from '@/lib/track';
 import { offerLetters, applications, applicationMessages } from '@/lib/db/schema';
-import { eq, and } from 'drizzle-orm';
-import { decideOfferTemplate, renderOfferLetter, emphasize, plain, type AgreedFields } from '@/lib/offer-templates';
-// Working time, per level, from one module. See src/lib/engagement-policy.ts.
-import {
-  ENGAGEMENT_POLICIES, resolveEngagementPolicy, isInternshipPolicy, INTERN_WORD,
-  shortCommitment, describeCommitment, describeProgrammeTotal, formatMinutes, formatMinutesShort,
-  WELLBEING_ASSESSED_AS,
-} from '@/lib/engagement-policy';
+import { eq, and, desc } from 'drizzle-orm';
+// THE LETTER ITSELF. What it says and how it looks both come from one module, so this page, the
+// printed copy and the admin preview are the same document. See src/lib/hr/offer-letter-doc.ts.
+import { buildOfferDoc, offerLetterHtml, OFFER_DOC_CSS, OFFER_TERMS_VERSION, type OfferDoc } from '@/lib/hr/offer-letter-doc';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/portal/login');
@@ -21,6 +17,7 @@ if (!token) return Astro.redirect('/portal');
 let errorMsg = '';
 let successMsg = '';
 let acceptedNow = false;   // show the joining-documents call to action right after acceptance
+let askedNow = false;      // a question was just sent to HR from this page
 // Declared HERE, above the POST handler that assigns it. `const`/`let` are not hoisted, and a
 // declaration below the handler throws on its first line while the page reports success.
 let trackerNotClosed = false;
@@ -122,108 +119,54 @@ if (!agreedLevel) {
   }
 }
 
-// ONE SOURCE OF TRUTH FOR THE WORDS IN THIS LETTER.
-//
-// Every sentence below - the opening, the engagement terms, the review paragraph, the completion
-// paragraph, which summary fields are worth printing - comes from src/lib/offer-templates.ts, and
-// so does the PDF. The template is SELECTED from the agreed fields; `offer.templateType` is passed
-// as an override REQUEST, not as an instruction, and it is refused when it contradicts them. There
-// is no intern fallback anywhere in that path: an unmatched offer lands on the neutral template.
-//
-// Declared HERE, above the POST handler, because the signing audit entry records which template
-// governed the letter the person actually signed. A const is not hoisted; declaring it below the
-// handler would throw on the first line of every acceptance.
-// WORKING TIME COMES FROM THE POLICY MODULE, NOT FROM A FREE-TEXT BOX.
-//
-// `hoursCommitment` is typed by hand into an admin form. It has been arriving as a bare "40 hours"
-// -- which is the TOTAL ENGAGEMENT for an internship, of which only five hours a day is project
-// work -- and as literally nothing, in which case the letter read "the agreed hours". Both leave
-// the recipient to guess what they owe. src/lib/engagement-policy.ts answers it per level, and it
-// cannot state a counted total without its split.
-//
-// Declared HERE, above the POST handler and above `letterFields`, because a const is not hoisted
-// and the signing path renders this letter.
-const resolvedPolicy = resolveEngagementPolicy({
+// Built ABOVE the POST handler: signing freezes this exact document onto the record and the audit entry
+// names the template that governed it. A const is not hoisted.
+const built = buildOfferDoc({
+  content: c,
   level: agreedLevel,
-  engagementType: c.employmentType,
-  roleTitle: c.roleTitle || offer.roleTitle || '',
+  templateType: offer.templateType,
+  refNumber: offer.refNumber,
+  integrityHash: offer.integrityHash,
+  row: offer,
 });
-// A letter that is not a trainee programme must never inherit trainee hours, whatever the level
-// field happens to say. That is the same failure that put "unpaid internship" into a Chief AI
-// Officer's offer, arriving through a different door.
-//
-// THE GUARD READS EVERY FIELD THE RESOLVER READ, and that matters. It previously looked only at
-// employmentType and level, so it demoted two engagements that are genuinely counted:
-//   - an APPRENTICESHIP (nothing in the word "Apprentice" contains "intern"), and
-//   - an internship recorded only in the ROLE TITLE, with the level column empty.
-// Both then rendered the apprenticeship or internship template — unpaid clause, completion
-// certificate — with a mid-level employee's "5 days/week, 8h/day" printed underneath as their
-// working time. The letter contradicted itself about what the person had agreed to.
-//
-// It stays written as a last line rather than a decision: resolveEngagementPolicy() already refuses
-// to read a senior title as a trainee, so with all three fields in view this can now only fire if
-// that function regresses. That is what a guard is for.
-const traineeDeclaration = [
-  c.employmentType, agreedLevel, c.roleTitle || offer.roleTitle || '',
-].map((v) => String(v || '')).join(' ');
-const declaresTrainee = INTERN_WORD.test(traineeDeclaration) || /\bapprentice/i.test(traineeDeclaration);
-const engagementPolicy = (isInternshipPolicy(resolvedPolicy) && !declaresTrainee)
-  ? ENGAGEMENT_POLICIES['Mid']
-  : resolvedPolicy;
-const policyHours = shortCommitment(engagementPolicy);
-const hoursExplainer = describeCommitment(engagementPolicy);
-const programmeTotal = describeProgrammeTotal(engagementPolicy);
-const recordedHours = String(c.hoursCommitment || '').trim();
-const hoursWereAgreed = !!recordedHours;
-
-// A COUNTED TOTAL MAY NOT BE PUBLISHED WITHOUT ITS SPLIT — including when it was typed by hand.
-//
-// engagement-policy.ts is structurally incapable of emitting a bare total, but `hoursCommitment` is
-// a free-text box and bypasses it entirely: "40 hours" typed there printed as "Working Hours: 40
-// hours" in the summary of an internship letter, which is the exact sentence the founder objected
-// to. The recorded figure still GOVERNS — it is what was negotiated, and it is left first and
-// untouched — but where the engagement is hour-counted and the text carries no split, the split is
-// appended to it rather than left for the reader to assume.
-const hoursForLetter = (() => {
-  if (!recordedHours) return policyHours;
-  if (engagementPolicy.timeModel !== 'counted') return recordedHours;
-  if (/project|well-?being|per day|\/day|a day/i.test(recordedHours)) return recordedHours;
-  const proj = formatMinutesShort(engagementPolicy.projectMinutesPerDay);
-  const well = formatMinutesShort(engagementPolicy.wellbeingMinutesPerDay);
-  if (!proj || !well) return recordedHours;
-  // NEVER SAY IT TWICE. A recorded value that already names the total ("6 days/week, ~40 h total
-  // engagement") used to come out as "~40 h total engagement of total engagement (...)". Only the
-  // missing split is added; the words already there are left alone.
-  const split = '(' + proj + ' project work + ' + well + ' well-being per day)';
-  if (/total|engagement/i.test(recordedHours)) return recordedHours + ' ' + split;
-  return recordedHours + ' of total engagement ' + split;
-})();
-
-const letterFields: AgreedFields = {
-  level: agreedLevel,
-  roleTitle: c.roleTitle || offer.roleTitle || '',
-  employmentType: c.employmentType || '',
-  department: c.department || offer.department || '',
-  workMode: c.workMode || '',
-  duration: c.duration || '',
-  // The agreed field still wins wherever one exists — it is what was actually negotiated. The
-  // policy only fills the silence, so no letter goes out saying "the agreed hours" again.
-  hoursCommitment: hoursForLetter,
-  joiningDate: formatDate(c.joiningDate),
-  reportingTo: c.reportingTo || '',
-  compensation: c.compensation || '',
-  candidateName: c.candidateName || offer.candidateName || '',
-  org: 'EduRankAI'
-};
-const templateDecision = decideOfferTemplate(letterFields, offer.templateType);
-const letter = renderOfferLetter(letterFields, templateDecision);
+const { letter, decision: templateDecision } = built;
 
 // Handle signing — recipient only.
 if (Astro.request.method === 'POST' && isOwner) {
   const _fdPeek = await Astro.request.clone().formData();
   const _action = (_fdPeek.get('action') as string || 'sign').trim();
 
-  if (_action === 'decline') {
+  if (_action === 'ask_hr') {
+    // A QUESTION BEFORE SIGNING. It goes on the application thread, where HR already answers and the
+    // candidate already reads replies, so the question and the written answer stay on the record.
+    const question = (_fdPeek.get('question') as string || '').trim();
+    if (!app) {
+      errorMsg = 'This offer is not linked to an application thread. Email hr@edurankai.in with your question before you sign.';
+    } else if (question.length < 5) {
+      errorMsg = 'Write your question first.';
+    } else if (question.length > 4000) {
+      errorMsg = 'Keep the question under 4,000 characters.';
+    } else {
+      try {
+        const senderName = user.name || user.email || 'Candidate';
+        await db.insert(applicationMessages).values({
+          applicationId: app.id, senderUserId: user.id, senderRole: 'applicant', senderName,
+          body: 'Question about my offer letter (' + offer.refNumber + '): ' + question, isSystem: false,
+        });
+        try {
+          const { pushNotify } = await import('@/lib/push');
+          await pushNotify.applicantMessage(senderName, 'Offer question: ' + question.slice(0, 120), String(app.id));
+        } catch (e: any) {
+          console.error('[offer] HR was not notified of a question on offer', offer.id, '-', e?.cause?.message || e?.message);
+        }
+        successMsg = 'Your question is with HR. Read their answer on your application thread before you sign.';
+        askedNow = true;
+      } catch (e: any) {
+        console.error('[offer] question failed for offer', offer.id, '-', e?.cause?.message || e?.message);
+        errorMsg = 'Your question was not sent. Try again, or email hr@edurankai.in.';
+      }
+    }
+  } else if (_action === 'decline') {
     if (offer.status === 'signed') {
       errorMsg = 'This offer has already been signed and cannot be declined.';
     } else if (offer.status === 'withdrawn') {
@@ -344,7 +287,11 @@ if (Astro.request.method === 'POST' && isOwner) {
     // actually be held.
     const typedName = (fd.get('typedName') as string || '').trim();
 
-    if (!consented) {
+    const hrCleared = (fd.get('hrCleared') as string || '') === 'yes';
+
+    if (!hrCleared) {
+      errorMsg = 'Confirm that HR has answered your questions, or that you have none. Once you sign, the letter is binding.';
+    } else if (!consented) {
       errorMsg = 'Please tick the box confirming you have read and accept the terms before signing.';
     } else if (typedName.length < 3) {
       errorMsg = 'Please type your full legal name exactly as it should appear on the signed offer.';
@@ -381,6 +328,9 @@ if (Astro.request.method === 'POST' && isOwner) {
           signatureDataUrl,
           signatureIp: ipHeader.substring(0, 64),
           signatureUserAgent: ua,
+          // THE LETTER AS SIGNED. From here on this copy is what renders, whatever the templates or
+          // clauses say later. The typed name travels with it, because the signature is that name.
+          content: { ...content, signedDoc: built.doc, signedName: typedName },
           updatedAt: new Date()
         }).where(and(eq(offerLetters.id, offer.id), eq(offerLetters.status, 'sent')))
           .returning({ id: offerLetters.id });
@@ -483,6 +433,8 @@ if (Astro.request.method === 'POST' && isOwner) {
             entityId: String(offer.id), ipAddress: ipHeader.substring(0, 64),
             diff: { refNumber: offer.refNumber, roleTitle: offer.roleTitle,
               consent: true, consentText: 'read the offer, accepts all terms, typed name is legal e-signature',
+              hrCleared: true, hrClearedText: 'HR answered every question, or the candidate had none',
+              termsVersion: built.legacy ? 'before ' + OFFER_TERMS_VERSION : built.doc.termsVersion,
               // WHICH LETTER DID THIS PERSON ACTUALLY SIGN? Recorded once, at the binding moment,
               // rather than inferred later from a template_type column that is only a request.
               // If a hand-picked template was refused, the refusal is in `templateNotes`.
@@ -552,6 +504,7 @@ if (Astro.request.method === 'POST' && isOwner) {
         offer.status = 'signed';
         offer.signedAt = new Date();
         offer.signatureDataUrl = signatureDataUrl;
+        offer.content = { ...content, signedDoc: built.doc, signedName: typedName };
         }
       } catch (err: any) {
         // `.message` on a drizzle/postgres-js error is only the SQL that failed — table and column
@@ -602,1142 +555,228 @@ if (offer.expiryDate && !isSigned) {
   else if (daysLeft <= 3) expiryStatus = 'warning';
 }
 
-// THE LETTER, AS PARTS. Emphasis is carried as data ({ text, bold }) rather than as markup, so a
-// field value typed by an admin is rendered through normal JSX escaping and can never become HTML.
-// Nothing in this document is passed to set:html except the QR we generated ourselves.
-const openingParts = emphasize(letter.opening);
-const welcomeParts = emphasize(letter.welcome);
-const termsParts = emphasize(letter.engagementTerms);
-const progressionParts = emphasize(letter.progression);
-const completionParts = letter.completion ? emphasize(letter.completion) : [];
-const closingParts = emphasize(letter.closing);
+// A signed letter is the copy that was signed; everything else is built from the record.
+const finalContent: any = offer.content || {};
+const signedDoc: OfferDoc | null = isSigned && finalContent.signedDoc ? finalContent.signedDoc : null;
+const letterHtml = offerLetterHtml(signedDoc || built.doc, {
+  qrSvg: verifyQr,
+  verifyUrl,
+  signature: isSigned && offer.signatureDataUrl
+    ? { dataUrl: offer.signatureDataUrl, signedAt: formatDateTimeIST(offer.signedAt), name: finalContent.signedName || '' }
+    : null,
+  mark: offer.status === 'draft' ? 'Draft. This letter has not been issued.'
+    : isWithdrawn ? 'Withdrawn. This letter is no longer valid.'
+      : isDeclined ? 'Declined by the candidate.' : '',
+});
 
-// WHICH SUMMARY FIELDS ARE RELEVANT is part of the template, not a fixed list. A permanent
-// appointment has no "Duration", and a contract has no "Working Hours"; printing "TBD" against
-// either one is the document admitting it does not know what it is describing.
-const showsDuration = letter.summaryKeys.indexOf('duration') !== -1;
-const showsHours = letter.summaryKeys.indexOf('hoursCommitment') !== -1;
-
-// THE WORKING-TIME PARAGRAPHS ARE PART OF THE LETTER, SO THEY ARE PART OF THE PRINTED LETTER.
-//
-// They were rendered in section 03 of the web page and nowhere else, so the PDF — the copy people
-// actually keep — carried a "Working Hours" row and not one word explaining it. The saved document
-// therefore did state a bare total with no split, which is precisely the thing this whole module
-// exists to prevent, surviving in the one artefact that outlives the web page.
-//
-// Built from the same consts the JSX below renders, in the same order, so the two cannot drift.
-const workingTimeParas: string[] = ['Working time. ' + hoursExplainer];
-if (programmeTotal) workingTimeParas.push(programmeTotal + ' The total is your engagement, not your task output.');
-if (hoursWereAgreed) workingTimeParas.push('Where the hours recorded in your summary below differ from the standard structure, the recorded figure is the one that governs your engagement.');
-workingTimeParas.push(engagementPolicy.statutoryNote);
-workingTimeParas.push('How this is measured. ' + engagementPolicy.measuredBy);
-
-// The PDF reads the SAME sentences. `bodyParas` is what the generator prints when supplied, and
-// the irrelevant summary fields are blanked here because the generator skips empty values - that
-// is how a template's field relevance reaches the printed copy without a second copy of the rules.
-// Assembled part by part rather than from `letter.paragraphs` so the working-time block lands where
-// the reader meets it on the page: immediately after the engagement terms it qualifies.
-const pdfBodyParas: string[] = [
-  plain(letter.opening),
-  plain(letter.welcome),
-  plain(letter.engagementTerms),
-  ...workingTimeParas,
-  plain(letter.progression),
-  plain(letter.completion),
-  plain(letter.closing),
-].filter((p) => p && p.trim().length > 0);
-
-const offerPdfData = {
-  refNumber: offer.refNumber || '',
-  offerDate: formatDate(offer.offerDate),
-  candidateName: c.candidateName || offer.candidateName || '',
-  candidateEmail: c.candidateEmail || offer.candidateEmail || '',
-  candidatePhone: c.candidatePhone || '',
-  candidateCity: c.candidateCity || '',
-  roleTitle: c.roleTitle || offer.roleTitle || '',
-  department: c.department || offer.department || '',
-  employmentType: letter.engagementLabel,
-  workMode: c.workMode || '',
-  duration: showsDuration ? (c.duration || '') : '',
-  // The SAME string the web summary prints. This read `c.hoursCommitment || ''` — the raw box,
-  // without the policy fallback — so an offer with an empty hours field showed the resolved policy
-  // commitment on screen and an absent Working Hours row in the PDF. Two documents, one signature,
-  // different terms. `letterFields.hoursCommitment` is the single value both now render.
-  hoursCommitment: showsHours ? (letterFields.hoursCommitment || '') : '',
-  compensation: c.compensation || '',
-  integrityHash: offer.integrityHash || '',
-  internalHandle: internalHandle || '',
-  verifyUrl: verifyUrl,
-  signed: offer.status === 'signed',
-  signedAt: offer.signedAt ? formatDateTimeIST(offer.signedAt) : '',
-  signatoryName: (c.signatoryName || 'Siddharth Prasad'),
-  signatoryTitle: (c.signatoryTitle || 'Founder & CEO'),
-  bodyParas: pdfBodyParas
-};
+// Questions already asked about this letter, and whether HR has replied since the last one. The sign
+// form says so; it never blocks, because the person decides when they have had their answer.
+let openQuestion = false;
+if (!isAdmin && app && isAvailable) {
+  try {
+    const last = await db.select({ role: applicationMessages.senderRole, body: applicationMessages.body, isSystem: applicationMessages.isSystem })
+      .from(applicationMessages).where(eq(applicationMessages.applicationId, app.id))
+      .orderBy(desc(applicationMessages.createdAt)).limit(20);
+    const human = last.filter((m: any) => !m.isSystem);
+    openQuestion = human.length > 0 && human[0].role === 'applicant' && String(human[0].body || '').startsWith('Question about my offer letter');
+  } catch (e: any) {
+    console.error('[offer] thread lookup failed for', offer.id, '-', e?.cause?.message || e?.message);
+  }
+}
+const threadUrl = '/portal/applications/' + offer.applicationId;
+const canRespond = !isAdmin && !isSigned && !isDeclined && isAvailable && expiryStatus !== 'expired';
+const printName = 'EduRankAI-Offer-' + String(built.doc.candidateName || 'Letter').replace(/[^a-zA-Z0-9]+/g, '-');
 ---
-<BaseLayout title={'Offer Letter - ' + c.candidateName} description="Your EduRankAI offer letter">
+<BaseLayout title={'Offer letter - ' + (built.doc.candidateName || 'EduRankAI')} description="Your EduRankAI offer letter" noindex={true}>
 
-  {/* Reading progress. Pure CSS scroll-driven animation - no scroll listener, no JS at all.
-      Decorative (aria-hidden); where scroll timelines are unsupported it simply does not render,
-      and the document is complete without it. */}
-  <div class="doc-rail no-print" aria-hidden="true"><span class="doc-rail__fill"></span></div>
+  <style is:global set:html={OFFER_DOC_CSS}></style>
 
-  <div class="era-doc">
-  <section class="doc-shell">
-
-    <div class="doc-actions no-print">
-      <a href="/portal" class="doc-back">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5" /><path d="M12 19l-7-7 7-7" /></svg>
-        Back to portal
-      </a>
-      <div class="doc-actions__btns">
-        <button type="button" id="downloadPdfBtn" class="doc-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></svg>
-          Download PDF
-        </button>
-        <button type="button" onclick="window.print()" class="doc-btn doc-btn--ghost">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7" /><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 14h12v8H6z" /></svg>
-          Print exact copy
-        </button>
-      </div>
+  <div class="op">
+    <div class="op-bar">
+      <a href="/portal" class="op-back">Back to portal</a>
+      <button type="button" id="printOffer" class="op-btn" data-name={printName}>Print or save as PDF</button>
     </div>
 
-    {/* WHY THIS LETTER READS THE WAY IT DOES — staff only, never printed, never shown to the
-        candidate. The template used to be a hidden column somebody set by hand on a form, and
-        nobody could see afterwards which one had governed the letter. It is now decided from the
-        agreed fields, and this is where a human checks that decision against what they meant to
-        send, BEFORE anything is signed. */}
+    {/* Staff only, never printed. Which template governed the letter, checked before anything is signed. */}
     {isAdmin && (
-      <div class={'doc-note no-print ' + (templateDecision.notes.length > 0 ? 'doc-note--warn' : 'doc-note--time')}>
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M9 13h6" /><path d="M9 17h4" /></svg>
-        <div>
-          <p class="doc-note__eyebrow">Viewing as staff &nbsp;|&nbsp; template provenance</p>
-          <p class="doc-note__sm">
-            Written from <strong>{letter.templateLabel}</strong>. Level read as <strong>{templateDecision.level || 'not recorded'}</strong> (source: {templateDecision.levelSource}), engagement read as <strong>{templateDecision.engagement || 'not recorded'}</strong> (source: {templateDecision.engagementSource}). Unpaid clause <strong>{letter.showsUnpaidClause ? 'shown' : 'not shown'}</strong>; completion certificate <strong>{letter.awardsCompletionCertificate ? 'promised' : 'not promised'}</strong>.
-          </p>
-          {templateDecision.overrideRequested && (
-            <p class="doc-note__sm">Template requested by hand: <strong>{templateDecision.overrideRequested}</strong> &mdash; {templateDecision.overrideAccepted ? 'accepted' : 'refused'}.</p>
-          )}
-          {templateDecision.notes.map((n) => (<p class="doc-note__quote">{n}</p>))}
-          <p class="doc-note__sm"><a href="/admin/offer/templates" class="doc-link">Review every issued offer against its template</a></p>
-        </div>
-      </div>
+      <details class="op-staff" open={templateDecision.notes.length > 0}>
+        <summary>Staff view: {letter.templateLabel}{built.legacy && ', issued before the current terms'}</summary>
+        <p>Level read as {templateDecision.level || 'not recorded'} (from {templateDecision.levelSource}). Engagement read as {templateDecision.engagement || 'not recorded'} (from {templateDecision.engagementSource}).</p>
+        {templateDecision.overrideRequested && <p>Template asked for by hand: {templateDecision.overrideRequested}, {templateDecision.overrideAccepted ? 'used' : 'refused because it contradicts the agreed fields'}.</p>}
+        {templateDecision.notes.map((n) => <p>{n}</p>)}
+        {built.legacy && !isSigned && <p>This letter carries the earlier terms and hours. Open it in the offer form and press Update offer letter to reissue it with the current ones.</p>}
+        <p><a href="/admin/offer/templates">Check every issued letter against its template</a></p>
+      </details>
     )}
 
-    {errorMsg && (
-      <div class="doc-note doc-note--warn no-print" role="alert">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><path d="M12 9v4" /><path d="M12 17h.01" /></svg>
-        <p>{errorMsg}</p>
-      </div>
-    )}
+    {errorMsg && <p class="op-msg bad" role="alert">{errorMsg}</p>}
     {successMsg && (
-      <div class="doc-note doc-note--ok no-print">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-        <div>
-          <p>{successMsg}</p>
-          {acceptedNow && (
-            <a href="/portal/onboarding" class="doc-cta">Submit my joining documents &rarr;</a>
-          )}
-        </div>
+      <div class="op-msg ok" role="status">
+        <p>{successMsg}</p>
+        {acceptedNow && <a href="/portal/onboarding" class="op-btn solid">Submit my joining documents</a>}
+        {askedNow && <a href={threadUrl} class="op-link">Open my message thread</a>}
       </div>
     )}
 
     {isDeclined && (
-      <div class="doc-note doc-note--warn no-print">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M15 9l-6 6" /><path d="M9 9l6 6" /></svg>
-        <div>
-          <p class="doc-note__eyebrow">Offer Declined</p>
-          <p>You have declined this offer{(offer as any).declinedAt ? ' on ' + new Date((offer as any).declinedAt).toLocaleDateString('en-IN') : ''}.</p>
-          <p class="doc-note__sm"><strong>Per EduRankAI terms:</strong> You can apply for this same role again from {(offer as any).declinedAt ? new Date(new Date((offer as any).declinedAt).getTime() + 30 * 86400000).toLocaleDateString('en-IN') : '30 days after the decline date'}. Your account stays active, and every other open role is available to you now.</p>
-          {(offer as any).declinedReason && (
-            <p class="doc-note__quote">Your reason: "{(offer as any).declinedReason}"</p>
-          )}
-        </div>
-      </div>
+      <p class="op-msg">You declined this offer{offer.declinedAt ? ' on ' + formatDate(offer.declinedAt) : ''}. You can apply for the same role again from {offer.declinedAt ? formatDate(new Date(new Date(offer.declinedAt).getTime() + 30 * 86400000)) : '30 days after that date'}. Every other open role is available to you now.</p>
     )}
-
     {isWithdrawn && (
-      <div class="doc-note doc-note--warn no-print">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8 12h8" /></svg>
-        <div>
-          <p class="doc-note__eyebrow">This offer has been withdrawn</p>
-          <p>The hiring team has withdrawn this offer. {offer.withdrawnReason && (<span>Reason: {offer.withdrawnReason}</span>)}</p>
-          {!isAdmin && <p class="doc-note__sm">If you have questions, please use the message thread on your application.</p>}
-        </div>
-      </div>
+      <p class="op-msg bad">EduRankAI has withdrawn this offer.{offer.withdrawnReason ? ' Reason: ' + offer.withdrawnReason : ''} {!isAdmin && <a href={threadUrl}>Ask HR about it on your message thread</a>}</p>
+    )}
+    {expiryStatus === 'expired' && !isSigned && !isWithdrawn && !isDeclined && (
+      <p class="op-msg bad">This offer closed on {formatDate(offer.expiryDate)} and can no longer be signed. If you still want to accept, write to <a href="mailto:hr@edurankai.in">hr@edurankai.in</a> and ask for it to be reissued.</p>
+    )}
+    {expiryStatus === 'warning' && canRespond && (
+      <p class="op-msg">This offer closes {daysLeft === 1 ? 'tomorrow' : 'in ' + daysLeft + ' days'}, on {formatDate(offer.expiryDate)}.</p>
     )}
 
-    {expiryStatus === 'expired' && !isSigned && (
-      <div class="doc-note doc-note--warn no-print">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-        <div>
-          <p class="doc-note__eyebrow">This offer has expired</p>
-          <p class="doc-note__sm">Please contact us via the message thread to discuss.</p>
-        </div>
-      </div>
-    )}
+    <div class={'op-grid' + (canRespond || isSigned || offer.createdUserId ? '' : ' one')}>
+      <div class="op-letter"><Fragment set:html={letterHtml} /></div>
 
-    {expiryStatus === 'warning' && !isSigned && (
-      <div class="doc-note doc-note--time no-print">
-        <svg class="doc-note__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-        <p>This offer expires in {daysLeft} day{daysLeft !== 1 ? 's' : ''} &nbsp;|&nbsp; {formatDate(offer.expiryDate)}</p>
-      </div>
-    )}
-
-    <article id="offerLetter" class="doc-paper">
-
-      {/* ---------------------------------------------------------------- COVER */}
-      <header class="doc-cover" data-reveal>
-        <div class="doc-cover__top">
-          <div>
-            {/* The wordmark is the logo. */}
-            <p class="doc-wordmark">Edu<em>Rank</em>AI</p>
-            <p class="doc-org">AI Research &amp; Engineering &middot; Guwahati, Assam, India</p>
-            <p class="doc-org">hr@edurankai.in &nbsp;|&nbsp; edurankai.in</p>
-          </div>
-          <div class="doc-cover__ref">
-            <p class="doc-eyebrow">Reference</p>
-            <p class="doc-ref">{offer.refNumber}</p>
-            {offer.offerDate && (<p class="doc-org">{formatDate(offer.offerDate)}</p>)}
-            <p class="doc-pill">Private and Confidential</p>
-          </div>
-        </div>
-
-        <div class="doc-cover__body">
-          <p class="doc-kicker">Offer letter</p>
-          {c.candidateName && (
-            <div class="doc-recipient">
-              <p class="doc-display">{c.candidateName}</p>
-              <p class="doc-contact">
-                {c.candidateEmail && <span>{c.candidateEmail}</span>}
-                {c.candidatePhone && <span> &nbsp;|&nbsp; {c.candidatePhone}</span>}
-                {c.candidateCity && <span><br />{c.candidateCity}</span>}
-              </p>
-            </div>
-          )}
-          <span class="doc-cover__rule" aria-hidden="true"></span>
-          {/* The engagement name comes from the resolved template, so a letter with an empty
-              employmentType field reads "Offer of Full-Time" rather than "Offer of". */}
-          <h1 class="doc-h1"><span class="doc-h1__re">Re: </span>Offer of {letter.engagementLabel} &nbsp;|&nbsp; {c.roleTitle}{c.department && (<span>, {c.department}</span>)}</h1>
-          <p class="doc-badge">{letter.engagementLabel} &nbsp;|&nbsp; {c.department || c.roleTitle}</p>
-        </div>
-      </header>
-
-      {/* ---------------------------------------------------------------- 01 OPENING */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-opening">
-        <p class="doc-kicker"><span class="doc-kicker__n">01</span></p>
-        <h2 class="doc-h2" id="pnl-opening">Dear {(c.candidateName || '').split(' ')[0] || 'Candidate'},</h2>
-        <div class="doc-prose">
-          {/* The letter opened straight into "we are pleased to extend" -- correct, and cold. This is
-              the moment somebody finds out they got the job, and the document said nothing about
-              that. Congratulations first, terms second. Inline SVG, never an emoji. */}
-          <p class="doc-congrats">
-            <svg class="doc-congrats__mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2.6l2.6 5.5 6 .9-4.3 4.3 1 6-5.3-2.9-5.3 2.9 1-6L3.4 9l6-.9z" />
-            </svg>
-            <span><strong>Congratulations{(c.candidateName || '').split(' ')[0] ? ', ' + (c.candidateName || '').split(' ')[0] : ''}.</strong> You have been selected, and we are genuinely glad it is you.</span>
-          </p>
-          <p>{openingParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-          <p>{welcomeParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- 02 THE OFFER
-          WHICH FACTS ARE WORTH PULLING OUT depends on the engagement. A permanent appointment led
-          with "Duration: TBD", which told the reader nothing except that the letter had been filled
-          in on a form built for internships. The template names its own facts; a fact with no value
-          is left out rather than printed as TBD, and if none were recorded the panel does not
-          render an empty box under a heading. */}
-      {letter.glance.length > 0 && (
-        <section class="doc-panel" data-reveal aria-labelledby="pnl-offer">
-          <p class="doc-kicker"><span class="doc-kicker__n">02</span></p>
-          <h2 class="doc-h2" id="pnl-offer">The offer at a glance</h2>
-          <div class="doc-grid">
-            {letter.glance.map((f) => (
-              <div class="fact">
-                <p class="fact__k">{f.label}</p>
-                <p class="fact__v">{f.value}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ---------------------------------------------------------------- 03 ENGAGEMENT TERMS */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-terms">
-        <p class="doc-kicker"><span class="doc-kicker__n">03</span></p>
-        <h2 class="doc-h2" id="pnl-terms">Engagement terms</h2>
-        <div class="doc-prose">
-          {/* The unpaid clause is not a branch here. It is a property of the internship and
-              apprenticeship templates in src/lib/offer-templates.ts, and no other template holds
-              the sentence at all - which is why a senior letter cannot render it however the form
-              was filled in. */}
-          <p>{termsParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-
-          {/* WORKING TIME, STATED RATHER THAN IMPLIED.
-              A bare hours figure is the thing the founder objected to, and he was right: for an
-              internship "40 hours" is the TOTAL ENGAGEMENT, and only five hours a day of it is
-              project work. Someone reading 40 on its own concludes they owe forty hours of task
-              output. Everything below comes from src/lib/engagement-policy.ts, which is incapable
-              of printing a counted total without its split -- and which, for a director or a chief
-              officer, prints no hour count at all, because a position of management sits outside
-              the working-hours provisions of the statute and a daily figure there would be
-              inaccurate rather than strict. */}
-          <p class="doc-prose__note"><strong>Working time.</strong> {hoursExplainer}</p>
-          {programmeTotal && (<p class="doc-prose__note">{programmeTotal} The total is your engagement, not your task output.</p>)}
-          {hoursWereAgreed && (
-            <p class="doc-prose__note">Where the hours recorded in your summary below differ from the standard structure, the recorded figure is the one that governs your engagement.</p>
-          )}
-          <p class="doc-prose__note">{engagementPolicy.statutoryNote}</p>
-          <p class="doc-prose__note"><strong>How this is measured.</strong> {engagementPolicy.measuredBy}</p>
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- 04 REVIEW */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-review">
-        <p class="doc-kicker"><span class="doc-kicker__n">04</span></p>
-        <h2 class="doc-h2" id="pnl-review">{letter.awardsCompletionCertificate ? 'Review, and what you leave with' : 'Review and progression'}</h2>
-        <div class="doc-prose">
-          <p>{progressionParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-          {/* MID-POINT REVIEWS, A CERTIFICATE OF COMPLETION AND "SUCCESSFUL COMPLETERS" WERE
-              UNCONDITIONAL SECTIONS OF THIS LETTER. Every offer carried them, so a Chief Technology
-              Officer was told in writing that they would receive a certificate for completing us.
-              Completion copy now exists only on the two templates that award one, and this block
-              renders only when the governing template is one of them. */}
-          {completionParts.length > 0 && (
-            <p>{completionParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-          )}
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- 05 POLICIES */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-policy">
-        <p class="doc-kicker"><span class="doc-kicker__n">05</span></p>
-        <h2 class="doc-h2" id="pnl-policy">Terms you are agreeing to</h2>
-        <div class="doc-prose">
-          <p>{closingParts.map((p) => (p.bold ? <strong>{p.text}</strong> : p.text))}</p>
-          {c.customNote && (<p class="doc-prose__note">{c.customNote}</p>)}
-        </div>
-      </section>
-
-      {/* The Founder's wellbeing remark is optional. It shows only when the sender opted in on
-          this offer. Offers issued before the checkbox existed have no flag, so they keep
-          showing it (undefined is not === false) and nothing an applicant already signed changes. */}
-      {(c.includeFounderRemark !== false) && (
-      <section class="doc-panel doc-panel--quote" data-reveal aria-labelledby="pnl-founder">
-        <h2 class="doc-h2" id="pnl-founder">A remark from the Founder</h2>
-        {/* THE FOUNDER'S INVITATION IS KEPT. Two things about it were changed, and both were
-            changes of standing rather than of sentiment.
-            (1) It said the well-being practice "is regarded as part of your eligibility criteria
-                and is assessed accordingly", and then illustrated that practice with the chanting
-                of the Hare Krishna Mahamantra and thirty minutes with the Srimad Bhagavad Gita.
-                Read together, a named devotional observance became a stated condition of
-                eligibility inside a hiring document. India's private sector has no statutory bar
-                on that, but EduRankAI hires into jurisdictions that do -- and quite apart from any
-                statute, a candidate of another faith reading that paragraph learns something
-                untrue about whether this role is open to them. The founder's own practice is now
-                offered explicitly as HIS example, and what is assessed is stated without reference
-                to anyone's beliefs (WELLBEING_ASSESSED_AS).
-            (2) It asked for "a further 2.5 hours each day" ON TOP of contribution hours. The
-                published policy puts 1 hour 40 minutes of well-being INSIDE the engagement, and
-                the founder's own four-item rhythm added up to about 1 hour 45. The figure now
-                comes from the policy module and the rhythm sums to it exactly. */}
-        <div class="doc-prose">
-          {engagementPolicy.wellbeingMinutesPerDay != null && (
-            <p>Your engagement already sets aside <strong>{formatMinutes(engagementPolicy.wellbeingMinutesPerDay)}</strong> of each working day for holistic well-being and personal development. It sits inside your hours, not on top of them, and I would like you to genuinely take it. A sound body and a steady mind are the quiet foundation of exceptional work.</p>
-          )}
-          {engagementPolicy.wellbeingMinutesPerDay == null && (
-            <p>Your role carries no counted hours, and this is not an hour I intend to count either. I would still ask you to keep a daily practice that looks after your body and steadies your mind. A sound body and a steady mind are the quiet foundation of exceptional work, and they are harder to protect the more senior you become.</p>
-          )}
-          <p>{WELLBEING_ASSESSED_AS}</p>
-          <p>Here is the rhythm I keep myself. It is my example, not your requirement &mdash; yours may look nothing like it, and that is entirely fine:</p>
-          <ul class="doc-list">
-            <li><svg class="doc-list__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14" /><path d="M5 12h14" /></svg><span>20 minutes of stillness. For me that is the chanting of Aum and the Hare Krishna Mahamantra. For you it might be prayer, breathwork, silence, or nothing of the kind.</span></li>
-            <li><svg class="doc-list__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14" /><path d="M5 12h14" /></svg><span>45 minutes of intensive physical exercise.</span></li>
-            <li><svg class="doc-list__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14" /><path d="M5 12h14" /></svg><span>15 minutes of genuine rest, away from a screen.</span></li>
-            <li><svg class="doc-list__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14" /><path d="M5 12h14" /></svg><span>20 minutes of reading that steadies you. For me that is the Srimad Bhagavad Gita. Choose whatever does that for you, sacred or secular.</span></li>
-          </ul>
-          <p>Why ask for something so personal in a professional letter? Because good health shapes character, and character is what upholds true professional excellence. Consider this an invitation, offered with care. Thank you for your precious time and your kind efforts.</p>
-        </div>
-      </section>
-      )}
-
-      {/* ---------------------------------------------------------------- 06 OFFER SUMMARY */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-summary">
-        <p class="doc-kicker"><span class="doc-kicker__n">06</span></p>
-        <h2 class="doc-h2" id="pnl-summary">Offer Summary</h2>
-        {/* Rows come from the template's own list of relevant fields, in its own order, and an
-            empty value drops the row instead of printing a blank one. A permanent appointment no
-            longer carries an empty "Duration"; a contract no longer carries "Working Hours". */}
-        <div class="doc-grid">
-          {letter.summary.map((row) => (
-            <div class="sum"><p class="sum__k">{row.label}</p><p class="sum__v">{row.value}</p></div>
-          ))}
-          {offer.expiryDate && (<div class="sum"><p class="sum__k">Offer Expires</p><p class="sum__v">{formatDate(offer.expiryDate)}</p></div>)}
-          <div class="sum doc-grid__wide"><p class="sum__k">Integrity Hash</p><p class="sum__v sum__v--hash">{offer.integrityHash}</p></div>
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- 07 AUTHORISATION */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-auth">
-        <p class="doc-kicker"><span class="doc-kicker__n">07</span></p>
-        <h2 class="doc-h2" id="pnl-auth">Authorisation</h2>
-        <div class="doc-sign">
-          <div>
-            <p class="doc-meta">Issued by EduRankAI &nbsp;|&nbsp; {formatDate(offer.offerDate)}</p>
-            <p class="doc-sign__name">{c.signatoryName}</p>
-            <p class="doc-meta">{c.signatoryTitle}</p>
-            <p class="doc-sign__org">EduRankAI</p>
-          </div>
-        </div>
-      </section>
-
-      {isSigned && offer.signatureDataUrl && (
-        <section class="doc-panel" data-reveal aria-labelledby="pnl-accepted">
-          <h2 class="doc-h2" id="pnl-accepted">Accepted by Applicant</h2>
-          <div class="doc-grid">
-            <div class="sum">
-              <p class="sum__k">Candidate Signature</p>
-              <img src={offer.signatureDataUrl} alt="Signature" class="doc-sigimg" />
-              <p class="doc-meta doc-meta--i">Signed: {formatDateTimeIST(offer.signedAt)}</p>
-            </div>
-            <div class="sum">
-              <p class="sum__k">Date of Signing</p>
-              <p class="sum__v">{formatDate(offer.signedAt)}</p>
-              <p class="doc-meta">By signing, the candidate has accepted this offer and all terms herein.</p>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* ---------------------------------------------------------------- 08 ACCESS */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-access">
-        <p class="doc-kicker"><span class="doc-kicker__n">08</span></p>
-        <h2 class="doc-h2" id="pnl-access">Access Credentials</h2>
-        {offer.createdUserId ? (
-          <div class="doc-access">
-            {/* THE DOOR THIS SENDS THEM TO HAS TO BE ONE THAT OPENS.
-                This read "Sign in at edurankai.in/admin/login". Signing an offer deliberately no
-                longer promotes the account (that was the escalation which handed every intern the
-                admin panel and edit rights over live content), so the account stays an ordinary one
-                and the middleware bounces it straight off /admin/*. The permanent, printed,
-                PDF-archived copy of somebody's offer was instructing them to sign in somewhere that
-                would throw them out on their first day. /portal/login is their actual workspace door
-                and it opens for every kind of account. */}
-            <p class="doc-prose__p">
-              Your institutional account is active. Sign in at
-              <a href="https://edurankai.in/portal/login" class="doc-link">edurankai.in/portal/login</a>
-              using <strong>either</strong> your personal email OR your internal handle &mdash; both work.
-            </p>
-            <div class="doc-grid">
-              <div class="sum sum--card">
-                <p class="sum__k">Personal Email</p>
-                <p class="sum__v sum__v--mono">{c.candidateEmail || offer.candidateEmail}</p>
-              </div>
-              <div class="sum sum--card sum--keyed">
-                <p class="sum__k">Internal Handle</p>
-                <p class="sum__v sum__v--mono">{internalHandle || (c.candidateEmail || offer.candidateEmail)}</p>
-              </div>
-              <div class="sum sum--card doc-grid__wide">
-                <p class="sum__k">Password</p>
-                <p class="doc-prose__p">
-                  Set or reset your password any time via
-                  <a href="/forgot-password" class="doc-link">Set / reset password</a>.
-                  For security, we never display a stored password &mdash; you choose your own.
-                </p>
-              </div>
-            </div>
-            <p class="doc-meta doc-meta--i"><strong>Note:</strong> These credentials are valid for the entire engagement period. If you applied with an existing account, keep using the password you already set.</p>
-          </div>
-        ) : (
-          <div class="doc-access">
-            <p class="doc-meta">Login credentials will be provided after offer acceptance.</p>
-          </div>
-        )}
-      </section>
-
-      {/* ---------------------------------------------------------------- 09 VERIFICATION */}
-      <section class="doc-panel" data-reveal aria-labelledby="pnl-verify">
-        <p class="doc-kicker"><span class="doc-kicker__n">09</span></p>
-        <h2 class="doc-h2" id="pnl-verify">Verification</h2>
-        <div class="verify">
-          <div class="verify__top">
-            {/* A real QR, generated on our own server. This was a literal "QR" placeholder, so the
-                verification square on every issued offer was decorative and scanning it did nothing.
-                If generation fails the printed URL below is the fallback — it works either way. */}
-            <div id="qrCanvasBox" class="qr">
-              {verifyQr
-                ? <Fragment set:html={verifyQr} />
-                : <span class="qr__fallback">QR</span>}
-            </div>
-            <div class="verify__txt">
-              <p class="verify__h">Verify this offer letter</p>
-              <p class="doc-meta">Scan the QR or visit:</p>
-              <p class="verify__url">{verifyUrl}</p>
-            </div>
-          </div>
-          <div class="doc-grid verify__facts">
-            <div class="sum"><p class="sum__k">Reference</p><p class="sum__v sum__v--mono">{offer.refNumber}</p></div>
-            <div class="sum"><p class="sum__k">Issued</p><p class="sum__v">{formatDate(offer.offerDate)}</p></div>
-            {isSigned && offer.signedAt && (
-              <div class="sum"><p class="sum__k">Signed</p><p class="sum__v">{formatDateTimeIST(offer.signedAt)}</p></div>
+      <div class="op-side">
+        {canRespond && (
+          <section class="op-panel" id="ask">
+            <h2>Ask HR before you sign</h2>
+            <p>Once you sign, the letter is legally binding. If anything is unclear or different from what you agreed, ask now. HR answers on your message thread.</p>
+            {openQuestion && <p class="op-wait">Your last question is waiting for HR. Sign after you have their answer.</p>}
+            {app ? (
+              <form method="POST" class="op-form">
+                <input type="hidden" name="action" value="ask_hr" />
+                <label for="question">Your question</label>
+                <textarea id="question" name="question" rows="3" required minlength="5" maxlength="4000" placeholder="For example: can my joining date move to 5 January?"></textarea>
+                <button type="submit" class="op-btn">Send to HR</button>
+                <a href={threadUrl} class="op-link">Open my message thread</a>
+              </form>
+            ) : (
+              <p>Email <a href="mailto:hr@edurankai.in">hr@edurankai.in</a>.</p>
             )}
-            <div class="sum doc-grid__wide"><p class="sum__k">Integrity Hash</p><p class="sum__v sum__v--hash">{offer.integrityHash}</p></div>
-          </div>
-        </div>
-      </section>
+          </section>
+        )}
 
-      <footer class="doc-close">
-        <p class="doc-wordmark doc-wordmark--sm">Edu<em>Rank</em>AI</p>
-        <p class="doc-close__meta"><span class="doc-ref doc-ref--sm">{offer.refNumber}</span>{offer.offerDate && (<span> &nbsp;|&nbsp; {formatDate(offer.offerDate)}</span>)}</p>
-        <p class="doc-pill">Private and Confidential</p>
-      </footer>
+        {canRespond && (
+          <section class="op-panel" id="sign">
+            <h2>Accept and sign</h2>
+            <form method="POST" id="signForm" class="op-form">
+              <input type="hidden" name="signatureDataUrl" id="signatureDataUrl" />
+              <label for="typedName">Your full legal name</label>
+              <input type="text" id="typedName" name="typedName" required minlength="3" maxlength="120" autocomplete="name" />
+              <div id="sigPreview" class="op-sig" aria-hidden="true">&nbsp;</div>
+              <label class="op-check"><input type="checkbox" name="hrCleared" id="hrCleared" value="yes" required /><span>HR has answered my questions about this letter, or I have none.</span></label>
+              <label class="op-check"><input type="checkbox" name="consent" id="acceptCheck" value="yes" required /><span>I have read this letter and accept all its terms. My typed name is my legal electronic signature.</span></label>
+              <button type="submit" class="op-btn solid">Sign and accept</button>
+              <p class="op-fine">We record your name, IP address and the time with the signed letter.</p>
+            </form>
+          </section>
+        )}
 
-    </article>
+        {!isAdmin && !isSigned && !isWithdrawn && !isDeclined && isAvailable && (
+          <details class="op-panel op-decline">
+            <summary>Decline this offer</summary>
+            <form method="POST" class="op-form" onsubmit="return confirm('Decline this offer? This cannot be undone. You can apply for this role again after 30 days.');">
+              <input type="hidden" name="action" value="decline" />
+              <p>This cannot be undone. You can apply for this role again after 30 days. Your account, your records and every other open role stay available to you.</p>
+              <label for="declineReason">Reason (optional)</label>
+              <textarea id="declineReason" name="declineReason" rows="3" maxlength="500"></textarea>
+              <button type="submit" class="op-btn">Decline this offer</button>
+            </form>
+          </details>
+        )}
 
-    {/* WHY THIS BRANCH EXISTS. The response block below renders only when the offer is 'sent', not
-        withdrawn, and not past its expiry date. When any of those is false it simply disappeared —
-        so a candidate opened a complete, official-looking offer letter with NO way to accept it and
-        NO explanation. They cannot tell a withdrawn offer from an expired one from a system fault,
-        and the reasonable conclusion is that the page is broken. Several asked where to sign.
-        Silence is not a state. Every case now says what happened and who to contact. */}
-    {!isAdmin && !isSigned && !(isAvailable && !isWithdrawn && expiryStatus !== 'expired') && (
-      <div class="doc-accept no-print">
-        <p class="doc-kicker">Your response</p>
-        <h2 class="doc-h2">
-          {isWithdrawn ? 'This offer has been withdrawn'
-            : expiryStatus === 'expired' ? 'This offer has expired'
-            : 'This offer is not yet open for signature'}
-        </h2>
-        <p class="doc-accept__lead">
-          {isWithdrawn
-            ? 'It is no longer open for signature. If you believe this is a mistake, please write to hr@edurankai.in and we will look into it.'
-            : expiryStatus === 'expired'
-              ? 'The window to accept has passed, so it can no longer be signed here. If you still wish to accept, write to hr@edurankai.in — an expired offer can usually be reissued.'
-              : 'The letter is readable, but it has not been released for signature yet. Nothing is required from you at this moment. Please write to hr@edurankai.in if you were expecting to sign it today.'}
-        </p>
+        {!isAdmin && offer.status === 'draft' && (
+          <section class="op-panel"><h2>Not open for signing</h2><p>HR has not released this letter for signature. You will be notified when it is ready.</p></section>
+        )}
+
+        {isSigned && !isAdmin && (
+          <section class="op-panel">
+            <h2>What happens next</h2>
+            <p>Submit your joining documents so HR can verify them before your first day.</p>
+            <a href="/portal/onboarding" class="op-btn solid">Submit joining documents</a>
+          </section>
+        )}
+
+        {offer.createdUserId && !isAdmin && (
+          <section class="op-panel">
+            <h2>Your account</h2>
+            <p>Sign in at <a href="/portal/login">edurankai.in/portal/login</a> with either of these:</p>
+            <dl class="op-acct">
+              <dt>Email</dt><dd>{built.doc.candidateEmail}</dd>
+              {internalHandle && <><dt>Handle</dt><dd>{internalHandle}</dd></>}
+            </dl>
+            <p><a href="/forgot-password">Set or reset your password</a></p>
+          </section>
+        )}
       </div>
-    )}
-
-    {!isAdmin && isAvailable && !isWithdrawn && expiryStatus !== 'expired' && (
-      <div class="doc-accept no-print">
-        <p class="doc-kicker">Your response</p>
-        <h2 class="doc-h2">Accept this offer</h2>
-        <p class="doc-accept__lead">Type your full legal name as your signature, confirm that you accept the terms, and click <strong>Accept and Sign</strong>. This is a binding electronic acceptance.</p>
-
-        <form method="POST" id="signForm" class="doc-form">
-          <input type="hidden" name="signatureDataUrl" id="signatureDataUrl" />
-
-          <div class="doc-field">
-            <label for="typedName" class="doc-label">Your full legal name *</label>
-            <input type="text" id="typedName" name="typedName" required minlength="3" maxlength="120"
-                   placeholder="e.g. Suhas Puligadda" class="doc-input" />
-          </div>
-
-          <div class="doc-sigbox">
-            <p class="doc-label">Signature preview</p>
-            <div id="sigPreview" class="doc-sigpreview">&nbsp;</div>
-          </div>
-
-          <label class="doc-consent">
-            <input type="checkbox" id="acceptCheck" name="consent" value="yes" required class="doc-check" />
-            <span>I have read this offer, accept all the terms, and confirm that the typed name above is my legal electronic signature. My signature, IP address, and timestamp will be permanently recorded as evidence of acceptance.</span>
-          </label>
-
-          <button type="submit" id="signSubmitBtn" class="doc-submit">Accept and Sign Offer</button>
-        </form>
-
-        <p class="doc-meta doc-meta--i">Your signature, IP, and timestamp will be recorded as evidence of acceptance.</p>
-      </div>
-    )}
-
-    {!isAdmin && !isSigned && !isWithdrawn && !isDeclined && (
-      <div class="doc-decline no-print">
-        <details class="doc-details">
-          <summary class="doc-summary">
-            <svg class="doc-summary__i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-            I want to decline this offer
-          </summary>
-          {/* The dialog now names every consequence. Declining does not simply close the offer: it
-              deactivates the account, which signs the person out and takes their own application
-              record and offer letter with it. That is a lot to sit behind "this cannot be undone",
-              and someone owed an honest description of what a button does before they press it. */}
-          <form method="POST" class="doc-form doc-form--decline" onsubmit="return confirm('Decline this offer?\n\nThis cannot be undone.\n\nYour account stays active and you keep access to your records. You will not be able to apply for THIS role again for 30 days. Every other open role stays available to you.');">
-            <input type="hidden" name="action" value="decline" />
-            <p class="doc-warn"><strong>Important:</strong> Declining cannot be undone. You will not be able to apply for <strong>this role</strong> again for <strong>30 days</strong>. Your account stays active, you keep access to your records, and every other open role remains available to you.</p>
-            <label for="declineReason" class="doc-label">Reason (optional, up to 500 chars)</label>
-            <textarea id="declineReason" name="declineReason" rows="3" maxlength="500" placeholder="Help us improve - why are you declining?" class="doc-textarea"></textarea>
-            <button type="submit" class="doc-btn doc-btn--decline">Decline this Offer</button>
-          </form>
-        </details>
-      </div>
-    )}
-
-    {!isAdmin && isAvailable && expiryStatus !== 'expired' && (
-      <p class="doc-thread no-print">
-        Questions? <a href={'/portal/applications/' + offer.applicationId} class="doc-link">Use the message thread</a>.
-      </p>
-    )}
-
-  </section>
+    </div>
   </div>
 
-  <style is:global>
-    /* ==========================================================================
-       OFFER DOCUMENT — presentation only. Warm paper, near-black ink, saffron
-       used strictly as keyline / underline / focus (never behind white text).
-       Namespaced under .era-doc (plus the fixed rail) so nothing leaks.
-       ========================================================================== */
-    .era-doc {
-      --paper: #FBF8F3;
-      --paper-2: #F4EFE7;
-      --ink: #1a1510;
-      --ink-2: #2e2520;
-      --muted: #5c5349;
-      --rule: #ece4d6;
-      --accent: #FF4F00;
-      --rust: #c2410c;
-      --serif: 'Fraunces', 'Cormorant Garamond', Georgia, serif;
-      --mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
-      --ease-doc: cubic-bezier(0.22, 0.61, 0.36, 1);
-      --dur-reveal: 520ms;
-      background: var(--paper);
-      color: var(--ink);
-    }
-    .doc-shell {
-      max-width: 62rem;
-      margin: 0 auto;
-      padding: 20px clamp(16px, 5vw, 40px) 64px;
-    }
-    .era-doc p { margin: 0; }
-
-    /* ---------- reading progress rail (zero JS, scroll-driven CSS) ---------- */
-    .doc-rail {
-      position: fixed; inset: 0 0 auto 0; height: 3px;
-      background: var(--rule, #ece4d6); z-index: 60; pointer-events: none;
-    }
-    .doc-rail__fill {
-      display: block; height: 100%; background: #FF4F00;
-      transform: scaleX(0); transform-origin: 0 50%;
-    }
-    @keyframes doc-rail-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-    @supports (animation-timeline: scroll(root block)) {
-      .doc-rail__fill { animation: doc-rail-fill linear both; animation-timeline: scroll(root block); }
-    }
-    @supports not (animation-timeline: scroll(root block)) {
-      .doc-rail { display: none; }
-    }
-
-    /* ---------- entrance motion (CSS only; no JS, never leaves content hidden) ---------- */
-    @keyframes doc-reveal {
-      from { opacity: 0; transform: translate3d(0, 14px, 0); }
-      to   { opacity: 1; transform: translate3d(0, 0, 0); }
-    }
-    @keyframes doc-rule-draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-    .era-doc [data-reveal] { opacity: 1; }
-    @supports (animation-timeline: view()) {
-      .era-doc [data-reveal] {
-        animation: doc-reveal var(--dur-reveal) var(--ease-doc) both;
-        animation-timeline: view();
-        /* Ends at "entry 100%" (the moment the panel is fully on screen), NOT at a
-           cover percentage. A cover-based end is not always reachable for the last
-           panel on a short page, which would leave a clause of a signed document
-           permanently half-faded. Every clause must reach full opacity. */
-        animation-range: entry 6% entry 100%;
-      }
-    }
-
-    /* ---------- type ---------- */
-    .doc-wordmark {
-      font-family: var(--serif); font-weight: 600; letter-spacing: -0.02em;
-      font-size: clamp(1.35rem, 4.4vw, 1.7rem); line-height: 1.1; color: var(--ink);
-    }
-    .doc-wordmark em { font-style: italic; font-weight: 500; color: var(--rust); }
-    .doc-wordmark--sm { font-size: 1.15rem; }
-    .doc-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
-    .doc-logo { width: 46px; height: 46px; border-radius: 10px; display: block; flex-shrink: 0; }
-    .doc-org { font-size: 0.72rem; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
-    .doc-eyebrow {
-      font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.16em; color: var(--muted);
-    }
-    .doc-kicker {
-      display: flex; align-items: center; gap: 10px;
-      font-family: var(--mono); font-size: 0.68rem; text-transform: uppercase;
-      letter-spacing: 0.16em; color: var(--muted); margin-bottom: 10px;
-    }
-    .doc-kicker__n { color: var(--rust); font-weight: 500; }
-    .doc-kicker__n::after {
-      content: ''; display: inline-block; width: 22px; height: 1px;
-      background: var(--rule); vertical-align: middle; margin: 0 0 3px 10px;
-    }
-    .doc-display {
-      font-family: var(--serif); font-weight: 300;
-      font-size: clamp(2.1rem, 9vw, 4rem); line-height: 1.03; letter-spacing: -0.02em;
-      color: var(--ink); overflow-wrap: break-word; hyphens: none;
-    }
-    .doc-contact { font-size: 0.82rem; color: var(--muted); line-height: 1.7; margin-top: 8px; overflow-wrap: anywhere; }
-    .doc-h1 {
-      font-family: var(--serif); font-weight: 500;
-      font-size: clamp(1.15rem, 3.6vw, 1.6rem); line-height: 1.3; letter-spacing: -0.01em;
-      color: var(--ink); margin: 0 0 14px;
-    }
-    .doc-h1__re { color: var(--muted); font-weight: 400; }
-    .doc-h2 {
-      font-family: var(--serif); font-weight: 500;
-      font-size: clamp(1.3rem, 3.4vw, 1.75rem); line-height: 1.2; letter-spacing: -0.01em;
-      color: var(--ink); margin: 0 0 18px;
-    }
-    .doc-h2::after {
-      content: ''; display: block; width: 48px; height: 2px; margin-top: 12px;
-      background: var(--accent); transform-origin: 0 50%;
-    }
-    @supports (animation-timeline: view()) {
-      .doc-h2::after {
-        animation: doc-rule-draw 620ms var(--ease-doc) both;
-        animation-timeline: view(); animation-range: entry 6% entry 100%;
-      }
-    }
-    .doc-prose { max-width: 62ch; }
-    .doc-prose p, .doc-prose__p {
-      font-size: 1.0625rem; line-height: 1.78; color: var(--ink-2); margin: 0 0 14px;
-    }
-    .doc-prose p:last-child, .doc-prose__p:last-child { margin-bottom: 0; }
-
-    /* The congratulation line. Set apart from the body so the first thing read is the news, not
-       the terms. Prints with the document -- somebody keeps this letter. */
-    .doc-congrats {
-      display: flex; align-items: flex-start; gap: 10px;
-      padding: 14px 16px; margin-bottom: 18px;
-      border-left: 3px solid currentColor;
-      background: rgba(255, 79, 0, 0.05);
-      border-radius: 0 10px 10px 0;
-      font-size: 1.02rem; line-height: 1.55;
-    }
-    .doc-congrats__mark { width: 22px; height: 22px; flex: 0 0 22px; margin-top: 2px; opacity: 0.85; }
-    @media (max-width: 480px) {
-      .doc-congrats { padding: 12px 13px; gap: 8px; font-size: 0.97rem; }
-      .doc-congrats__mark { width: 19px; height: 19px; flex-basis: 19px; }
-    }
-    .doc-prose strong, .doc-prose__p strong { color: var(--ink); font-weight: 600; }
-    .doc-prose__note { font-style: italic; }
-    .doc-meta { font-size: 0.82rem; line-height: 1.65; color: var(--muted); }
-    .doc-meta--i { font-style: italic; margin-top: 10px; }
-    .doc-meta strong { color: var(--ink); }
-    .doc-link { color: var(--rust); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
-    .doc-link:hover { color: var(--ink); }
-
-    /* ---------- toolbar ---------- */
-    .doc-actions {
-      display: flex; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; gap: 10px; margin-bottom: 18px;
-    }
-    .doc-back {
-      display: inline-flex; align-items: center; gap: 7px;
-      font-family: var(--mono); font-size: 0.78rem; color: var(--muted); text-decoration: none;
-    }
-    .doc-back:hover { color: var(--rust); }
-    .doc-back svg { width: 15px; height: 15px; flex: 0 0 auto; }
-    .doc-actions__btns { display: flex; gap: 8px; flex-wrap: wrap; }
-    .doc-btn {
-      display: inline-flex; align-items: center; gap: 7px;
-      font: inherit; font-size: 0.8rem; font-weight: 600; line-height: 1;
-      padding: 11px 16px; border-radius: 8px; cursor: pointer;
-      background: var(--ink); color: #fff; border: 1px solid var(--ink);
-      -webkit-appearance: none;
-    }
-    .doc-btn svg { width: 15px; height: 15px; flex: 0 0 auto; }
-    .doc-btn:hover { background: #000; }
-    .doc-btn--ghost { background: #fff; color: var(--ink); border-color: var(--rule); }
-    .doc-btn--ghost:hover { background: var(--paper-2); }
-    .doc-btn:focus-visible, .doc-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    /* ---------- notices ---------- */
-    .doc-note {
-      display: flex; align-items: flex-start; gap: 12px;
-      background: #fff; border: 1px solid var(--rule); border-left: 3px solid var(--accent);
-      border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
-    }
-    .doc-note__i { width: 19px; height: 19px; flex: 0 0 auto; margin-top: 2px; color: var(--rust); }
-    .doc-note p { font-size: 0.9rem; line-height: 1.65; color: var(--ink-2); }
-    .doc-note p + p { margin-top: 7px; }
-    .doc-note__eyebrow {
-      font-size: 0.66rem !important; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.14em; color: var(--rust) !important; margin-bottom: 5px;
-    }
-    .doc-note__sm { font-size: 0.82rem !important; }
-    .doc-note__quote { font-size: 0.82rem !important; font-style: italic; color: var(--muted) !important; }
-    .doc-note--warn { border-left-color: var(--rust); }
-    .doc-note--ok .doc-note__i { color: var(--ink); }
-    .doc-note--time { border-left-color: var(--accent); }
-    .doc-cta {
-      display: inline-block; margin-top: 12px; background: var(--ink); color: #fff;
-      border-radius: 8px; padding: 11px 20px; font-size: 0.85rem; font-weight: 700;
-      text-decoration: none; border-bottom: 3px solid var(--accent);
-    }
-    .doc-cta:hover { background: #000; }
-    .doc-cta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    /* ---------- the document ---------- */
-    .doc-paper {
-      background: #fff; border: 1px solid var(--rule); border-radius: 16px;
-      margin-bottom: 22px; box-shadow: 0 1px 2px rgba(26, 21, 16, 0.04);
-    }
-    .doc-cover {
-      background: var(--paper-2); border-bottom: 1px solid var(--rule);
-      border-radius: 15px 15px 0 0;
-      padding: clamp(22px, 6vw, 44px) clamp(18px, 5vw, 48px) clamp(28px, 7vw, 52px);
-    }
-    .doc-cover__top {
-      display: flex; justify-content: space-between; align-items: flex-start;
-      gap: 18px; flex-wrap: wrap; padding-bottom: clamp(24px, 6vw, 44px);
-      border-bottom: 1px solid var(--rule);
-    }
-    .doc-cover__ref { text-align: left; }
-    @media (min-width: 560px) { .doc-cover__ref { text-align: right; } }
-    .doc-ref {
-      font-family: var(--mono); font-size: 0.95rem; letter-spacing: 0.04em;
-      color: var(--ink); margin-top: 5px; overflow-wrap: anywhere;
-    }
-    .doc-ref--sm { font-size: 0.8rem; }
-    .doc-pill {
-      display: inline-block; margin-top: 9px; padding: 3px 9px;
-      font-size: 0.58rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.14em;
-      color: var(--rust); border: 1px solid var(--rule); border-radius: 4px; background: #fff;
-    }
-    .doc-cover__body { padding-top: clamp(26px, 7vw, 48px); }
-    .doc-recipient { margin-bottom: 20px; }
-    .doc-cover__rule {
-      display: block; width: 180px; max-width: 60%; height: 2px;
-      background: var(--accent); transform-origin: 0 50%; margin: 0 0 20px;
-    }
-    @supports (animation-timeline: view()) {
-      .doc-cover__rule { animation: doc-rule-draw 620ms var(--ease-doc) 380ms both; }
-    }
-    .doc-badge {
-      display: inline-block; padding: 6px 12px; background: #fff;
-      border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: 4px;
-      font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em;
-      color: var(--ink);
-    }
-    .doc-panel {
-      padding: clamp(26px, 6.5vw, 48px) clamp(18px, 5vw, 48px);
-      border-top: 1px solid var(--rule);
-    }
-    .doc-panel:first-of-type { border-top: 0; }
-    .doc-panel--quote { background: var(--paper-2); }
-
-    /* ---------- fact / summary card grid (1 col phone, 2 cols from 560px) ---------- */
-    .doc-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
-    @media (min-width: 560px) { .doc-grid { grid-template-columns: 1fr 1fr; } }
-    .doc-grid__wide { grid-column: 1 / -1; }
-    .fact {
-      background: var(--paper); border: 1px solid var(--rule);
-      border-left: 3px solid var(--accent); border-radius: 10px; padding: 16px 18px;
-    }
-    .fact__k {
-      font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.14em; color: var(--muted); margin-bottom: 7px;
-    }
-    .fact__v {
-      font-family: var(--serif); font-weight: 500; font-size: 1.28rem;
-      line-height: 1.25; color: var(--ink); overflow-wrap: anywhere;
-    }
-    .sum { border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; background: #fff; }
-    .sum--card { background: var(--paper); }
-    .sum--keyed { border-left: 3px solid var(--accent); }
-    .sum__k {
-      font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.14em; color: var(--muted); margin-bottom: 6px;
-    }
-    .sum__v { font-size: 0.95rem; font-weight: 600; color: var(--ink); line-height: 1.55; overflow-wrap: anywhere; }
-    .sum__v--mono { font-family: var(--mono); font-weight: 400; font-size: 0.85rem; -webkit-user-select: all; user-select: all; }
-    .sum__v--hash { font-family: var(--mono); font-weight: 400; font-size: 0.8rem; color: var(--rust); word-break: break-all; }
-
-    /* ---------- founder list ---------- */
-    .doc-list { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 9px; }
-    .doc-list li { display: flex; gap: 10px; font-size: 1rem; line-height: 1.7; color: var(--ink-2); }
-    .doc-list__i { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 5px; color: var(--rust); }
-
-    /* ---------- authorisation ---------- */
-    .doc-sign { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
-    .doc-sign__name {
-      font-family: var(--serif); font-weight: 600; font-size: 1.15rem;
-      color: var(--ink); line-height: 1.3; margin-top: 10px;
-    }
-    .doc-sign__org { font-size: 0.82rem; font-weight: 700; color: var(--rust); margin-top: 4px; }
-    .doc-seal {
-      width: 70px; height: 70px; flex: 0 0 auto; border-radius: 50%;
-      border: 1.5px solid var(--ink); background: var(--paper-2);
-      display: flex; align-items: center; justify-content: center;
-      box-shadow: inset 0 0 0 3px #fff, inset 0 0 0 4.5px var(--accent);
-    }
-    .doc-seal__img { width: 30px; height: 30px; border-radius: 7px; display: block; }
-    .doc-seal__t {
-      font-size: 0.44rem; font-weight: 700; letter-spacing: 0.06em;
-      text-align: center; line-height: 1.25; color: var(--ink);
-    }
-    .doc-sigimg {
-      max-height: 80px; max-width: 100%; background: #fff;
-      border: 1px solid var(--rule); border-radius: 6px; padding: 4px; display: block;
-    }
-
-    /* ---------- access ---------- */
-    .doc-access {
-      background: var(--paper-2); border: 1px solid var(--rule);
-      border-radius: 12px; padding: clamp(16px, 4vw, 22px);
-    }
-    .doc-access .doc-grid { margin-top: 14px; }
-    .doc-access .doc-link { margin: 0 4px; overflow-wrap: anywhere; }
-    .sum .doc-prose__p { font-size: 0.88rem; line-height: 1.68; color: var(--ink-2); }
-
-    /* ---------- verification ---------- */
-    .verify {
-      background: var(--paper-2); border: 1px solid var(--rule);
-      border-radius: 12px; padding: clamp(16px, 4vw, 24px);
-    }
-    .verify__top { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
-    .qr {
-      width: 112px; height: 112px; flex: 0 0 auto; background: #fff;
-      border: 1px solid var(--rule); border-radius: 6px; padding: 6px;
-      display: flex; align-items: center; justify-content: center; overflow: hidden;
-    }
-    .qr svg { width: 100%; height: 100%; display: block; }
-    .qr__fallback { font-size: 0.6rem; color: var(--muted); }
-    .verify__txt { flex: 1 1 220px; min-width: 0; }
-    .verify__h { font-family: var(--serif); font-weight: 600; font-size: 1.05rem; color: var(--ink); margin-bottom: 4px; }
-    .verify__url {
-      font-family: var(--mono); font-size: 0.82rem; color: var(--rust);
-      word-break: break-all; margin-top: 4px;
-    }
-    .verify__facts { margin-top: 16px; }
-
-    /* ---------- closing band ---------- */
-    .doc-close {
-      border-top: 1px solid var(--rule); background: var(--paper-2);
-      border-radius: 0 0 15px 15px; padding: clamp(20px, 5vw, 32px) clamp(18px, 5vw, 48px);
-      text-align: center;
-    }
-    .doc-close__meta { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); margin-top: 8px; overflow-wrap: anywhere; }
-    .doc-close .doc-pill { margin-top: 12px; }
-
-    /* ---------- acceptance ---------- */
-    .doc-accept {
-      background: #fff; border: 1px solid var(--rule); border-top: 3px solid var(--accent);
-      border-radius: 14px; padding: clamp(20px, 5vw, 32px); margin-bottom: 18px;
-    }
-    .doc-accept__lead { font-size: 0.95rem; line-height: 1.7; color: var(--ink-2); margin-bottom: 20px; max-width: 62ch; }
-    .doc-accept__lead strong { color: var(--ink); }
-    .doc-form { display: flex; flex-direction: column; gap: 14px; }
-    .doc-label {
-      display: block; font-size: 0.66rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.12em; color: var(--muted); margin-bottom: 7px;
-    }
-    .doc-input, .doc-textarea {
-      width: 100%; box-sizing: border-box; padding: 12px 14px; background: #fff;
-      border: 1px solid var(--rule); border-bottom: 2px solid var(--muted); border-radius: 8px;
-      font-family: inherit; font-size: 1rem; color: var(--ink);
-      outline: none; -webkit-appearance: none;
-    }
-    .doc-input:focus-visible, .doc-textarea:focus-visible, .doc-check:focus-visible,
-    .doc-submit:focus-visible, .doc-summary:focus-visible, .doc-link:focus-visible, .doc-cta:focus-visible {
-      outline: 2px solid var(--accent); outline-offset: 2px;
-    }
-    .doc-textarea { resize: vertical; font-size: 0.92rem; border-bottom-width: 1px; }
-    .doc-sigbox { background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 12px; }
-    .doc-sigpreview {
-      min-height: 50px; font-family: 'Brush Script MT', 'Lucida Handwriting', cursive;
-      font-size: 30px; font-style: italic; color: var(--ink);
-      border-bottom: 1.5px solid var(--rule); padding: 4px 0; text-align: center;
-      overflow-wrap: anywhere;
-    }
-    .doc-consent {
-      display: flex; align-items: flex-start; gap: 11px; padding: 13px;
-      background: var(--paper); border: 1px solid var(--rule); border-radius: 8px;
-      cursor: pointer; font-size: 0.85rem; line-height: 1.6; color: var(--ink-2);
-    }
-    .doc-check { margin-top: 3px; width: 18px; height: 18px; flex-shrink: 0; accent-color: #FF4F00; }
-    .doc-submit {
-      background: var(--ink); border: none; border-bottom: 3px solid var(--accent);
-      color: #fff; font-family: inherit; font-weight: 700; font-size: 0.98rem;
-      padding: 15px; border-radius: 8px; cursor: pointer; -webkit-appearance: none;
-    }
-    .doc-submit:hover { background: #000; }
-
-    /* ---------- decline ---------- */
-    .doc-decline { margin-top: 4px; margin-bottom: 18px; }
-    .doc-details { background: #fff; border: 1px solid var(--rule); border-radius: 12px; padding: 6px 14px; }
-    .doc-summary {
-      display: flex; align-items: center; gap: 8px; list-style: none;
-      font-size: 0.88rem; font-weight: 600; color: var(--ink-2);
-      cursor: pointer; padding: 12px 2px; min-height: 44px; box-sizing: border-box;
-    }
-    .doc-summary::-webkit-details-marker { display: none; }
-    .doc-summary__i { width: 16px; height: 16px; flex: 0 0 auto; color: var(--rust); transition: transform 180ms cubic-bezier(0.4, 0, 0.2, 1); }
-    .doc-details[open] .doc-summary__i { transform: rotate(180deg); }
-    .doc-form--decline { padding: 4px 2px 14px; }
-    .doc-warn {
-      font-size: 0.82rem; line-height: 1.7; color: var(--ink-2);
-      background: var(--paper-2); border: 1px solid var(--rule);
-      border-left: 3px solid var(--rust); border-radius: 8px; padding: 12px;
-    }
-    .doc-warn strong { color: var(--rust); }
-    .doc-btn--decline {
-      align-self: flex-start; background: #fff; color: var(--rust);
-      border: 1px solid var(--rust); border-radius: 8px; padding: 12px 20px; font-size: 0.86rem;
-    }
-    .doc-btn--decline:hover { background: var(--paper-2); }
-    .doc-thread { font-size: 0.82rem; color: var(--muted); text-align: center; }
-
-    /* ---------- reduced motion: nothing animates, nothing stays hidden ---------- */
-    @media (prefers-reduced-motion: reduce) {
-      .era-doc *, .era-doc *::before, .era-doc *::after,
-      .doc-rail, .doc-rail__fill {
-        animation: none !important;
-        transition: none !important;
-      }
-      .era-doc [data-reveal] { opacity: 1 !important; transform: none !important; }
-      .doc-h2::after, .doc-cover__rule { transform: none !important; opacity: 1 !important; }
-      .doc-rail__fill { transform: scaleX(1) !important; }
-      html { scroll-behavior: auto; }
-    }
-
-    @media print {
-      /* Isolate ONLY the offer letter: hide every other element (site nav,
-         floating SOS/Report/chat buttons, toolbars, progress rail, sign form,
-         banners) so the printed / saved-as-PDF output is just the clean letter. */
-      body { background: #fff !important; }
-      body * { visibility: hidden !important; }
-      #offerLetter, #offerLetter * { visibility: visible !important; }
-      #offerLetter {
-        position: absolute !important; left: 0 !important; top: 0 !important;
-        width: 100% !important; max-width: 100% !important; margin: 0 !important;
-        box-shadow: none !important; border: none !important; border-radius: 0 !important;
-      }
-      /* Force background colours/ink to render - browsers strip backgrounds in print. */
-      #offerLetter, #offerLetter * {
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-      }
-      /* Navigation, actions and the progress rail never print. */
-      .no-print, .doc-rail, .doc-actions { display: none !important; }
-      /* A half-revealed panel would print blank. Non-negotiable. */
-      .era-doc [data-reveal], .doc-h2::after, .doc-cover__rule {
-        animation: none !important; transition: none !important;
-        opacity: 1 !important; transform: none !important;
-      }
-      /* Keep a panel whole on one page. */
-      #offerLetter .doc-cover,
-      #offerLetter .doc-panel,
-      #offerLetter .doc-close,
-      #offerLetter .fact,
-      #offerLetter .sum,
-      #offerLetter .verify,
-      #offerLetter .doc-sign,
-      #offerLetter li { break-inside: avoid; page-break-inside: avoid; }
-      #offerLetter h1, #offerLetter h2, #offerLetter .doc-kicker { break-after: avoid-page; page-break-after: avoid; }
-      #offerLetter p { orphans: 3; widows: 3; }
-      #offerLetter .doc-cover, #offerLetter .doc-close { border-radius: 0 !important; }
-      /* THE QR MUST SURVIVE PRINT: >= 30mm, black on white, crisp module edges. */
-      #qrCanvasBox {
-        width: 34mm !important; height: 34mm !important;
-        background: #fff !important; border: none !important; padding: 2mm !important;
-        image-rendering: crisp-edges;
-      }
-      #qrCanvasBox svg { width: 100% !important; height: 100% !important; shape-rendering: crispEdges; }
-      .verify__url, .sum__v--hash { color: #000 !important; }
-      @page { size: A4; margin: 12mm; }
-    }
+  <style>
+    .op { max-width: 1240px; margin: 0 auto; padding: 20px 20px 72px; color: #14110d; }
+    .op-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    .op-back { display: inline-flex; align-items: center; min-height: 44px; color: #5d554c; text-decoration: none; font-size: 14px; }
+    .op-back:hover { color: #14110d; text-decoration: underline; }
+    .op-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border: 1px solid #14110d; border-radius: 6px; background: transparent; color: #14110d; font: inherit; font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; }
+    .op-btn:hover { background: #f1ece3; }
+    .op-btn.solid { background: #14110d; color: #fff; }
+    .op-btn.solid:hover { background: #2e2821; }
+    .op-btn:focus-visible, .op-back:focus-visible, .op-link:focus-visible, .op input:focus-visible, .op textarea:focus-visible, .op summary:focus-visible { outline: 2px solid #c2410c; outline-offset: 2px; }
+    .op-msg { margin: 0 0 16px; padding: 14px 16px; border-radius: 6px; background: #f6f2ea; font-size: 15px; line-height: 1.55; }
+    .op-msg p { margin: 0 0 10px; } .op-msg a:not(.op-btn) { color: #9a3412; }
+    .op-msg.bad { background: #fdf0ee; color: #7f1d1d; } .op-msg.ok { background: #eef6f0; color: #14532d; }
+    .op-staff { margin: 0 0 16px; padding: 12px 16px; border: 1px solid #d9d2c6; border-radius: 6px; font-size: 14px; line-height: 1.55; }
+    .op-staff summary { cursor: pointer; font-weight: 600; } .op-staff p { margin: 8px 0 0; } .op-staff a { color: #9a3412; }
+    .op-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+    @media (min-width: 1080px) { .op-grid { grid-template-columns: minmax(0, 210mm) minmax(280px, 1fr); align-items: start; } .op-grid.one { grid-template-columns: minmax(0, 1fr); } .op-side { position: sticky; top: 84px; } }
+    .op-side { display: grid; gap: 16px; }
+    .op-panel { border: 1px solid #d9d2c6; border-radius: 8px; padding: 18px; background: #fff; font-size: 15px; line-height: 1.55; }
+    .op-panel h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; line-height: 1.3; color: #14110d; }
+    .op-panel p { margin: 0 0 12px; } .op-panel a:not(.op-btn) { color: #9a3412; }
+    .op-panel summary { cursor: pointer; font-weight: 600; min-height: 24px; } .op-decline form { margin-top: 12px; }
+    .op-form { display: grid; gap: 10px; } .op-form label { font-size: 14px; font-weight: 600; } .op-form p { margin: 0; }
+    .op-form input[type="text"], .op-form textarea { width: 100%; padding: 11px 12px; border: 1px solid #b9b0a2; border-radius: 6px; background: #fff; color: #14110d; font: inherit; font-size: 16px; box-sizing: border-box; }
+    .op-sig { min-height: 54px; display: flex; align-items: flex-end; border-bottom: 1px solid #14110d; font-family: 'Brush Script MT', 'Lucida Handwriting', cursive; font-size: 30px; line-height: 1.2; overflow-wrap: anywhere; }
+    .op-form .op-check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; line-height: 1.5; cursor: pointer; }
+    .op-check input { width: 20px; height: 20px; margin: 1px 0 0; flex: none; accent-color: #14110d; }
+    .op-fine { font-size: 13px; color: #5d554c; } .op-link { justify-self: start; display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; }
+    .op-wait { padding: 10px 12px; background: #fdf6e9; border-radius: 6px; color: #713f12; }
+    .op-acct { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 12px; } .op-acct dt { color: #5d554c; } .op-acct dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
   </style>
 
-  <script is:inline src="/era/era-qr.js"></script>
-  <script is:inline src="/era/era-offer-pdf.js"></script>
+  <script is:inline define:vars={{ canRespond }}>
+    // PRINT WHAT IS ON THE SCREEN. One button, one document: the print dialog saves it as a PDF, and
+    // the page title becomes the file name.
+    var printBtn = document.getElementById('printOffer');
+    if (printBtn) printBtn.addEventListener('click', function () {
+      var old = document.title;
+      document.title = printBtn.getAttribute('data-name') || old;
+      window.print();
+      setTimeout(function () { document.title = old; }, 1000);
+    });
 
-  <script is:inline define:vars={{ verifyUrl: verifyUrl, isAvailable: isAvailable, isAdmin: isAdmin, offerPdfData: offerPdfData }}>
-    // QR rendering
-    setTimeout(function() {
-      var qrBox = document.getElementById('qrCanvasBox');
-      if (qrBox && typeof QRCode !== 'undefined') {
-        var cv = document.createElement('canvas');
-        cv.width = 64; cv.height = 64;
-        QRCode.toCanvas(cv, verifyUrl, { width: 64, margin: 0, color: { dark: '#0C0C0C', light: '#FFFFFF' } }, function(err) {
-          if (!err) {
-            qrBox.innerHTML = '';
-            qrBox.appendChild(cv);
-          }
-        });
-      }
-    }, 200);
+    var nameInput = document.getElementById('typedName');
+    var preview = document.getElementById('sigPreview');
+    var signForm = document.getElementById('signForm');
+    if (nameInput && preview) nameInput.addEventListener('input', function () { preview.textContent = nameInput.value.trim() || '\u00a0'; });
 
-    // Typed-name signature (Safari-friendly, no canvas drawing)
-    var typedNameInput = document.getElementById('typedName');
-    var sigPreview = document.getElementById('sigPreview');
-    var acceptCheck = document.getElementById('acceptCheck');
-    var sigForm = document.getElementById('signForm');
-    var sigDataInput = document.getElementById('signatureDataUrl');
-
-    function renderPreview() {
-      if (!typedNameInput || !sigPreview) return;
-      var v = typedNameInput.value.trim();
-      sigPreview.textContent = v || '\u00a0';
-    }
-
-    if (typedNameInput) {
-      typedNameInput.addEventListener('input', renderPreview);
-      typedNameInput.addEventListener('change', renderPreview);
-    }
-
-    function nameToSignatureImage(name) {
-      // Render the typed name as a cursive PNG image in-memory (no user drawing needed)
+    // The typed name drawn as an image, stored with the letter as the signature.
+    function signatureImage(name) {
       var c = document.createElement('canvas');
-      c.width = 600;
-      c.height = 140;
-      var cx = c.getContext('2d');
-      cx.fillStyle = '#ffffff';
-      cx.fillRect(0, 0, c.width, c.height);
-      cx.fillStyle = '#0a0a0c';
-      cx.font = 'italic 56px "Brush Script MT", "Lucida Handwriting", cursive';
-      cx.textAlign = 'center';
-      cx.textBaseline = 'middle';
-      cx.fillText(name, c.width / 2, c.height / 2);
+      c.width = 900; c.height = 200;
+      var x = c.getContext('2d');
+      x.fillStyle = '#14110d';
+      var size = 96;
+      do { x.font = 'italic ' + size + 'px "Brush Script MT", "Lucida Handwriting", cursive'; size -= 4; } while (x.measureText(name).width > 880 && size > 28);
+      x.textBaseline = 'alphabetic';
+      x.fillText(name, 6, 150);
       return c.toDataURL('image/png');
     }
-
-    if (sigForm && isAvailable && !isAdmin) {
-      sigForm.addEventListener('submit', function(e) {
-        var name = (typedNameInput ? typedNameInput.value : '').trim();
-        if (!name || name.length < 3) {
-          e.preventDefault();
-          alert('Please type your full legal name (at least 3 characters).');
-          if (typedNameInput) typedNameInput.focus();
-          return false;
-        }
-        if (acceptCheck && !acceptCheck.checked) {
-          e.preventDefault();
-          alert('Please tick the acceptance checkbox.');
-          return false;
-        }
-        try {
-          sigDataInput.value = nameToSignatureImage(name);
-        } catch (err) {
-          // If canvas/toDataURL fails for any reason on Safari, fall back to a safer text-only data URL
-          sigDataInput.value = 'data:image/svg+xml;utf8,' + encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="140"><rect width="100%" height="100%" fill="#fff"/><text x="50%" y="50%" font-family="cursive" font-style="italic" font-size="56" text-anchor="middle" dominant-baseline="middle" fill="#0a0a0c">' +
-            name.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') +
-            '</text></svg>'
-          );
-        }
-      });
-    }
-
-    // Download PDF - one click, direct download, our own generator (no external
-    // library). Falls back to native print if the generator is unavailable.
-    var dlBtn = document.getElementById('downloadPdfBtn');
-    if (dlBtn) dlBtn.addEventListener('click', function() {
-      var fname = 'EduRankAI-Offer-' + ((offerPdfData.candidateName || 'Letter').replace(/[^a-zA-Z0-9]/g, '')) + '.pdf';
-      if (window.EraOfferPdf && window.EraOfferPdf.download(offerPdfData, fname)) return;
-      window.print();
+    if (signForm && canRespond) signForm.addEventListener('submit', function () {
+      var field = document.getElementById('signatureDataUrl');
+      var name = (nameInput ? nameInput.value : '').trim();
+      try { field.value = signatureImage(name); }
+      catch (err) {
+        field.value = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="200"><text x="6" y="150" font-family="cursive" font-style="italic" font-size="80" fill="#14110d">' + name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</text></svg>');
+      }
     });
   </script>
-
 </BaseLayout>

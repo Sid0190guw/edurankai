@@ -27,10 +27,10 @@ const off = (date: string, extra: Partial<WeekDay> = {}): WeekDay => ({
   worked: false, holiday: false, approvedLeaveUnits: 0, reportFiled: false, ...extra,
 });
 
-/** Six days at 6h40m each is exactly the 40-hour intern week. */
+/** Six days at 6 hours each is exactly the 36-hour intern week. */
 const FULL_WEEK: WeekDay[] = [
-  worked('2026-03-02', 6.67), worked('2026-03-03', 6.67), worked('2026-03-04', 6.67),
-  worked('2026-03-05', 6.67), worked('2026-03-06', 6.67), worked('2026-03-07', 6.65),
+  worked('2026-03-02', 6), worked('2026-03-03', 6), worked('2026-03-04', 6),
+  worked('2026-03-05', 6), worked('2026-03-06', 6), worked('2026-03-07', 6),
   off('2026-03-08'),
 ];
 
@@ -70,15 +70,15 @@ describe('the week', () => {
 });
 
 describe('what a week requires', () => {
-  it('an intern is 40 hours, taken from the published policy and not written here', () => {
+  it('an intern is 36 hours, taken from the published policy and not written here', () => {
     expect(INTERN.applicable).toBe(true);
-    expect(INTERN.hours).toBe(40);
+    expect(INTERN.hours).toBe(36);
     expect(INTERN.hours).toBe(INTERN_WEEKLY_HOURS);
     expect(INTERN.basis).toContain('policy');
   });
 
   it('a recorded contract beats the policy', () => {
-    // A part-time intern at 20 hours is measured against 20, never against 40.
+    // A part-time intern at 20 hours is measured against 20, never against 36.
     const r = requiredWeeklyHours({ employmentType: 'Intern', designation: 'Intern', recordedWeeklyHours: 20 });
     expect(r.hours).toBe(20);
     expect(r.basis).toContain('Recorded');
@@ -110,13 +110,13 @@ describe('a credit is earned automatically when both tests pass', () => {
   it('stores the evidence it was granted on', () => {
     // A credit granted six months ago must still be able to say what it rested on.
     const v = decideCreditWeek(input(FULL_WEEK));
-    expect(v.evidence.hoursMeasured).toBe(40);
-    expect(v.evidence.hoursFromClock).toBe(40);
-    expect(v.evidence.hoursRequired).toBe(40);
+    expect(v.evidence.hoursMeasured).toBe(36);
+    expect(v.evidence.hoursFromClock).toBe(36);
+    expect(v.evidence.hoursRequired).toBe(36);
     expect(v.evidence.reportsFiled).toBe(6);
     expect(v.evidence.reportsExpected).toBe(6);
     expect(v.evidence.findings.length).toBeGreaterThan(3);
-    expect(v.evidence.hoursBasis).toContain('40');
+    expect(v.evidence.hoursBasis).toContain('36');
   });
 
   it('is deterministic, which is what makes running it twice safe', () => {
@@ -130,9 +130,9 @@ describe('a credit is earned automatically when both tests pass', () => {
   });
 
   it('accepts a quarter of an hour of clock rounding and no more', () => {
-    const nearly = FULL_WEEK.map((d, i) => (i === 5 ? worked(d.date, 6.65 - HOURS_TOLERANCE) : d));
+    const nearly = FULL_WEEK.map((d, i) => (i === 5 ? worked(d.date, 6 - HOURS_TOLERANCE) : d));
     expect(decideCreditWeek(input(nearly)).state).toBe('earned-automatically');
-    const short = FULL_WEEK.map((d, i) => (i === 5 ? worked(d.date, 6.65 - HOURS_TOLERANCE - 0.5) : d));
+    const short = FULL_WEEK.map((d, i) => (i === 5 ? worked(d.date, 6 - HOURS_TOLERANCE - 0.5) : d));
     expect(decideCreditWeek(input(short)).state).toBe('pending');
   });
 });
@@ -146,14 +146,14 @@ describe('what blocks the automatic path', () => {
     expect(v.evidence.incompleteDates).toEqual(['2026-03-04']);
     expect(v.blockers.join(' ')).toContain('never clocked out');
     // The hours are not invented in either direction: only the five complete days counted.
-    expect(v.evidence.hoursMeasured).toBeLessThan(40);
+    expect(v.evidence.hoursMeasured).toBeLessThan(36);
   });
 
   it('short hours leave the week pending, never refused', () => {
     const v = decideCreditWeek(input(FULL_WEEK.map((d) => (d.worked ? worked(d.date, 4) : d))));
     expect(v.state).toBe('pending');
     expect(v.state).not.toBe('refused');
-    expect(v.blockers.join(' ')).toContain('of the 40 hour(s)');
+    expect(v.blockers.join(' ')).toContain('of the 36 hour(s)');
   });
 
   it('an unfiled daily report blocks it', () => {
@@ -180,7 +180,7 @@ describe('what blocks the automatic path', () => {
 
   it('an unrecorded weekly requirement cannot be tested, so the week waits for a person', () => {
     const unknown = requiredWeeklyHours({ employmentType: 'Internship', designation: 'Intern', recordedWeeklyHours: null });
-    // The policy supplies 40 here, so force the genuinely-unknown case explicitly.
+    // The policy supplies 36 here, so force the genuinely-unknown case explicitly.
     const v = decideCreditWeek(input(FULL_WEEK, {
       required: { ...unknown, hours: null, basis: 'No weekly hours are recorded for this engagement.' },
     }));
@@ -199,12 +199,12 @@ describe('granted leave and holidays reduce the requirement', () => {
   it('a public holiday takes a day off what the week requires', () => {
     const days = [
       off('2026-03-02', { holiday: true }),
-      worked('2026-03-03', 6.67), worked('2026-03-04', 6.67), worked('2026-03-05', 6.67),
-      worked('2026-03-06', 6.67), worked('2026-03-07', 6.66), off('2026-03-08'),
+      worked('2026-03-03', 6), worked('2026-03-04', 6), worked('2026-03-05', 6),
+      worked('2026-03-06', 6), worked('2026-03-07', 6), off('2026-03-08'),
     ];
     const v = decideCreditWeek(input(days));
-    // 40 less one sixth of the week is 33.33, and five days at 6.67 is 33.34.
-    expect(v.evidence.hoursRequired).toBeCloseTo(33.33, 1);
+    // 36 less one sixth of the week is 30, and five days at 6 is 30.
+    expect(v.evidence.hoursRequired).toBeCloseTo(30, 1);
     expect(v.state).toBe('earned-automatically');
   });
 
@@ -212,12 +212,12 @@ describe('granted leave and holidays reduce the requirement', () => {
     const days = [
       off('2026-03-02', { approvedLeaveUnits: 1 }),
       off('2026-03-03', { approvedLeaveUnits: 1 }),
-      worked('2026-03-04', 6.67), worked('2026-03-05', 6.67),
-      worked('2026-03-06', 6.67), worked('2026-03-07', 6.67), off('2026-03-08'),
+      worked('2026-03-04', 6), worked('2026-03-05', 6),
+      worked('2026-03-06', 6), worked('2026-03-07', 6), off('2026-03-08'),
     ];
     const v = decideCreditWeek(input(days));
     expect(v.evidence.excusedDays).toBe(2);
-    expect(v.evidence.hoursRequired).toBeCloseTo(26.67, 1);
+    expect(v.evidence.hoursRequired).toBeCloseTo(24, 1);
     expect(v.state).toBe('earned-automatically');
   });
 

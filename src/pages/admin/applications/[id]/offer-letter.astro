@@ -7,7 +7,9 @@ import { applications, offerLetters, users, applicationMessages, roles } from '@
 import { offerCompensationFor } from '@/lib/compensation-text';
 import { generateInternalHandle } from '@/lib/auth/handle';
 import { eq } from 'drizzle-orm';
-import { resolveEngagementPolicy, shortCommitment } from '@/lib/engagement-policy';
+import { resolveEngagementPolicy, hoursForEditing } from '@/lib/engagement-policy';
+// The stamp that says which clauses a letter carries. A letter without it keeps its earlier terms.
+import { OFFER_TERMS_VERSION } from '@/lib/hr/offer-letter-doc';
 // The funnel engine. applications.stage is never written by hand from here — advanceStage() owns the
 // column, its history table and the notification that goes with a move.
 import { advanceStage } from '@/lib/application-stages';
@@ -397,14 +399,24 @@ if (Astro.request.method === 'POST') {
       // and in the audit log, and shown on this page.
       const editNote = ((fd.get('editNote') as string) || '').trim().slice(0, 1000);
       const isRevision = !!existingOffer && existingOffer.status !== 'draft';
+      // A SIGNED LETTER IS A CONTRACT. Saving this form over one used to flip it back to "sent" with the
+      // old signature still attached to new terms. Changing it now means reissuing it: the signed copy is
+      // kept on the record, the signature is cleared, and the person signs again.
+      const wasSigned = !!existingOffer && existingOffer.status === 'signed';
+      const reissue = fd.get('reissueSigned') === '1';
+      const prevContent: any = (existingOffer as any)?.content || {};
+      const signedHistory: any[] = Array.isArray(prevContent.signedHistory) ? prevContent.signedHistory : [];
       const priorLog: any[] = Array.isArray((existingOffer as any)?.content?.editLog) ? (existingOffer as any).content.editLog : [];
       if (!candidateName || !candidateEmail || !roleTitle || !signatoryName) {
         errorMsg = 'Required: candidate name, email, role, and signatory.';
+      } else if (wasSigned && !reissue) {
+        errorMsg = 'This letter is already signed, so it was not changed. To change its terms, tick "Reissue for a new signature" and say what changed.';
       } else if (isRevision && editNote.length < 5) {
         errorMsg = 'This offer has already been sent. Write what you changed and why in "What changed" - it is kept with the letter. Nothing was saved.';
       } else {
         const integrityHash = integrityHmac([refNumber, candidateName, roleTitle, department, offerDate, employmentType]);
         const contentBlob = {
+          termsVersion: OFFER_TERMS_VERSION,
           // THE AGREED LEVEL TRAVELS WITH THE LETTER. It was never stored, so the letter had to go
           // back to the application row to find out who it was describing — and if that row was
           // later edited, or the level had never been set on it, the document silently changed
@@ -420,6 +432,15 @@ if (Astro.request.method === 'POST') {
           editLog: isRevision
             ? priorLog.concat([{ at: new Date().toISOString(), byName: user.name || user.email || 'People desk', note: editNote }]).slice(-50)
             : priorLog,
+          ...(wasSigned || signedHistory.length
+            ? { signedHistory: (wasSigned ? signedHistory.concat([{
+                signedAt: existingOffer!.signedAt ? new Date(existingOffer!.signedAt as any).toISOString() : '',
+                signedName: prevContent.signedName || '', doc: prevContent.signedDoc || null,
+                content: prevContent.signedDoc ? undefined : { ...prevContent, signedHistory: undefined },
+                signatureDataUrl: existingOffer!.signatureDataUrl || '', ip: existingOffer!.signatureIp || '',
+                reissuedAt: new Date().toISOString(), reissuedBy: user.name || user.email || 'People desk', reason: editNote,
+              }]) : signedHistory).slice(-5) }
+            : {}),
         };
         if (isRevision) {
           try {
@@ -453,6 +474,7 @@ if (Astro.request.method === 'POST') {
             updatedAt: new Date()
           };
           if (acct?.userId) setVals.createdUserId = acct.userId;
+          if (wasSigned) Object.assign(setVals, { signedAt: null, signatureDataUrl: null, signatureIp: null, signatureUserAgent: null });
           await db.update(offerLetters).set(setVals).where(eq(offerLetters.id, existingOffer.id));
           if (wasDraft && sendingNow) {
             if (app.status !== 'hired' && app.status !== 'offer') {
@@ -565,7 +587,25 @@ if (Astro.request.method === 'POST') {
               ? 'Offer issued. TEMPORARY PASSWORD (copy now, shown once): ' + tempPw + ' — email ' + candidateEmail + (acct.handle ? ' OR handle ' + acct.handle : '') + '. Token: ' + existingOffer.token + '.'
               : 'Offer issued. Token: ' + existingOffer.token + '.';
           } else {
-            successMsg = saveDraft ? 'Draft saved (not sent). Token: ' + existingOffer.token : 'Offer updated. Token: ' + existingOffer.token;
+            successMsg = saveDraft ? 'Draft saved. It has not been sent.'
+              : wasSigned ? 'Letter reissued for a new signature. The earlier signed copy is kept on the record.'
+              : 'Offer letter updated.';
+            const _who = existingOffer.createdUserId || app.applicantUserId;
+            if (!saveDraft && _who) {
+              try {
+                const { sendPushToUser } = await import('@/lib/push');
+                await sendPushToUser(_who, {
+                  type: 'applicant_offer',
+                  title: wasSigned ? 'Your offer letter needs a new signature' : 'Your offer letter was updated',
+                  body: 'Read the updated letter' + (wasSigned ? ' and sign it again.' : ' before you sign it.'),
+                  url: '/portal/offer/' + existingOffer.token,
+                  tag: 'offer-letter-' + id,
+                });
+              } catch (e: any) {
+                console.error('[offer-letter] update notice failed for', id, '-', e?.cause?.message || e?.message);
+                candidateNotTold = 'The candidate was not notified of this change. Tell them yourself.';
+              }
+            }
           }
         } else {
           const token = genToken();
@@ -848,6 +888,9 @@ const offerWorkModeNote =
   'The arrangement agreed with this person. Public job postings remain on-site or hybrid — '
   + 'choosing Remote here records it for this offer only, and does not advertise remote roles.';
 
+const editingPolicy = resolveEngagementPolicy({
+  level: app.level, engagementType: effectiveEngagement, roleTitle: app.roleTitleSnapshot,
+});
 const fallbackDefaults = {
   candidateName: fullName,
   candidateEmail: app.email,
@@ -867,11 +910,7 @@ const fallbackDefaults = {
   // to "2.5 hrs/day, 5 days/week" — a figure that appears nowhere in the published internship
   // policy, which is six days and about 40 hours of TOTAL ENGAGEMENT — and every non-intern to the
   // bare word "Full-time", which tells a Chief Officer nothing at all about what they owe.
-  hoursCommitment: shortCommitment(resolveEngagementPolicy({
-    level: app.level,
-    engagementType: app.engagementType,
-    roleTitle: app.roleTitleSnapshot,
-  })),
+  hoursCommitment: hoursForEditing('', editingPolicy),
   // app.compensation is the CANDIDATE'S OWN EXPECTED CTC (schema.ts:180, written by apply/step-5
   // from a field placeheld "e.g. 25 LPA INR"), so it may never reach a trainee offer: the old
   // one-field level test missed 'Intern' rows stored with engagementType 'Full-Time', and the
@@ -896,7 +935,10 @@ const fallbackDefaults = {
   includeFounderRemark: false
 };
 
-const defaults: any = currentOffer && currentOffer.content ? currentOffer.content : fallbackDefaults;
+const defaults: any = currentOffer && currentOffer.content
+  ? { ...(currentOffer.content as any), hoursCommitment: hoursForEditing((currentOffer.content as any).hoursCommitment, editingPolicy) }
+  : fallbackDefaults;
+const onEarlierTerms = !!currentOffer && !(currentOffer.content as any)?.termsVersion;
 const editLog: any[] = Array.isArray(defaults.editLog) ? defaults.editLog : [];
 const fmtEditWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return String(iso || ''); } };
 const refNum = (currentOffer && currentOffer.refNumber) ? currentOffer.refNumber : defaultRef;
@@ -1136,8 +1178,8 @@ const clockTone = clock.state === 'expired' || clock.state === 'overdue' ? '#f87
             </select>
             <p class="text-[0.68rem] text-white/40 mt-1" id="oflWorkModeNote">{offerWorkModeNote}</p>
           </div>
-          <div><label class="ofl">Duration</label><input type="text" name="duration" value={defaults.duration} class="ofi" /></div>
-          <div><label class="ofl">Hours</label><input type="text" name="hoursCommitment" value={defaults.hoursCommitment} class="ofi" /></div>
+          <div><label class="ofl">Duration</label><input type="text" name="duration" list="offerDurations" value={defaults.duration} class="ofi" /><datalist id="offerDurations"><option value="3 Months"></option><option value="6 Months"></option><option value="12 Months"></option></datalist></div>
+          <div><label class="ofl">Hours</label><input type="text" name="hoursCommitment" value={defaults.hoursCommitment} class="ofi" /><p class="text-[0.68rem] text-white/40 mt-1">Internships are 6 hours a day unless you write something else, for example "4 hours a day, 5 days a week". The letter works out the programme total from this and the duration.</p></div>
           <div class="md:col-span-2">
             <label class="ofl">Compensation</label>
             <input type="text" id="compInput" name="compensation" value={defaults.compensation} class="ofi" />
@@ -1215,6 +1257,13 @@ const clockTone = clock.state === 'expired' || clock.state === 'overdue' ? '#f87
           <h2 class="font-display text-[1rem] font-semibold text-white mb-1">What changed</h2>
           <p class="text-[0.75rem] text-white/50 mb-3">This offer has already been sent. Any update is kept with the letter together with this note.</p>
           <textarea name="editNote" rows="2" maxlength="1000" class="ofi" placeholder="e.g. Corrected the joining date to 1 December after the candidate asked."></textarea>
+          {onEarlierTerms && !isSigned && <p class="text-[0.78rem] text-gold mt-2">This letter was issued on the earlier terms and hours. Saving it moves it to the current ones, and the candidate is notified.</p>}
+          {isSigned && (
+            <label class="flex items-start gap-2.5 cursor-pointer mt-3 text-[0.82rem] text-white/80 leading-relaxed">
+              <input type="checkbox" name="reissueSigned" value="1" class="mt-0.5 w-4 h-4 accent-[#FF4F00] shrink-0" />
+              <span>Reissue for a new signature. The signed copy is kept, its signature is cleared, and the candidate is asked to sign the new letter.</span>
+            </label>
+          )}
           {editLog.length > 0 && (
             <details class="mt-3">
               <summary class="text-[0.78rem] text-white/70 cursor-pointer">Earlier changes ({editLog.length})</summary>
@@ -1238,7 +1287,9 @@ const clockTone = clock.state === 'expired' || clock.state === 'overdue' ? '#f87
             Save as draft
           </button>
         )}
-        <a href={'/admin/offer/blank?from=' + id} class="bg-ink hover:bg-ink/80 text-white border border-white/20 font-semibold py-3 px-6 rounded-lg text-[0.95rem] no-underline inline-flex items-center">Preview / Download PDF &rarr;</a>
+        {currentOffer && currentOffer.status !== 'draft'
+          ? <a href={'/portal/offer/' + currentOffer.token} target="_blank" rel="noopener" class="bg-ink hover:bg-ink/80 text-white border border-white/20 font-semibold py-3 px-6 rounded-lg text-[0.95rem] no-underline inline-flex items-center">Open and print the letter</a>
+          : <a href={'/admin/offer/blank?from=' + id} class="bg-ink hover:bg-ink/80 text-white border border-white/20 font-semibold py-3 px-6 rounded-lg text-[0.95rem] no-underline inline-flex items-center">Preview the letter</a>}
       </div>
     </div>
 
@@ -1246,12 +1297,11 @@ const clockTone = clock.state === 'expired' || clock.state === 'overdue' ? '#f87
       <div class="bg-white/5 border border-white/10 rounded-xl p-5 sticky top-4">
         <h3 class="font-display text-[1rem] font-semibold text-white mb-3">How this works</h3>
         <ol class="space-y-2 text-[0.82rem] text-white/70 leading-relaxed list-decimal pl-5">
-          <li>Fill in offer details on the left.</li>
-          <li>Click <strong class="text-white">Generate &amp; Send Offer</strong> to create a record.</li>
-          <li>System creates a secure link at <code class="text-[0.72rem] bg-white/10 px-1 rounded">/portal/offer/[token]</code></li>
-          <li>Applicant reviews and signs digitally.</li>
-          <li>On signing, application status auto-changes to <strong class="text-leaf">hired</strong>.</li>
-          <li>Use <strong>Preview / Download PDF</strong> for a standalone PDF version.</li>
+          <li>Fill in the details and preview the letter.</li>
+          <li><strong class="text-white">Generate and send</strong> issues it and notifies the candidate.</li>
+          <li>They can ask you a question from the letter before signing. It arrives on their application thread.</li>
+          <li>Once signed, the letter is binding and its text is frozen. Changing it means reissuing it.</li>
+          <li>Signing moves the application to <strong class="text-leaf">Hired</strong> and opens the employee record.</li>
         </ol>
       </div>
     </div>

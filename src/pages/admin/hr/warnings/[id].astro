@@ -1,0 +1,101 @@
+---
+// /admin/hr/warnings/<id> — one warning: the letter, what the person has done with it, and the two
+// things HR can still do. Decide an appeal, or withdraw it. It cannot be edited.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { OFFER_DOC_CSS } from '@/lib/hr/offer-letter-doc';
+import { APPEAL_OUTCOMES, getNotice, noticeHtml, noticeState, decideAppeal, withdrawNotice } from '@/lib/hr/conduct-notices';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user, 'employee.manage')) return Astro.redirect('/admin?denied=warnings');
+const id = String(Astro.params.id || '');
+const by = { id: String(user.id), name: String(user.name || user.email || 'People desk') };
+const here = '/admin/hr/warnings/' + id;
+
+let error = '';
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const reason = String(fd.get('reason') || '');
+  const r = fd.get('action') === 'withdraw' ? await withdrawNotice(id, reason, by) : await decideAppeal(id, String(fd.get('outcome') || ''), reason, by);
+  if (r.ok) return Astro.redirect(here + '?msg=' + encodeURIComponent(r.message));
+  error = r.error;
+}
+const msg = Astro.url.searchParams.get('msg') || '';
+const got = await getNotice(id);
+const n = got.ok ? got.value : null;
+const when = (x: string) => (x ? new Date(x).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const steps = n ? [
+  { t: 'Issued by ' + n.issuedByName, at: when(n.createdAt) },
+  { t: 'Opened', at: when(n.readAt) }, { t: 'Acknowledged', at: when(n.acknowledgedAt) }, { t: 'Replied', at: when(n.repliedAt) },
+  { t: 'Appealed', at: when(n.appealedAt) }, { t: 'Appeal decided by ' + n.appealDecidedByName, at: when(n.appealDecidedAt) },
+  { t: 'Withdrawn by ' + n.withdrawnByName, at: when(n.withdrawnAt) },
+].filter((x) => x.at) : [];
+const outcome = n ? (APPEAL_OUTCOMES.find((o) => o.key === n.appealOutcome)?.label || '') : '';
+const mine = !!n && n.issuedBy === by.id;
+---
+<AdminLayout title={n ? n.ref : 'Warning'} activeNav="hr">
+  <style is:global set:html={OFFER_DOC_CSS}></style>
+  <div class="w">
+    <p><a href="/admin/hr/warnings">All warnings</a></p>
+    {msg && <p class="msg">{msg}</p>}
+    {error && <p class="msg bad" role="alert">{error}</p>}
+    {!got.ok && <p class="msg bad">{got.error}</p>}
+    {got.ok && !n && <p class="msg bad">That warning does not exist.</p>}
+    {n && (
+      <div class="grid">
+        <div><Fragment set:html={noticeHtml(n)} /></div>
+        <div class="side">
+          <section class="panel">
+            <h2>{noticeState(n).label}</h2>
+            <ol>{steps.map((x) => <li>{x.t}<span>{x.at}</span></li>)}</ol>
+            <button type="button" class="btn" onclick="window.print()">Print or save as PDF</button>
+            <p class="hint"><a href={'/admin/hr/employees/' + n.employeeId}>Open {n.employeeName}&rsquo;s record</a></p>
+          </section>
+          {n.reply && <section class="panel"><h2>Their reply</h2><p class="pre">{n.reply}</p></section>}
+          {n.appeal && (
+            <section class="panel">
+              <h2>Their appeal</h2><p class="pre">{n.appeal}</p>
+              {outcome ? <p class="pre"><strong>{outcome}.</strong> {n.appealReason}</p>
+                : mine ? <p class="hint">You issued this warning, so somebody else with permission to manage employee records has to decide the appeal.</p>
+                : (
+                  <form method="POST">
+                    <input type="hidden" name="action" value="decide" />
+                    <label for="o">Decision</label>
+                    <select id="o" name="outcome" required><option value="">Choose one</option>{APPEAL_OUTCOMES.map((o) => <option value={o.key}>{o.label}</option>)}</select>
+                    <label for="r">Reason, shown to them</label>
+                    <textarea id="r" name="reason" rows="4" required minlength="15" maxlength="4000"></textarea>
+                    <button type="submit" class="btn solid">Record the decision</button>
+                  </form>
+                )}
+            </section>
+          )}
+          {n.status === 'issued' && (
+            <details class="panel">
+              <summary>Withdraw this warning</summary>
+              <form method="POST">
+                <input type="hidden" name="action" value="withdraw" />
+                <label for="wr">Reason, shown to them</label>
+                <textarea id="wr" name="reason" rows="3" required minlength="10" maxlength="2000"></textarea>
+                <button type="submit" class="btn">Withdraw</button>
+              </form>
+            </details>
+          )}
+          {n.status === 'withdrawn' && <section class="panel"><h2>Why it was withdrawn</h2><p class="pre">{n.withdrawnReason}</p></section>}
+        </div>
+      </div>
+    )}
+  </div>
+  <style>
+    .w { max-width: 1240px; margin: 0 auto; padding: 20px 18px 80px; color: #e6e6ea; font-size: 15px; line-height: 1.55; } .w > p a, .hint a { color: #ff8a5c; }
+    h2 { font-size: 17px; font-weight: 650; color: #fff; margin: 0 0 10px; }
+    .msg { background: #1b1b21; border-radius: 8px; padding: 12px 14px; } .msg.bad { background: #351517; color: #fecaca; }
+    .grid { display: grid; gap: 22px; } @media (min-width: 1100px) { .grid { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; } }
+    .side { display: grid; gap: 14px; } .panel { background: #131318; border: 1px solid #26262e; border-radius: 10px; padding: 16px; } .panel summary { cursor: pointer; font-weight: 600; }
+    ol { list-style: none; margin: 0 0 14px; padding: 0; } li { padding: 7px 0; border-bottom: 1px solid #1f1f26; } li span { display: block; font-size: 13.5px; color: #9c9ca6; }
+    .pre { white-space: pre-wrap; margin: 0 0 10px; overflow-wrap: anywhere; } label { display: block; font-size: 13.5px; color: #c9c9d1; margin: 10px 0 5px; }
+    select, textarea { width: 100%; box-sizing: border-box; background: #0b0b0f; border: 1px solid #3a3a45; color: #fff; border-radius: 7px; padding: 10px 11px; font: inherit; margin-bottom: 10px; }
+    .btn { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #55555f; background: transparent; color: #fff; font: inherit; font-weight: 600; cursor: pointer; } .btn.solid { background: #FF4F00; border-color: #FF4F00; }
+    .hint { font-size: 13.5px; color: #9c9ca6; margin: 10px 0 0; }
+  </style>
+</AdminLayout>

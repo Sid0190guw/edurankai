@@ -120,6 +120,9 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'hr-documents', run: async () => (await import('@/lib/hr/hr-documents-store')).ensureHrDocumentsSchema() },
   // Additional roles: one table, no REFERENCES. Read by /admin/hr/promotions and the HR documents desk.
   { name: 'hr-additional-roles', run: async () => (await import('@/lib/hr/additional-roles')).ensureAdditionalRolesSchema() },
+  // Conduct flags and formal warnings (hr_employee_flags, hr_conduct_notices). The flag table had no
+  // creator that runs in production, so raising a flag or issuing a warning failed there.
+  { name: 'hr-conduct', run: async () => (await import('@/lib/hr/conduct-notices')).ensureConductSchema() },
   // External learning library: six xl_* tables, no REFERENCES. Read by /admin/courses/external and /portal/courses/external.
   { name: 'external-learning', run: async () => (await import('@/lib/external-learning')).ensureExternalLearningSchema() },
   // The Organization Graph: reporting lines and department heads (org_relationships) plus teams and

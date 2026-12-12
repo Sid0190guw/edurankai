@@ -201,6 +201,7 @@ const COMMON: PortalSection[] = [
   s('/portal/employee/knowledge', 'Handbook', 'Policies, guides and what to acknowledge.', G.book),
   s('/portal/employee/directory', 'Directory', 'Find a colleague.', G.people),
   s('/portal/employee/profile', 'Profile', 'Your details on record.', G.person),
+  s('/portal/employee/conduct', 'HR notices', 'Notices from HR, and your replies.', G.report),
   s('/portal/employee/support', 'Support', 'Ask the people desk.', G.help),
   s('/portal/employee/security', 'Security', 'Sign-in methods and devices.', G.shield),
 ];

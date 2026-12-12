@@ -1,0 +1,79 @@
+---
+// /portal/employee/conduct/<id> — one notice, read by the person it names. Opening it starts the seven
+// days for an appeal. Every read and write is bound to their own record id, taken from the session.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import { requireEmployee } from '@/lib/auth/workspace-access';
+import { OFFER_DOC_CSS } from '@/lib/hr/offer-letter-doc';
+import { civilToday } from '@/lib/page-safety';
+import { longDate } from '@/lib/hr/brand-doc';
+import { APPEAL_OUTCOMES, appealClosesOn, getNotice, markRead, mayAppeal, noticeHtml, respond } from '@/lib/hr/conduct-notices';
+
+const id = String(Astro.params.id || '');
+const here = '/portal/employee/conduct/' + id;
+const user = Astro.locals.user as any;
+const gate = await requireEmployee(user, here);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+const ws = gate.ok ? gate.workspace : null;
+
+let error = '';
+if (Astro.request.method === 'POST' && ws) {
+  const fd = await Astro.request.formData();
+  const action = String(fd.get('action') || '');
+  const r = await respond(id, ws.employeeId, action === 'appeal' ? 'appeal' : action === 'reply' ? 'reply' : 'acknowledge', String(fd.get('text') || ''), String(user.id));
+  if (r.ok) return Astro.redirect(here + '?msg=' + encodeURIComponent(r.message));
+  error = r.error;
+}
+const msg = Astro.url.searchParams.get('msg') || '';
+let got = ws ? await getNotice(id) : null;
+let n = got && got.ok && got.value && ws && got.value.employeeId === ws.employeeId ? got.value : null;
+if (n && ws && !n.readAt) { await markRead(id, ws.employeeId); n = { ...n, readAt: new Date().toISOString() }; }
+const canAppeal = !!n && mayAppeal(n, civilToday());
+const closes = n ? longDate(appealClosesOn(n)) : '';
+const outcome = n ? (APPEAL_OUTCOMES.find((o) => o.key === n!.appealOutcome)?.label || '') : '';
+---
+<EmployeeShell title="HR notice" person={ws ? ws.fullName : ''} back="/portal/employee/conduct" backLabel="HR notices" width={900}>
+  <style is:global set:html={OFFER_DOC_CSS}></style>
+  <div class="c">
+    {!gate.ok && <p>{gate.reason}</p>}
+    {got && !got.ok && <p>This notice could not be read just now. Try again in a moment.</p>}
+    {got && got.ok && !n && <p>That notice could not be found.</p>}
+    {msg && <p class="m" role="status">{msg}</p>}
+    {error && <p class="m bad" role="alert">{error}</p>}
+    {n && (
+      <>
+        <Fragment set:html={noticeHtml(n)} />
+        {n.status === 'withdrawn' && <p class="m">HR withdrew this notice. {n.withdrawnReason}</p>}
+        {outcome && <p class="m"><strong>Your appeal: {outcome.toLowerCase()}.</strong> {n.appealReason}</p>}
+        {n.appealedAt && !outcome && <p class="m">Your appeal is being decided by somebody who did not issue this notice.</p>}
+
+        {n.status === 'issued' && (
+          <section class="p">
+            <h2>Confirm and reply</h2>
+            {n.acknowledgedAt ? <p>You confirmed that you read this.</p> : (
+              <form method="POST"><input type="hidden" name="action" value="acknowledge" /><p>Confirming means you have read the notice. It does not mean you agree with it.</p><button type="submit" class="b solid">I have read this notice</button></form>
+            )}
+            {n.reply ? <p class="pre"><strong>Your reply:</strong> {n.reply}</p> : (
+              <form method="POST"><input type="hidden" name="action" value="reply" /><label for="reply">Your side, kept with the notice (optional)</label><textarea id="reply" name="text" rows="4" required minlength="10" maxlength="6000"></textarea><button type="submit" class="b">Send reply</button></form>
+            )}
+          </section>
+        )}
+        {canAppeal && (
+          <details class="p">
+            <summary>Appeal this notice</summary>
+            <form method="POST"><input type="hidden" name="action" value="appeal" /><p>You can appeal until {closes}. Somebody who did not issue this notice decides it.</p><label for="appeal">Why it should be changed or cancelled</label><textarea id="appeal" name="text" rows="5" required minlength="10" maxlength="6000"></textarea><button type="submit" class="b">Send appeal</button></form>
+          </details>
+        )}
+        <p><button type="button" class="b" onclick="window.print()">Print or save as PDF</button></p>
+      </>
+    )}
+  </div>
+  <style>
+    .c { display: grid; gap: 16px; padding: 16px 0; font-size: 15.5px; line-height: 1.55; color: var(--emp-ink); } .c > p { margin: 0; }
+    .m { padding: 12px 14px; border-radius: 8px; background: var(--emp-ok-bg); color: var(--emp-ok-ink); } .m.bad { background: var(--emp-bad-bg); color: var(--emp-bad-ink); }
+    .p { border: 1px solid var(--emp-line); border-radius: 10px; background: var(--emp-surface); padding: 16px; } .p h2 { font-size: 18px; margin: 0 0 8px; } .p summary { cursor: pointer; font-weight: 600; } .p p { margin: 0 0 10px; } .p form + form, .p p + form, .p form + p { margin-top: 16px; }
+    .p label { display: block; font-size: 14.5px; margin-bottom: 6px; } .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .p textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--emp-line-2); border-radius: 8px; padding: 11px 12px; font: inherit; font-size: 16px; background: #fff; color: var(--emp-ink); margin-bottom: 10px; }
+    .b { min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid var(--emp-ink); background: transparent; color: var(--emp-ink); font: inherit; font-weight: 600; cursor: pointer; } .b.solid { background: var(--emp-ink); color: #fff; }
+    .b:focus-visible, .p textarea:focus-visible, .p summary:focus-visible { outline: 3px solid var(--emp-accent-deep); outline-offset: 2px; }
+  </style>
+</EmployeeShell>
