@@ -245,6 +245,15 @@ const employeeId: string | null = composed.workspace?.employeeId ?? null;
 // record" is a one-sentence fix they cannot make if nobody says it.
 const noEmployeeRecord = composed.ok && !composed.workspace;
 
+// THE PORTAL THIS PERSON BELONGS TO (src/lib/workforce/portals.ts). Interns, contractors, freelancers,
+// consultants and volunteers each have their own portal holding only their doors, and anybody who
+// leads people has the Leadership portal. This page stays everybody's workspace; it points the way.
+// Filled by a fan-out member below (GET only), so a slow database degrades it like every other card.
+let portalDoor: { name: string; href: string; audience: string } | null = null;
+let leadDoor: { name: string; href: string; line: string } | null = null;
+/** HR notices this person has not confirmed reading. */
+let hrNotices = 0;
+
 // Declared HERE, above the POST handler, for the same hoisting reason as everything else.
 // TASK_STATUSES USED TO BE DECLARED HERE, as ['open','in_progress','blocked','done'] — the four
 // LEGACY names — and the POST handler validated against it. src/lib/employee-tasks.ts has ten
@@ -718,6 +727,35 @@ const dbToday = composed.context.today || '';
 // spent on reads that exist, `unread` names only reads that were actually wanted, and a person for
 // whom nothing is eligible is not told part of their page could not be read.
 const batch: FanoutMember[] = [];
+
+if (Astro.request.method === 'GET' && employeeId) batch.push({ label: 'hr notices', run: async () => {
+  const { openNoticeCount } = await import('@/lib/hr/conduct-notices');
+  hrNotices = await openNoticeCount(employeeId);
+}});
+
+// THE PORTAL DOORS. A member like every other read here, so an open circuit declines it rather than
+// letting it queue behind a stalled pool. Nothing renders when it does not answer.
+if (Astro.request.method === 'GET' && composed.ok && composed.workspace) batch.push({ label: 'portal doors', run: async () => {
+  try {
+    const { resolvePortalIdentity } = await import('@/lib/workforce/portal-identity');
+    const { PORTALS } = await import('@/lib/workforce/portals');
+    const pg = await resolvePortalIdentity(user, '/portal/employee');
+    if (!pg.ok) return;
+    if (pg.identity.track.track !== 'employee') {
+      portalDoor = { name: pg.identity.portal.name, href: pg.identity.portal.path, audience: pg.identity.portal.audience };
+    }
+    if (pg.identity.leadPortal) {
+      const n = pg.identity.peopleUnder;
+      leadDoor = {
+        name: PORTALS.lead.name,
+        href: PORTALS.lead.path,
+        line: n > 0 ? n + (n === 1 ? ' person' : ' people') + ' under you: assign work, approvals, team reports.' : 'Your team, approvals and assigning work.',
+      };
+    }
+  } catch (e: any) {
+    logFail('portal identity', e);
+  }
+}});
 
 // MY TASKS. src/lib/employee-tasks.ts owns the table, the scoping and the schema ensure; this page
 // only asks it for one person's rows and is handed the hr_employees id, which is what every hr_*
@@ -2194,6 +2232,29 @@ const slots = composed.widgets.map((w: any) => w.key);
       same reason — it is the only place a person's own name appears on their home screen. */}
   <span style="font-size:12px;color:var(--wf-nav-ink);">{user.name}</span>
 </nav>
+
+{hrNotices > 0 && (
+  <a href="/portal/employee/conduct" style="display:block;margin:12px 14px 0;padding:14px;border-radius:12px;background:#fef2f2;border:1px solid #b91c1c;color:#7f1d1d;text-decoration:none;font-size:14.5px;line-height:1.5;">
+    <strong>{hrNotices === 1 ? 'HR has sent you a notice.' : 'HR has sent you ' + hrNotices + ' notices.'}</strong> Open it, confirm you have read it, and reply if you want to.
+  </a>
+)}
+{/* THE PORTAL DOORS. Shown only to somebody who has a portal of their own, or people under them. */}
+{(portalDoor || leadDoor) && (
+  <div style="margin:12px 14px 0;display:grid;gap:8px;">
+    {portalDoor && (
+      <a href={portalDoor.href} style="display:flex;align-items:center;gap:12px;min-height:56px;padding:12px 14px;border-radius:12px;background:#0f0f14;color:#f8f6f1;text-decoration:none;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 4l9 6.5V20H3zM9.5 20v-6h5v6"/></svg>
+        <span style="display:grid;gap:2px;font-size:12.5px;"><strong style="font-size:14.5px;">Open the {portalDoor.name}</strong><span>Your own portal, with the doors for how you work here.</span></span>
+      </a>
+    )}
+    {leadDoor && (
+      <a href={leadDoor.href} style="display:flex;align-items:center;gap:12px;min-height:56px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #e5e7eb;color:#1c1d22;text-decoration:none;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#b93c00" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 13.5a6.5 6.5 0 0 1 3.5 6.5"/></svg>
+        <span style="display:grid;gap:2px;font-size:12.5px;"><strong style="font-size:14.5px;">{leadDoor.name}</strong><span style="color:#4b5563;">{leadDoor.line}</span></span>
+      </a>
+    )}
+  </div>
+)}
 
 {/* TWO CHANNELS, TWO TONES, TWO ROLES.
     One panel used to render both outcomes in green with no role at all, so a failed punch was

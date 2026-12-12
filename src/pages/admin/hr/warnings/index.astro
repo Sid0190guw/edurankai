@@ -1,0 +1,175 @@
+---
+// /admin/hr/warnings — write a warning, read it as the person will, and issue it. Every notice ever
+// issued is listed below with where it stands. The rules live in src/lib/hr/conduct-notices.ts.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { db } from '@/lib/db';
+import { sql } from 'drizzle-orm';
+import { BREACH_TYPES } from '@/lib/hr-flags';
+import { OFFER_DOC_CSS } from '@/lib/hr/offer-letter-doc';
+import { civilToday } from '@/lib/page-safety';
+import { longDate } from '@/lib/hr/brand-doc';
+import { NOTICE_KINDS, listNotices, issueNotice, noticeProblems, noticeState, noticeHtml, noticeKind, type NoticeInput, type Notice } from '@/lib/hr/conduct-notices';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user, 'employee.manage')) return Astro.redirect('/admin?denied=warnings');
+
+// Declared before the POST handler that reads them. `const` is not hoisted.
+const PAGE = '/admin/hr/warnings';
+const today = civilToday();
+const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+const by = { id: String(user.id), name: String(user.name || user.email || 'People desk') };
+const breaches = Object.entries(BREACH_TYPES).map(([key, b]) => ({ key, label: b.label, level: b.level }));
+
+let people: any[] = [];
+let peopleError = '';
+try {
+  people = rowsOf(await db.execute(sql`
+    SELECT id::text AS id, full_name, designation, employee_code, employment_type FROM hr_employees
+     WHERE is_active = true ORDER BY full_name ASC LIMIT 1000`));
+} catch (e: any) {
+  peopleError = 'The list of people could not be read. Reload the page.';
+  console.error('[admin/hr/warnings] people', e?.cause?.message || e?.message);
+}
+
+let f: NoticeInput = {
+  employeeId: String(Astro.url.searchParams.get('employee') || ''), kind: 'written', breachType: '', subject: '',
+  whatHappened: '', whatMustChange: '', changeBy: '', issuerTitle: 'People Operations',
+};
+let error = '';
+let preview = '';
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const g = (k: string) => String(fd.get(k) ?? '').trim();
+  f = { employeeId: g('employee_id'), kind: g('kind'), breachType: g('breach_type'), subject: g('subject'), whatHappened: g('what_happened'), whatMustChange: g('what_must_change'), changeBy: g('change_by'), issuerTitle: g('issuer_title') };
+  if (g('action') === 'issue') {
+    const r = await issueNotice(f, by);
+    if (r.ok) {
+      return Astro.redirect(PAGE + '/' + r.id + '?msg=' + encodeURIComponent(
+        (noticeKind(f.kind).label + ' ' + r.ref + ' issued.' + (r.told ? ' They have been told.' : '') + (r.escalated ? ' This is their third Level 1 breach, so a Level 2 review is now open.' : '') + (r.note ? ' ' + r.note : '')).slice(0, 500)));
+    }
+    error = r.error;
+  } else {
+    const problems = noticeProblems(f, today);
+    if (problems.length) error = problems.join(' ');
+    else {
+      const p = people.find((x) => x.id === f.employeeId) || {};
+      const spec = (BREACH_TYPES as any)[f.breachType];
+      preview = noticeHtml({
+        ref: 'Given when issued', employeeName: p.full_name || '', employeeCode: p.employee_code || '', designation: p.designation || '',
+        kind: f.kind, breachLabel: spec.label, breachLevel: spec.level, subject: f.subject, whatHappened: f.whatHappened, whatMustChange: f.whatMustChange,
+        changeBy: f.changeBy, status: 'issued', issuedOn: today, issuedByName: by.name, issuedByTitle: f.issuerTitle, appealOutcome: '', readAt: '',
+      } as unknown as Notice);
+    }
+  }
+}
+
+const list = await listNotices({ limit: 300 });
+const notices = list.ok ? list.value : [];
+const open = notices.filter((n) => noticeState(n).key === 'appealed');
+const rows = notices.map((n) => ({ ...n, state: noticeState(n), kindLabel: noticeKind(n.kind).label }));
+const person = (p: any) => [p.full_name, p.designation, p.employee_code].filter(Boolean).join(', ');
+---
+<AdminLayout title="Warnings" activeNav="hr">
+  <style is:global set:html={OFFER_DOC_CSS}></style>
+  <div class="w">
+    <h1>Warnings</h1>
+    <p class="lede">A warning is a letter to one person. They are told at once, they can reply, and they can appeal within seven days of opening it. An issued warning cannot be edited, only withdrawn.</p>
+
+    {error && <p class="msg bad" role="alert">{error}</p>}
+    {peopleError && <p class="msg bad">{peopleError}</p>}
+    {!list.ok && <p class="msg bad">{list.error}</p>}
+    {open.length > 0 && (
+      <p class="msg">{open.length === 1 ? 'One appeal is waiting for a decision:' : open.length + ' appeals are waiting for a decision:'} {open.map((n, i) => <>{i > 0 ? ', ' : ' '}<a href={PAGE + '/' + n.id}>{n.employeeName}</a></>)}</p>
+    )}
+
+    <div class="grid">
+      <form method="POST" action={PAGE + '#letter'} class="panel">
+        <h2>Write a warning</h2>
+        <label for="w-who">For</label>
+        <select id="w-who" name="employee_id" required>
+          <option value="">Choose a person</option>
+          {people.map((p) => <option value={p.id} selected={p.id === f.employeeId}>{person(p)}</option>)}
+        </select>
+        <div class="two">
+          <div>
+            <label for="w-kind">Kind</label>
+            <select id="w-kind" name="kind">{NOTICE_KINDS.map((k) => <option value={k.key} selected={k.key === f.kind}>{k.label}</option>)}</select>
+          </div>
+          <div>
+            <label for="w-by">Put right by (optional)</label>
+            <input id="w-by" type="date" name="change_by" min={today} value={f.changeBy} />
+          </div>
+        </div>
+        <label for="w-breach">Standard that was broken</label>
+        <select id="w-breach" name="breach_type" required>
+          <option value="">Choose one</option>
+          {breaches.map((b) => <option value={b.key} selected={b.key === f.breachType}>{'Level ' + b.level + ': ' + b.label}</option>)}
+        </select>
+        <label for="w-subject">Subject</label>
+        <input id="w-subject" name="subject" required minlength="5" maxlength="200" value={f.subject} placeholder="Daily reports not filed, 1 to 9 December" />
+        <label for="w-what">What happened</label>
+        <textarea id="w-what" name="what_happened" rows="6" required minlength="30" maxlength="6000" placeholder="Dates and facts. What was expected, what was done, and what was said when it was raised.">{f.whatHappened}</textarea>
+        <label for="w-change">What must change</label>
+        <textarea id="w-change" name="what_must_change" rows="3" required minlength="15" maxlength="4000">{f.whatMustChange}</textarea>
+        <label for="w-title">Your title on the letter</label>
+        <input id="w-title" name="issuer_title" maxlength="200" value={f.issuerTitle} />
+        <div class="acts">
+          <button type="submit" name="action" value="preview" class="btn">Preview the letter</button>
+          {preview && <button type="submit" name="action" value="issue" class="btn solid">Issue and notify them</button>}
+        </div>
+        {!preview && <p class="hint">Preview it first. The button to issue it appears with the letter.</p>}
+      </form>
+
+      <div id="letter">
+        {preview ? <Fragment set:html={preview} /> : (
+          <section class="panel">
+            <h2>Choosing the kind</h2>
+            <dl class="kinds">
+              <dt>Advisory note</dt><dd>An early word in writing. It carries no strike and cannot be appealed.</dd>
+              <dt>Written warning</dt><dd>Goes on the conduct record. Three Level 1 warnings open a Level 2 review.</dd>
+              <dt>Final warning</dt><dd>States that a further breach can end the engagement. Use it for a repeat, or a serious first breach.</dd>
+            </dl>
+            <p class="hint">A Level 3 breach, such as a leak or harassment, may need more than a warning. Speak to your legal adviser before you act on one.</p>
+          </section>
+        )}
+      </div>
+    </div>
+
+    <h2 class="lh">Issued</h2>
+    {list.ok && rows.length === 0 && <p class="hint">No warning has been issued.</p>}
+    {rows.length > 0 && (
+      <div class="tw"><table>
+        <thead><tr><th>Person</th><th>Subject</th><th>Kind</th><th>Issued</th><th>Where it stands</th></tr></thead>
+        <tbody>{rows.map((n) => (
+          <tr>
+            <td><a href={PAGE + '/' + n.id}>{n.employeeName || 'Record removed'}</a><span>{n.ref}</span></td>
+            <td>{n.subject}</td><td>{n.kindLabel}</td><td>{longDate(n.issuedOn)}</td>
+            <td class={'st ' + n.state.key}>{n.state.label}</td>
+          </tr>))}</tbody>
+      </table></div>
+    )}
+    <p class="hint"><a href="/admin/hr/flags">Conduct register</a> lists every flag, including those recorded without a letter.</p>
+  </div>
+
+  <style>
+    .w { max-width: 1240px; margin: 0 auto; padding: 20px 18px 80px; color: #e6e6ea; font-size: 15px; line-height: 1.55; }
+    h1 { font-size: 26px; font-weight: 650; color: #fff; margin: 0 0 6px; } h2 { font-size: 17px; font-weight: 650; color: #fff; margin: 0 0 14px; } .lh { margin: 34px 0 12px; }
+    .lede { max-width: 70ch; color: #b4b4bd; margin: 0 0 20px; }
+    .msg { background: #1b1b21; border-radius: 8px; padding: 12px 14px; margin: 0 0 16px; } .msg.bad { background: #351517; color: #fecaca; } .msg a, .hint a, td a { color: #ff8a5c; }
+    .grid { display: grid; gap: 22px; } @media (min-width: 1100px) { .grid { grid-template-columns: 400px minmax(0, 1fr); align-items: start; } }
+    .panel { background: #131318; border: 1px solid #26262e; border-radius: 10px; padding: 18px; }
+    label { display: block; font-size: 13.5px; color: #c9c9d1; margin: 12px 0 5px; }
+    input, select, textarea { width: 100%; box-sizing: border-box; background: #0b0b0f; border: 1px solid #3a3a45; color: #fff; border-radius: 7px; padding: 10px 11px; font: inherit; font-size: 15px; }
+    input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible { outline: 2px solid #ff8a5c; outline-offset: 1px; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+    .btn { min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid #55555f; background: transparent; color: #fff; font: inherit; font-weight: 600; cursor: pointer; } .btn.solid { background: #FF4F00; border-color: #FF4F00; }
+    .hint { font-size: 13.5px; color: #9c9ca6; margin: 12px 0 0; }
+    .kinds { margin: 0; } .kinds dt { font-weight: 600; color: #fff; } .kinds dd { margin: 2px 0 12px; color: #b4b4bd; }
+    .tw { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 14.5px; min-width: 640px; }
+    .tw th { text-align: left; font-weight: 500; color: #9c9ca6; padding: 8px 12px 8px 0; border-bottom: 1px solid #2d2d36; } .tw td { padding: 11px 12px 11px 0; border-bottom: 1px solid #1f1f26; vertical-align: top; }
+    td span { display: block; font-size: 13px; color: #9c9ca6; } .st.appealed { color: #fbbf24; font-weight: 600; } .st.sent { color: #fca5a5; } .st.withdrawn, .st.cancelled { color: #9c9ca6; }
+  </style>
+</AdminLayout>

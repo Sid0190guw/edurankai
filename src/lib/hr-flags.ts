@@ -1,9 +1,9 @@
-// Employee flagging system per Recruitment & Work Policy v2.0.
+// Employee flagging system per Recruitment & Work Policy v2.1.
 // Three severity levels. Three-strike rule on Level 1 auto-escalates to L2.
 // All flags written are immutable (no edits, no deletes) — only superseded.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { ensureOnce } from '@/lib/ensure-once';
+import { ensureBatch } from '@/lib/ensure-once';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -21,34 +21,31 @@ const logFail = (tag: string, e: any) =>
  * drops a failed run from its cache so the next request retries; the catch below names the reason
  * and re-throws so that drop actually happens.
  */
+export const FLAGS_DDL = `
+CREATE TABLE IF NOT EXISTS hr_employee_flags (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id UUID NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+  level SMALLINT NOT NULL CHECK (level BETWEEN 1 AND 3),
+  breach_type VARCHAR(80) NOT NULL,
+  description TEXT NOT NULL,
+  action_taken TEXT,
+  flagged_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  flagged_by_name VARCHAR(200),
+  is_escalation BOOLEAN NOT NULL DEFAULT false,
+  escalated_from_count INT,
+  appeal_status VARCHAR(20),
+  appeal_notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS hr_flags_emp_idx ON hr_employee_flags (employee_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS hr_flags_level_idx ON hr_employee_flags (level, created_at DESC);
+`;
+
 export function ensureFlagsSchema(): Promise<void> {
-  return ensureOnce('hr_flags_v1', async () => {
-    try {
-      await db.execute(sql`CREATE TABLE IF NOT EXISTS hr_employee_flags (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        employee_id UUID NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
-        level SMALLINT NOT NULL CHECK (level BETWEEN 1 AND 3),
-        breach_type VARCHAR(80) NOT NULL,
-        description TEXT NOT NULL,
-        action_taken TEXT,
-        flagged_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-        flagged_by_name VARCHAR(200),
-        is_escalation BOOLEAN NOT NULL DEFAULT false,
-        escalated_from_count INT,
-        appeal_status VARCHAR(20),
-        appeal_notes TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS hr_flags_emp_idx ON hr_employee_flags(employee_id, created_at DESC)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS hr_flags_level_idx ON hr_employee_flags(level, created_at DESC)`);
-    } catch (e: any) {
-      logFail('ensureFlagsSchema', e);
-      throw e;
-    }
-  });
+  return ensureBatch('hr_flags_v2', FLAGS_DDL);
 }
 
-// Breach catalogue — exact strings from policy v2.0.
+// Breach catalogue — exact strings from policy v2.1.
 export const BREACH_TYPES = {
   // Level 1
   late_deliverable: { level: 1, label: 'Late deliverable (unreported)', action: 'Written warning · Noted in record' },
@@ -58,7 +55,9 @@ export const BREACH_TYPES = {
   misrepresentation: { level: 2, label: 'Misrepresentation', action: 'Immediate review · Likely termination · No certificate' },
   plagiarism_ai_abuse: { level: 2, label: 'Plagiarism / AI abuse', action: 'Immediate review · Score voided · Possible termination' },
   unprofessional_conduct: { level: 2, label: 'Unprofessional conduct', action: 'Formal investigation · Suspension pending review' },
+  publicised_letter: { level: 2, label: 'Published an offer letter or its terms', action: 'Written warning · Removal required · Formal review' },
   // Level 3
+  controlled_disclosure: { level: 3, label: 'Controlled-work disclosure', action: 'Immediate termination · No certificate · Referral to the authorities' },
   confidentiality_breach: { level: 3, label: 'Confidentiality breach', action: 'Immediate termination · No certificate · Legal action possible' },
   ip_theft: { level: 3, label: 'IP theft', action: 'Immediate termination · Legal proceedings' },
   undisclosed_coi: { level: 3, label: 'Conflict of interest (undisclosed)', action: 'Immediate termination · No reference provided' },

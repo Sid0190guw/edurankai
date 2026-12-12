@@ -25,6 +25,7 @@ import { publicUrl } from '@/lib/public-origin';
 import { civilToday } from '@/lib/page-safety';
 import { letterLikeTitle } from '@/lib/hr/hr-documents';
 import { reviewsForDetailed } from '@/lib/credit-ledger';
+import { listAdditionalRoles, additionalRoleLine } from '@/lib/hr/additional-roles';
 import RichMessageComposer from '@/components/admin/RichMessageComposer.astro';
 
 const user = Astro.locals.user;
@@ -229,10 +230,25 @@ const employeeParam = url.searchParams.get('employee') || '';
 let employees: any[] = [];
 try {
   employees = rowsOf(await db.execute(sql`
-    SELECT id, full_name, email, designation, joining_date, employment_type, is_active
-      FROM hr_employees ORDER BY is_active DESC, full_name ASC LIMIT 600`));
+    SELECT e.id, e.full_name, e.designation, e.joining_date, e.employment_type, e.is_active, e.exit_date,
+           COALESCE(NULLIF(e.email, ''), NULLIF(e.personal_email, ''), u.email) AS email,
+           (SELECT d.name FROM departments d WHERE d.id::text = e.department_id::text LIMIT 1) AS department_name,
+           a.role_title_snapshot, a.department_snapshot,
+           (SELECT o.content->>'joiningDate' FROM offer_letters o WHERE o.application_id = e.application_id ORDER BY o.created_at DESC LIMIT 1) AS offer_joining
+      FROM hr_employees e
+      LEFT JOIN users u ON u.id = e.user_id
+      LEFT JOIN applications a ON a.id = e.application_id
+     ORDER BY e.is_active DESC, e.full_name ASC LIMIT 600`));
 } catch (e: any) {
-  console.error('[admin/certificates] employees', e?.cause?.message || e?.message);
+  // A column older databases lack (exit_date) is not a reason to lose the list: ask the narrow question.
+  console.error('[admin/certificates] employees (full)', e?.cause?.message || e?.message);
+  try {
+    employees = rowsOf(await db.execute(sql`
+      SELECT id, full_name, email, designation, joining_date, employment_type, is_active
+        FROM hr_employees ORDER BY is_active DESC, full_name ASC LIMIT 600`));
+  } catch (e2: any) {
+    console.error('[admin/certificates] employees', e2?.cause?.message || e2?.message);
+  }
 }
 
 // Pre-fill from one employee record.
@@ -241,35 +257,48 @@ let prefillNote = '';
 if (isUuid(employeeParam)) {
   const emp = employees.find((e: any) => String(e.id) === employeeParam);
   if (emp) {
-    const isIntern = /intern|apprentic|trainee/i.test(String(emp.employment_type || '') + ' ' + String(emp.designation || ''));
+    const designation = String(emp.designation || emp.role_title_snapshot || '').trim();
+    const isIntern = /\bintern(?!a)|apprentic|trainee/i.test(String(emp.employment_type || '') + ' ' + designation);
+    const gaps: string[] = [];
     let achievements: string[] = [];
     try {
       const rv = await reviewsForDetailed(String(emp.id));
       if (rv.ok) achievements = rv.reviews.filter((r) => (r.rating || 0) >= 4).map((r) => r.note).filter(Boolean).slice(0, 6);
-      else prefillNote = 'Reviews could not be read, so key contributions were not pre-filled. Type them in, or reload.';
+      else gaps.push('reviews could not be read, so key contributions were not pre-filled');
     } catch (_) {
-      prefillNote = 'Reviews could not be read, so key contributions were not pre-filled.';
+      gaps.push('reviews could not be read, so key contributions were not pre-filled');
     }
+    // EVERY ROLE THEY HELD. Somebody who joined as an HR intern and also built the product is
+    // certified for both: each additional role becomes a line of the certificate.
+    let alsoHeld: string[] = [];
+    const extra = await listAdditionalRoles({ employeeId: String(emp.id) });
+    if (extra.ok) alsoHeld = extra.value.map((r) => additionalRoleLine(r));
+    else if (!/not set up/i.test(extra.error)) gaps.push('additional roles could not be read');
+    const joined = isoDay(emp.joining_date) || String(emp.offer_joining || '').slice(0, 10);
+    const ended = emp.is_active === false && emp.exit_date ? isoDay(emp.exit_date) : today;
+    const email = String(emp.email || '');
+    if (!email) gaps.push('no email address is on the record, so type where to send it');
+    if (!joined) gaps.push('no joining date is on the record, so fill in From');
     prefill = {
       employeeId: String(emp.id),
       kind: isIntern ? 'internship' : 'employment',
       name: String(emp.full_name || ''),
-      email: String(emp.email || ''),
-      title: isIntern
-        ? String(emp.designation || 'Internship').replace(/\bIntern\b/i, 'Internship')
-        : String(emp.designation || ''),
-      fromDate: isoDay(emp.joining_date),
-      toDate: today,
-      achievements: achievements.join('\n'),
+      email,
+      title: isIntern ? (designation || 'Internship').replace(/\bIntern\b/i, 'Internship') : designation,
+      department: String(emp.department_name || emp.department_snapshot || ''),
+      fromDate: joined,
+      toDate: ended,
+      achievements: alsoHeld.concat(achievements).slice(0, 6).join('\n'),
       // FROM THE JOB DESCRIPTION, as a starting point to edit: the JD says what the role needed,
       // the person issuing decides which were shown.
       skills: (await skillsForEmployee(String(emp.id))).join(', '),
     };
+    if (gaps.length) prefillNote = 'Pre-filled from ' + String(emp.full_name || 'the record') + ', but ' + gaps.join('; ') + '.';
   } else {
     prefillNote = 'That employee record was not found, so nothing was pre-filled.';
   }
 }
-const pf: any = prefill || { employeeId: '', kind: 'internship', name: '', email: '', title: '', fromDate: '', toDate: today, achievements: '', skills: '' };
+const pf: any = prefill || { employeeId: '', kind: 'internship', name: '', email: '', title: '', department: '', fromDate: '', toDate: today, achievements: '', skills: '' };
 
 // EDIT MODE: ?edit=<serial> opens the issued certificate's own fields for correction.
 const editSerial = url.searchParams.get('edit') || '';
@@ -448,7 +477,7 @@ const fmtWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en
   {/* START FROM A PERSON */}
   <form method="GET" class="panel picker">
     <label>Start from an employee record
-      <select name="employee">
+      <select name="employee" onchange="if (this.value) this.form.submit()">
         <option value="">Choose a person (optional)</option>
         {employees.map((e: any) => (
           <option value={e.id} selected={String(e.id) === employeeParam}>
@@ -457,7 +486,7 @@ const fmtWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en
         ))}
       </select>
     </label>
-    <button type="submit" class="btn ghost">Pre-fill</button>
+    <button type="submit" class="btn ghost">Fill from record</button>
   </form>
 
   {/* ISSUE */}
@@ -492,7 +521,7 @@ const fmtWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en
       </label>
       <div class="three">
         <label>Team / department
-          <input name="department" type="text" maxlength="200" placeholder="e.g. Applied AI" />
+          <input name="department" type="text" maxlength="200" value={pf.department} placeholder="e.g. Applied AI" />
         </label>
         <label>From
           <input name="from_date" type="date" value={pf.fromDate} />
@@ -508,9 +537,9 @@ const fmtWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en
       <label>Citation
         <textarea name="body" rows="4" maxlength="5000" placeholder="Two or three sentences on what they did and the standard they did it to."></textarea>
       </label>
-      <label>Key contributions (one per line, up to six)
+      <label>Key contributions and roles held (one per line, up to six)
         <textarea name="achievements" rows="4" maxlength="2000" placeholder="Shipped the evaluation harness used by the ranking pipeline">{pf.achievements}</textarea>
-        <span class="hint">Pre-filled from reviews rated 4 or above when you start from an employee record.</span>
+        <span class="hint">Pre-filled from every additional role they held and from reviews rated 4 or above. If they take on more after the certificate is issued, correct it with Edit: the serial and link stay the same.</span>
       </label>
       <label>Skills (comma separated)
         <input name="skills" type="text" maxlength="800" value={pf.skills} placeholder="e.g. Python, Data analysis, Technical writing" />

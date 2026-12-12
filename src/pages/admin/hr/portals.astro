@@ -1,0 +1,215 @@
+---
+// /admin/hr/portals — WHICH PORTAL EACH PERSON IS IN, AND WHAT EACH PORTAL SHOWS.
+//
+// The admin half of the engagement portals (src/lib/workforce/portals.ts). Every open record on the
+// register is sorted into the portal it gets — Employee, Intern, Contract, Freelance, Consultant,
+// Volunteer — with the one-sentence reason, and anybody who leads people is also counted for the
+// Leadership portal. A portal is decided from the record, so the way to move somebody is to correct
+// their engagement on the classification register; this page links there and changes nothing itself.
+//
+// Read-only. Names, codes, titles and engagement only: no personal fields.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { db } from '@/lib/db';
+import { sql } from 'drizzle-orm';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { resolveIsIntern } from '@/lib/auth/intern-signals';
+import { allPortals, resolveTrack, resolveLevel, hasLeadPortal, LEVEL_LABELS, type Track } from '@/lib/workforce/portals';
+import { engagedSql, endedEngagements, orgGraphReady } from '@/lib/workforce/people-under';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'hr', 'view'))) return Astro.redirect('/admin?denied=portals');
+
+// Everything the markup reads, declared before it. `const` is not hoisted.
+const PAGE = '/admin/hr/portals';
+const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const wanted = String(Astro.url.searchParams.get('portal') || 'all').trim().toLowerCase();
+
+// The register, with the classification fields when this database has them.
+let readError = '';
+let narrowRead = false;
+let records: any[] = [];
+const readFull = async (narrow: boolean) => rowsOf(await db.execute(sql`
+  SELECT e.id::text AS id, e.user_id::text AS user_id, e.full_name, e.employee_code, e.designation, e.employment_type,
+         ${narrow ? sql`NULL::text AS classification, NULL::text AS reviewed_at, NULL::text AS engaged_via, NULL::text AS grade,`
+                  : sql`e.classification, e.classification_reviewed_at::text AS reviewed_at, e.engaged_via, e.grade,`}
+         (SELECT ro.level FROM applications a JOIN roles ro ON ro.id = a.role_id WHERE a.id = e.application_id LIMIT 1) AS seniority
+    FROM hr_employees e
+   WHERE ${engagedSql(narrow)}
+   ORDER BY e.full_name ASC
+   LIMIT 2000`));
+try {
+  records = await readFull(false);
+} catch (e: any) {
+  if (String(e?.cause?.code || e?.code || '') === '42703') {
+    narrowRead = true;
+    try { records = await readFull(true); } catch (e2: any) { readError = why(e2); }
+  } else {
+    readError = why(e);
+  }
+}
+
+// Who leads whom, counted once for everybody: column lines by USERS id, graph lines by EMPLOYEE id.
+const reportsByUser = new Map<string, number>();
+const reportsByEmployee = new Map<string, number>();
+try {
+  for (const r of rowsOf(await db.execute(sql`
+    SELECT reporting_manager_id::text AS mgr, COUNT(*)::int AS n FROM hr_employees
+     WHERE is_active = true AND reporting_manager_id IS NOT NULL GROUP BY 1`))) {
+    reportsByUser.set(String(r.mgr), Number(r.n) || 0);
+  }
+  if (await orgGraphReady()) {
+    for (const r of rowsOf(await db.execute(sql`
+      SELECT subject_employee_id::text AS mgr, COUNT(*)::int AS n FROM org_relationships
+       WHERE type = 'reporting_manager' AND status = 'active' AND effective_from <= NOW()
+         AND (effective_to IS NULL OR effective_to > NOW()) GROUP BY 1`))) {
+      reportsByEmployee.set(String(r.mgr), Number(r.n) || 0);
+    }
+  }
+} catch (e: any) {
+  console.error('[admin/hr/portals] report counts', why(e));
+}
+
+const ended = await endedEngagements();
+
+const TRACK_WORD: Record<Track, string> = {
+  employee: 'Employee', intern: 'Intern', contract: 'Contract', freelance: 'Freelance',
+  consultant: 'Consultant', volunteer: 'Volunteer',
+};
+
+const people = records.map((r) => {
+  const isIntern = resolveIsIntern({
+    classification: r.classification, classificationReviewedAt: r.reviewed_at,
+    seniority: r.seniority, employmentType: r.employment_type, designation: r.designation,
+  });
+  const track = resolveTrack({
+    isIntern, classification: r.classification, classificationReviewedAt: r.reviewed_at,
+    engagedVia: r.engaged_via, employmentType: r.employment_type,
+  });
+  const reports = Math.max(reportsByUser.get(String(r.user_id || '')) || 0, reportsByEmployee.get(String(r.id)) || 0);
+  const level = resolveLevel({ seniority: r.seniority, grade: r.grade, designation: r.designation, peopleUnder: reports }, track.track);
+  const end = ended.ok ? ended.ended.get(String(r.id)) : undefined;
+  return {
+    id: String(r.id),
+    name: String(r.full_name || '').trim() || 'Name not recorded',
+    code: String(r.employee_code || ''),
+    designation: String(r.designation || ''),
+    employmentType: String(r.employment_type || ''),
+    track: track.track,
+    trackWord: TRACK_WORD[track.track],
+    basis: track.basis,
+    levelLabel: LEVEL_LABELS[level.band],
+    lead: hasLeadPortal(level, reports),
+    reports,
+    endedNote: end ? (end.reason === 'certificate' ? 'Certificate issued; record still open' : 'End date passed; record still open') : '',
+  };
+});
+
+const cards = allPortals().map((p) => {
+  const n = p.key === 'lead' ? people.filter((x) => x.lead).length : people.filter((x) => x.track === p.key).length;
+  return {
+    key: p.key, name: p.name, path: p.path, audience: p.audience, n,
+    previewHref: p.path + '?preview=1',
+    filterHref: PAGE + '?portal=' + p.key + '#people',
+    sections: p.sections.map((s) => s.label).join(', '),
+    on: wanted === p.key,
+  };
+});
+
+const shown = wanted === 'all' ? people
+  : wanted === 'lead' ? people.filter((x) => x.lead)
+  : people.filter((x) => x.track === wanted);
+const shownTitle = wanted === 'all' ? 'Everybody on the register' : (cards.find((c) => c.key === wanted)?.name || 'Everybody on the register');
+const endedOpen = people.filter((x) => x.endedNote).length;
+---
+<AdminLayout title="Portals" activeNav="hr">
+<div class="wrap">
+  <p class="eyebrow">HR &middot; People &middot; Portals</p>
+  <h1>Portals</h1>
+  <p class="lede">
+    Each person signs in to the portal for how they work here: employees, interns, contractors,
+    freelancers, consultants and volunteers each see only the doors that are theirs, and anybody who
+    leads people also gets the Leadership portal. The portal follows the record: to move somebody, correct
+    their engagement on the <a href="/admin/hr/classification">classification register</a>. Nothing on
+    this page changes a record.
+  </p>
+
+  {readError && <div class="flash bad">The register could not be read, so nobody is sorted below: {readError}</div>}
+  {narrowRead && <div class="flash">The classification fields are not on this database yet, so portals are decided from the employment type alone. Open the classification register once to add them.</div>}
+  {endedOpen > 0 && (
+    <div class="flash">
+      {endedOpen} {endedOpen === 1 ? 'person has' : 'people have'} finished their engagement but still {endedOpen === 1 ? 'has an open record' : 'have open records'}.
+      {' '}Close them on <a href="/admin/hr/completions">Completions</a> so they leave team lists and task pickers.
+    </div>
+  )}
+
+  <div class="cards">
+    <a class={'pc' + (wanted === 'all' ? ' on' : '')} href={PAGE + '#people'}>
+      <span class="pn">All</span><span class="pv">{people.length}</span><span class="pa">Everybody with an open record.</span>
+    </a>
+    {cards.map((c) => (
+      <div class={'pc' + (c.on ? ' on' : '')}>
+        <a class="pcl" href={c.filterHref}><span class="pn">{c.name}</span><span class="pv">{c.n}</span></a>
+        <span class="pa">{c.audience}</span>
+        <span class="ps">Shows: {c.sections}</span>
+        <a class="pp" href={c.previewHref}>Preview what they see</a>
+      </div>
+    ))}
+  </div>
+
+  <h2 id="people">{shownTitle} <span class="count">{shown.length}</span></h2>
+  {shown.length === 0 && !readError && <div class="empty">Nobody is in this portal.</div>}
+  {shown.length > 0 && (
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Person</th><th>Portal</th><th>Level</th><th>Why</th></tr></thead>
+        <tbody>
+          {shown.map((p) => (
+            <tr>
+              <td>
+                <a href={'/admin/hr/employees/' + p.id}>{p.name}</a>
+                <span class="sub">{[p.code, p.designation].filter(Boolean).join(' · ')}</span>
+                {p.endedNote && <span class="warnline">{p.endedNote}</span>}
+              </td>
+              <td>{p.trackWord}{p.lead ? ' + Leadership' : ''}</td>
+              <td>{p.levelLabel}{p.reports ? ' · ' + p.reports + ' direct' : ''}</td>
+              <td class="sub">{p.basis}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 10.5px; color: #FF7040; letter-spacing: .12em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: #fff; margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: #fff; margin: 22px 0 10px; }
+  .count { font-size: 12px; color: #8a8a94; font-weight: 500; }
+  .lede { font-size: 13px; color: #9aa6b6; margin: 0 0 16px; line-height: 1.6; max-width: 80ch; }
+  .lede a, .flash a { color: #FF7040; }
+  .flash { background: rgba(232,196,106,.08); border: 1px solid rgba(232,196,106,.3); color: #e8c46a; border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.3); color: #fca5a5; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+  .pc { display: grid; gap: 6px; align-content: start; background: #111116; border: 1px solid #1f1f26; border-radius: 12px; padding: 12px 14px; color: #d8d8de; text-decoration: none; }
+  .pc.on { border-color: #FF7040; }
+  .pcl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; color: #fff; text-decoration: none; }
+  .pn { font-size: 14px; font-weight: 650; color: #fff; }
+  .pv { font-size: 20px; font-weight: 700; color: #fff; }
+  .pa { font-size: 12px; color: #9aa6b6; line-height: 1.45; }
+  .ps { font-size: 11px; color: #6f7785; line-height: 1.45; }
+  .pp { font-size: 12px; color: #FF7040; text-decoration: none; }
+  .empty { color: #8a8a94; font-size: 13px; padding: 12px 0; }
+  .tablewrap { overflow-x: auto; border: 1px solid #1f1f26; border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; color: #d8d8de; }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #8a8a94; padding: 10px 12px; border-bottom: 1px solid #1f1f26; }
+  td { padding: 10px 12px; border-bottom: 1px solid #17171d; vertical-align: top; }
+  td a { color: #fff; font-weight: 600; text-decoration: none; }
+  .sub { display: block; font-size: 12px; color: #8a8a94; margin-top: 2px; line-height: 1.45; }
+  td.sub { display: table-cell; }
+  .warnline { display: block; font-size: 11.5px; color: #e8c46a; margin-top: 3px; }
+</style>
+</AdminLayout>
