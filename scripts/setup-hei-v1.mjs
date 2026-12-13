@@ -111,7 +111,7 @@ const METRICS = [
    'True educational excellence is svabhāva-fulfilment regardless of starting point. The framework measures it that way.'],
   ['wellbeing', 40, 'Student Wellbeing', 'The dharmic foundation — shared duty of three duty-bearers', 20,
    'Not a single wellness number. A trivarga of shared duty across Society (dāna), Government (right governance), Institution (faithful execution). When any of the three fails, wellbeing fails — and the student lives the consequence regardless of which leg of the table broke.',
-   '14,488 student suicides in India in 2024 are not a wellness footnote. They are the failure mode of education that produces credentials without humans.']
+   'Student distress is not a wellness footnote. It is the failure mode of an education that produces credentials without humans.']
 ];
 
 for (const [id, ord, title, subtitle, weight, desc, blurb] of METRICS) {
@@ -218,7 +218,7 @@ const RI_ASPECTS = [
    'Patents, products, deployed solutions, civic interventions. Not research as performance, but research as building.',
    'SDG 9', 'WIPO + national patent offices + deployed-product evidence'],
   ['ri_retraction_rate', 'ri', 20, 'Retraction rate (negative indicator)', '',
-   'Institutions with high retraction rates lose points proportional to retraction frequency. A known problem at rapidly-rising NIRF institutions.',
+   'Institutions with high retraction rates lose points proportional to retraction frequency.',
    '', 'Retraction Watch Database — negative scoring']
 ];
 

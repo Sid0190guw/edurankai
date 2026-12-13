@@ -1,18 +1,21 @@
 ---
-import BaseLayout from '@/layouts/BaseLayout.astro';
-import { db } from '@/lib/db';
-import { heiDimensions, heiSubmetrics } from '@/lib/db/schema';
-import { eq, asc } from 'drizzle-orm';
+// /ecosystem/hei - About HEI: why the index exists, how it is funded, what it covers and measures,
+// and where it stands. Written in the HEI division's own header and footer.
+//
+// This page used to read the v0.4 hei_dimensions tables and print five dimensions and their formula
+// beside a v1.0 framework page with four metrics and different weights. It now takes the four areas,
+// their weights and the formula from src/lib/hei-framework.ts, the same copy /hei and /hei/v1 use,
+// in the wording of the official record. It also no longer states an average score for a pilot
+// group of institutions, which nothing published supports, or an advisory board beyond what the
+// record says.
+import HeiShell from '@/components/hei/HeiShell.astro';
 import { getRolesForProduct, getProductTeamBreakdown } from '@/lib/role-products';
 import { announcementBySlug, formatAnnouncementDate } from '@/lib/public-announcements';
+import { HEI_AREAS, HEI_FORMULA, HEI_FIRST_RANKINGS, HEI_RECORD_SLUG } from '@/lib/hei-framework';
 
-// THIS PAGE SHADOWS /ecosystem/[slug].astro FOR HEI, so it does not inherit that page's roles
-// section — and it did not have one. "Join the HEI team" pointed at the whole of /careers while
-// smart-cities, geospatial and public-sector-impact all had open postings whose department
-// descriptions name this index by name. Same omission the generic venture page had, in a file the
-// fix to that page could never reach.
-//
-// Guarded on its own, because a hiring list must never take down the methodology page.
+// THIS PAGE SHADOWS /ecosystem/[slug].astro FOR HEI, so it carries its own roles section (postings
+// whose department descriptions name the index). Guarded on its own: a hiring list must never take
+// down the page.
 let heiRoles: any[] = [];
 let heiTeams: { total: number; teams: Array<{ id: string; name: string; openCount: number }> } = { total: 0, teams: [] };
 try {
@@ -24,484 +27,296 @@ try {
   console.error('[ecosystem/hei] roles failed:', e?.cause?.message || e?.message);
 }
 const heiTotalLabel = heiTeams.total === 1 ? '1 open role' : heiTeams.total + ' open roles';
-// Computed here, NOT inline in the CTA. `heiTeams.teams[0].id` in JSX throws on the state where
-// the role list loaded but the team breakdown did not — two separate queries, two separate
-// failures, and the render would take the whole methodology page down with it.
+// Computed here, not inline: teams[0] does not exist when the role list loaded and the team
+// breakdown did not.
 const heiTeamHref = heiTeams.teams.length ? '/careers/department/' + heiTeams.teams[0].id : '/careers';
 
-// SINGLE SOURCE OF TRUTH — this page reads the same hei_dimensions / hei_submetrics
-// tables that /hei, /hei/v1 and /admin/hei use. It previously hardcoded the five
-// dimensions, so editing a dimension in the admin updated /hei but left THIS page
-// silently stale (the pages drifted out of sync). The list below is now only a
-// fallback for a first-run/empty table or an unreachable database.
-const FALLBACK_DIMENSIONS = [
-  {
-    num: '01',
-    weight: '30%',
-    title: 'Academic Excellence',
-    subtitle: 'Whether students actually learn',
-    blurb: 'Not reputation. Not endowment size. Not how many famous faculty are on the payroll. Whether students walk out genuinely capable in the discipline they came to study.',
-    metrics: ['Learning outcome attainment rate', 'Teaching quality index (student-reported)', 'Formative assessment prevalence', 'Graduate outcome quality (12-month)', 'Curriculum-to-assessment alignment'],
-    basis: 'Biggs & Tang (2011); Hattie (2009); Black & Wiliam (1998); OECD AHELO (2013)'
-  },
-  {
-    num: '02',
-    weight: '20%',
-    title: 'Research & Innovation',
-    subtitle: 'Originality, not citation cartels',
-    blurb: 'Research that genuinely moves a field forward. Penalises citation gaming, self-citation rings, and the production of papers nobody reads. Rewards interdisciplinarity, student co-authorship, and open science.',
-    metrics: ['Research originality (NLP-scored novelty)', 'Field-normalised citation quality', 'Student co-authorship rate', 'Interdisciplinary reach', 'Open access & reproducibility'],
-    basis: 'Uzzi et al. (2013); Waltman et al. (2011); Seymour et al. (2004); Ioannidis (2005)'
-  },
-  {
-    num: '03',
-    weight: '20%',
-    title: 'Student Well-being',
-    subtitle: 'The dimension every other ranking ignores',
-    blurb: 'Mental health. Burnout. Belonging. Basic-needs security. Close to half of students surveyed across OECD countries reported significant psychological distress in 2023. Conventional world rankings allocate zero per cent of their weight to any of it. We treat that silence as the failure it is.',
-    metrics: ['WEMWBS well-being index', 'Burnout prevalence (LMS + survey signal)', 'Mental health support access rate', 'Sense of belonging index', 'Physical safety and basic needs'],
-    basis: 'Tennant et al. (2007); Maslach & Leiter (2016); Walton & Cohen (2011); Goldrick-Rab (2016)'
-  },
-  {
-    num: '04',
-    weight: '15%',
-    title: 'Ethical & Social Impact',
-    subtitle: 'What the institution returns to the world',
-    blurb: 'Equity that is real, not declared &mdash; measured across caste, creed, gender, economic background, region of origin, and ability. Environmental responsibility. Civic engagement. Ethics inside the curriculum. Governance transparency. Universities are publicly trusted institutions. Their conduct beyond their own walls is in scope.',
-    metrics: ['Equity and non-discrimination index (caste, creed, gender, economic, regional, ability)', 'Environmental sustainability score', 'Community & civic engagement', 'Ethics in curriculum (NLP audit)', 'Governance transparency'],
-    basis: 'AdvanceHE (2022); IPCC (2022); Boyer (1990); UNESCO (2017); OECD (2020)'
-  },
-  {
-    num: '05',
-    weight: '15%',
-    title: 'Adaptability',
-    subtitle: 'Whether the institution can still learn',
-    blurb: 'How fast does this institution respond to evidence, student feedback, and the changing shape of work? An institution that cannot revise its curriculum, hear its students, or update its policies is not excellent &mdash; it is brittle.',
-    metrics: ['Curriculum revision velocity', 'Student feedback response rate', 'Technology adoption maturity', 'Policy response speed', 'Continuous improvement culture'],
-    basis: 'Bok (2006); Gibbs (2010); EDUCAUSE Horizon Report; Senge (1990)'
-  }
-];
-
-// Live read: dimensions + their submetrics, ordered exactly as /hei orders them.
-let DIMENSIONS = FALLBACK_DIMENSIONS;
-try {
-  const dims = await db.select().from(heiDimensions).where(eq(heiDimensions.isPublished, true)).orderBy(asc(heiDimensions.sortOrder));
-  if (dims.length) {
-    const subs = await db.select().from(heiSubmetrics).orderBy(asc(heiSubmetrics.dimensionId), asc(heiSubmetrics.sortOrder));
-    const byDim: Record<string, any[]> = {};
-    for (const s of subs as any[]) { (byDim[s.dimensionId] = byDim[s.dimensionId] || []).push(s); }
-    DIMENSIONS = (dims as any[]).map((d, i) => ({
-      num: String(i + 1).padStart(2, '0'),
-      weight: (parseFloat(d.weightPercent || '0') || 0) + '%',
-      title: d.title,
-      subtitle: d.subtitle || '',
-      blurb: d.blurb || '',
-      metrics: (byDim[d.id] || []).map((s) => s.title),
-      basis: d.evidenceBasis || ''
-    }));
-  }
-} catch (_) { /* database unreachable -> keep the fallback copy so the page still renders */ }
+const record = announcementBySlug(HEI_RECORD_SLUG);
+const recordHref = '/announcements/' + HEI_RECORD_SLUG;
 
 const SCOPES = [
-  { tier: 'Tier 1', label: 'Universities & Higher Education', detail: 'Public, private, and autonomous universities; degree-granting colleges; institutes of national importance. Bharat-first, then global.' },
-  { tier: 'Tier 2', label: 'Schools & K-12 Education', detail: 'Public, private, and government-run schools. Boards of education. State-level systems. The earlier the system, the more leverage on a life.' },
-  { tier: 'Tier 3', label: 'Government Programmes', detail: 'Publicly-funded education initiatives, scholarship schemes, skill-development programmes. Where money is allocated and where outcomes either follow or do not.' }
+  { tier: 'Tier 1', label: 'Universities and higher education', detail: 'Public, private and autonomous universities, degree-granting colleges and institutes of national importance. Bharat first, then global.' },
+  { tier: 'Tier 2', label: 'Schools', detail: 'Public, private and government-run schools, boards of education and state systems. The earlier the stage, the more it shapes a life.' },
+  { tier: 'Tier 3', label: 'Government programmes', detail: 'Publicly funded education initiatives, scholarship schemes and skill-development programmes: where money is allocated, and whether outcomes follow.' },
 ];
 
-const COMPARISON = [
-  { dim: 'Academic Excellence (actual learning, not brand)', qs: 'partial', the: 'partial', arwu: 'missing', um: 'partial', hei: 'full' },
-  { dim: 'Research originality (not citation volume)', qs: 'missing', the: 'partial', arwu: 'missing', um: 'partial', hei: 'full' },
-  { dim: 'Student well-being and mental health', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' },
-  { dim: 'Ethical and social impact', qs: 'missing', the: 'partial', arwu: 'missing', um: 'partial', hei: 'full' },
-  { dim: 'Institutional adaptability', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' },
-  { dim: 'Transparency of scoring logic', qs: 'partial', the: 'partial', arwu: 'missing', um: 'full', hei: 'full' },
-  { dim: 'Actionable improvement guidance', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' },
-  { dim: 'Schools & K-12 covered', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' },
-  { dim: 'Government educational programmes covered', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' },
-  { dim: 'Built primarily for students, not administrators', qs: 'missing', the: 'missing', arwu: 'missing', um: 'missing', hei: 'full' }
+// For each concern, the most that any of the major existing global rankings measures (the most
+// generous reading of them), beside what the HEI framework is designed to measure. No ranking is
+// named on a public page.
+const COMPARED = [
+  { dim: 'Actual learning, not brand', existing: 'partial', hei: 'full' },
+  { dim: 'Research originality, not citation volume', existing: 'partial', hei: 'full' },
+  { dim: 'Student wellbeing and mental health', existing: 'missing', hei: 'full' },
+  { dim: 'Ethical and social contribution', existing: 'partial', hei: 'full' },
+  { dim: 'Transparency of scoring logic', existing: 'full', hei: 'full' },
+  { dim: 'Guidance an institution can act on', existing: 'missing', hei: 'full' },
+  { dim: 'Schools covered', existing: 'missing', hei: 'full' },
+  { dim: 'Government education programmes covered', existing: 'missing', hei: 'full' },
+  { dim: 'Built for students, not administrators', existing: 'missing', hei: 'full' },
+];
+// "Covered", not "Measured": the HEI column describes what the framework covers, and nothing has been
+// measured under it yet.
+const MARK = [['full', 'Covered'], ['partial', 'Partly'], ['missing', 'Not covered']];
+const markLabel = (v: string) => (MARK.find((m) => m[0] === v) || [v, v])[1];
+const compared = COMPARED.map((r) => ({ ...r, existingLabel: markLabel(r.existing), heiLabel: markLabel(r.hei) }));
+
+const SERVES = [
+  { who: 'Students and families', what: 'A score for every institution they are considering that can be taken apart, with measures they can question, alternatives they can compare, and wellbeing shown beside academic results.' },
+  { who: 'Counsellors and advisers', what: 'A framework for guiding a young person by which institution fits their nature and gives them the best chance to thrive, rather than which one sounds impressive.' },
+  { who: 'Reformers inside institutions', what: 'A diagnostic that shows where to improve, measure by measure. Not a rank to game, but something to act on.' },
+  { who: 'Public policy and audit', what: 'An independent index against which publicly funded education programmes can be assessed: where money flows, and whether outcomes follow it.' },
 ];
 
-// No other ranking is named on a public page. The table shows, for each dimension, the MOST that any
-// of the major existing global rankings measures (the most generous reading of them), beside what
-// the HEI methodology sets out to measure.
-const ORDER: Record<string, number> = { missing: 0, partial: 1, full: 2 };
-const bestOf = (vals: string[]) => vals.reduce((a, b) => (ORDER[b] > ORDER[a] ? b : a), 'missing');
-const COMPARED = COMPARISON.map((r) => ({ dim: r.dim, existing: bestOf([r.qs, r.the, r.arwu, r.um]), hei: r.hei }));
-const cellMark = (v: string) => v === 'full' ? '✓' : v === 'partial' ? '◑' : '✗';
-const cellClass = (v: string) => v === 'full' ? 'text-leaf font-bold' : v === 'partial' ? 'text-gold-deep' : 'text-ink-soft/50';
-// The July 2027 announcement, linked only once it is published (a scheduled one is a 404 until then).
-const rankingsAnnouncement = announcementBySlug('hei-inaugural-rankings-july-2027');
+const USERS = [
+  { who: 'Parents', what: 'understand a child’s svadharma and choose paths that fit their nature, not only their exam rank.' },
+  { who: 'Students', what: 'find the work they are most likely to flourish in, given who they are and the resources they actually have.' },
+  { who: 'Institutions', what: 'improve teaching, wellbeing and curriculum against the same measures they will be assessed on.' },
+  { who: 'Government bodies', what: 'diagnose publicly funded programmes and see where money is not reaching outcomes.' },
+];
 ---
-<BaseLayout title="Holistic Education Index (HEI) - EduRankAI" description="A ranking system built for students, not institutions. Grounded in dharmic principles of holistic mastery. Covers universities, schools, and government educational programmes worldwide.">
-
-  <!-- HERO -->
-  <section class="px-[5vw] pt-16 md:pt-24 pb-12 max-w-5xl mx-auto">
-    <p class="eyebrow mb-6">Holistic Education Index</p>
-    <h1 class="font-display text-[clamp(2.5rem,6vw,4.5rem)] font-semibold text-ink leading-[1.05] tracking-tight mb-8 max-w-4xl">
-      The first ranking built for the <em class="italic text-burn font-medium">student</em>, not the institution.
-    </h1>
-    <p class="text-[1.05rem] md:text-[1.15rem] text-ink-soft leading-[1.85] font-light max-w-3xl mb-8">
-      The Holistic Education Index is a global ranking system for universities, schools, and government educational programmes. It measures what shapes a student's actual life &mdash; the quality of learning, the well-being of the learner, the ethical integrity of the institution &mdash; not the prestige cycles, citation cartels, and administrator-facing optics that dominate every existing global ranking.
-    </p>
-    <div class="inline-flex flex-wrap items-center gap-2">
-      <span class="text-[0.7rem] font-bold uppercase tracking-wider bg-gold-bg text-gold-deep border border-gold-border px-3 py-1.5 rounded-full">Methodology v1.0</span>
-      <span class="text-[0.7rem] font-bold uppercase tracking-wider bg-plum-bg text-plum border border-plum-border px-3 py-1.5 rounded-full">Academic Advisory Review</span>
-      <span class="text-[0.7rem] font-bold uppercase tracking-wider bg-leaf-bg text-leaf border border-leaf-border px-3 py-1.5 rounded-full">Bharat-First, Global</span>
-    </div>
-  </section>
-
-  <!-- THE INDICTMENT -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Why this exists</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      The current rankings are a story told for institutions, not for the people who live with the consequences.
-    </h2>
-    <div class="space-y-5 max-w-3xl text-[1rem] text-ink-2 font-light leading-[1.9]">
-      <p>
-        Every dominant global ranking is built around inputs an institution can curate: reputation surveys filled out by other administrators, citation counts, endowment size, the names of famous faculty. None of these tell a sixteen-year-old whether the place they are about to commit four years of their life to will actually teach them anything, support them when they break, or send them out the other side capable of building a life.
-      </p>
-      <p>
-        We see the consequences of that gap every day. Career insecurity. Depression. Burnout. Quiet quitting. Suicide rates among young adults that the institutions never have to answer for. Divorce rates traceable in part to a generation that was sorted by exam scores instead of helped to understand themselves. Public funds poured into educational systems that produce graduates with degrees and no mastery of anything they can stand on.
-      </p>
-      <p>
-        Rankings shape this. Students choose institutions based on rankings. Governments allocate money based on rankings. Parents push their children based on rankings. When the ranking measures the wrong thing, the entire system optimises for the wrong thing &mdash; and the cost is paid by individuals who never see the methodology that decided their future.
-      </p>
-      <p class="font-medium text-ink">
-        The HEI exists to put the truth back on the table. The truth about which institutions actually teach, actually support their students, actually serve their public role &mdash; and which ones merely present well.
-      </p>
-    </div>
-  </section>
-
-  <!-- THE VEDIC ANCHOR -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8 bg-cream-2/30">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">The deeper root</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      Education, before it was an industry, knew what it was for.
-    </h2>
-    <div class="space-y-5 max-w-3xl text-[1rem] text-ink-2 font-light leading-[1.9]">
-      <p>
-        In the Vedic tradition of Bharat, the gurukul system worked on a principle the modern world has nearly forgotten. A student lived with a guru for years &mdash; sometimes from age five to graduation &mdash; and what they learned was determined by their own nature, their svadharma, not by a market signal or an exam quota.
-      </p>
-      <p>
-        Some students were trained in scripture and reasoning. Some in metallurgy and engineering. Some in medicine. Some in governance. Some in the arts. The principle was simple: a person who has mastered the work their inner nature points them toward will not feel insecure about livelihood. They will not be confused about career. They will not be paralysed when circumstances change, because their training prepared them not for a job but for a life.
-      </p>
-      <p>
-        And critically &mdash; the training was holistic. Physical, mental, emotional, intellectual, spiritual. A student of warfare studied poetry. A student of mathematics studied music. A student of medicine studied ethics. The whole person was developed because anything less is not education &mdash; it is processing.
-      </p>
-      <p>
-        Modernity gave us scale, standardisation, and credentials. It also gave us the highest rates of career confusion, depression, and existential disorientation in recorded history. We are not arguing for a return to the past. We are arguing that the deepest insight of the past &mdash; education must serve the whole person, aligned with their nature &mdash; is exactly the principle that the modern ranking systems have systematically erased.
-      </p>
-      <p class="font-medium text-ink">
-        The HEI is built on that principle, translated into measurable instruments any modern institution can be evaluated against.
-      </p>
-    </div>
-  </section>
-
-  <!-- INDEPENDENCE -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Independence</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      No funding. No donations. <em class="italic text-burn font-medium">Not now. Not ever.</em>
-    </h2>
-    <div class="space-y-5 max-w-3xl text-[1rem] text-ink-2 font-light leading-[1.9]">
-      <p>
-        Every ranking system in operation today is paid for by someone. Some are owned by media companies that sell back the ranking to the institutions being ranked. Some take fees from universities to be evaluated. Some accept government funding from countries whose institutions they then evaluate. The conflict of interest is not subtle and it is not hidden &mdash; it is the business model.
-      </p>
-      <p>
-        The HEI will not take a single rupee, dollar, or pound from any institution we rank, any government whose programmes we evaluate, any foundation with an educational agenda, or any corporation with educational interests. We will not accept donations. We will not run paid placements. We will not let an institution buy its way into a higher tier through a partnership or a sponsorship.
-      </p>
-      <p>
-        Independence is not a marketing line. It is the entire moat. The day we take money from the people we measure, the index becomes another reputation product &mdash; and the students we built this for would be better off ignoring us.
-      </p>
-      <p class="font-medium text-ink">
-        We fund ourselves the same way the rest of EduRankAI does: by building products people choose to pay for. One of those, a guidance tool built on the index's own sub-metrics, is intended to fund the index permanently.
-      </p>
-    </div>
-  </section>
-  <!-- NON-DISCRIMINATION -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Non-negotiable</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      No discrimination. <em class="italic text-burn font-medium">On any basis.</em>
-    </h2>
-    <div class="space-y-5 max-w-3xl text-[1rem] text-ink-2 font-light leading-[1.9]">
-      <p>
-        Every learner deserves rightful access to education that matches their nature, regardless of caste, creed, gender, economic background, region of origin, ability, language, or any other line society draws to keep some people behind. The HEI is built on this commitment as a non-negotiable design principle, not a marketing afterthought.
-      </p>
-      <p>
-        We measure institutions on it. We penalise institutions that perform well in aggregate but mask serious gaps for specific groups. We surface representation and outcome data across every axis of identity that historically constrains opportunity in any region we operate in &mdash; and we will name the institutions that resist transparency.
-      </p>
-      <p>
-        The guidance tool being built on the HEI's sub-metrics applies the same principle. A child from a Tier 3 town with limited resources, a girl in a region where her path is socially restricted, a learner from a marginalised community, a young person with a disability &mdash; all receive guidance shaped by their actual nature and available resources, not by the prejudices baked into existing educational gatekeeping.
-      </p>
-      <p class="font-medium text-ink">
-        Equal opportunity is not a feature of the system we are building. It is the reason the system exists.
-      </p>
-    </div>
-  </section>
-  <!-- WHO WE COVER -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Scope</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      Three tiers. One framework. The whole education system.
-    </h2>
-    <p class="text-[0.95rem] text-ink-soft font-light leading-[1.85] mb-10 max-w-3xl">
-      Every other ranking system stops at the university gates. The largest leverage on a person's life happens earlier. We measure the whole pipeline.
-    </p>
-    <div class="space-y-4">
-      {SCOPES.map((s) => (
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 bg-white border border-ink/10 rounded-2xl p-6 md:p-7">
-          <div class="md:col-span-3">
-            <p class="text-[0.65rem] font-bold uppercase tracking-wider bg-burn-pale text-burn border border-burn-dim px-2.5 py-1 rounded-md inline-block mb-3">{s.tier}</p>
-            <h3 class="font-display text-[1.2rem] font-semibold text-ink leading-tight">{s.label}</h3>
-          </div>
-          <div class="md:col-span-9">
-            <p class="text-[0.92rem] text-ink-2 font-light leading-[1.85]">{s.detail}</p>
-          </div>
-        </div>
-      ))}
-    </div>
-    <div class="mt-8 bg-burn-pale border border-burn-dim rounded-xl p-5 max-w-3xl">
-      <p class="text-[0.85rem] text-ink-2 leading-[1.8] font-light"><strong class="text-burn">Why government programmes are in scope:</strong> Public funds are spent and rarely audited against student outcomes. Corruption and negligence are educational variables when they affect millions of children. We will name them.</p>
-    </div>
-  </section>
-
-  <!-- THE FIVE DIMENSIONS -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">The five dimensions</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-3 max-w-3xl">
-      What we actually measure.
-    </h2>
-    <p class="text-[0.95rem] text-ink-soft font-light leading-[1.85] mb-10 max-w-3xl">
-      Each dimension is grounded in mainstream education research. Each sub-metric is measurable, reproducible, and traceable back to a peer-reviewed source. The principle is ancient. The instrument is modern.
-    </p>
-    <div class="space-y-6">
-      {DIMENSIONS.map((d) => (
-        <div class="bg-white border border-ink/10 rounded-2xl p-6 md:p-8">
-          <div class="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-8">
-            <div class="md:col-span-3">
-              <div class="flex items-baseline gap-3 mb-2">
-                <p class="font-mono text-[1.5rem] text-burn font-bold">{d.num}</p>
-                <span class="text-[0.65rem] font-bold uppercase tracking-wider bg-burn-pale text-burn border border-burn-dim px-2 py-1 rounded-md">Weight {d.weight}</span>
-              </div>
-              <h3 class="font-display text-[1.4rem] font-semibold text-ink leading-tight mb-1">{d.title}</h3>
-              <p class="text-[0.8rem] text-ink-soft italic">{d.subtitle}</p>
-            </div>
-            <div class="md:col-span-9">
-              <p class="text-[0.95rem] text-ink-2 font-light leading-[1.85] mb-4">{d.blurb}</p>
-              <p class="text-[0.7rem] font-mono uppercase tracking-[0.15em] text-ink-soft mb-2 font-bold">Sub-metrics</p>
-              <ul class="space-y-1.5 mb-4">
-                {d.metrics.map((m) => (
-                  <li class="text-[0.85rem] text-ink-2 flex gap-2">
-                    <span class="text-burn font-bold">&middot;</span>
-                    <span>{m}</span>
-                  </li>
-                ))}
-              </ul>
-              <p class="text-[0.72rem] text-ink-soft/80 italic"><strong class="text-ink-soft not-italic">Evidence basis:</strong> {d.basis}</p>
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  </section>
-
-  <!-- COMPARISON TABLE -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">The comparison</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-3 max-w-3xl">
-      What the existing rankings measure &mdash; and what they leave out.
-    </h2>
-    <p class="text-[0.9rem] text-ink-soft font-light leading-[1.8] mb-8 max-w-3xl">
-      <span class="font-bold text-leaf">&#10003;</span> measured meaningfully &middot; <span class="font-bold text-gold-deep">&#9681;</span> partial or methodologically compromised &middot; <span class="font-bold text-ink-soft">&#10007;</span> not measured at all. The first column gives the most that any of the major existing global rankings measures; the second, what the HEI methodology is designed to measure. The first HEI rankings will be published in July 2027.
-    </p>
-    <div class="overflow-x-auto bg-white border border-ink/10 rounded-2xl">
-      <table class="w-full text-[0.85rem] min-w-[560px]">
-        <thead>
-          <tr class="border-b border-ink/10 bg-cream-2">
-            <th class="text-left p-4 font-display font-semibold text-ink">Dimension</th>
-            <th class="text-center p-4 font-display font-semibold text-ink">Existing global rankings</th>
-            <th class="text-center p-4 font-display font-semibold text-burn bg-burn-pale">HEI methodology</th>
-          </tr>
-        </thead>
-        <tbody>
-          {COMPARED.map((row, idx) => (
-            <tr class={'border-b border-ink/8 ' + (idx % 2 === 0 ? '' : 'bg-cream-2/30')}>
-              <td class="p-4 text-ink-2 font-medium">{row.dim}</td>
-              <td class={'p-4 text-center text-lg ' + cellClass(row.existing)}>{cellMark(row.existing)}</td>
-              <td class={'p-4 text-center text-lg bg-burn-pale/50 ' + cellClass(row.hei)}>{cellMark(row.hei)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <!-- WHO THIS IS FOR -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Who this serves</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-10 max-w-3xl">
-      Built for the people the system has been failing.
-    </h2>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div class="bg-white border border-ink/10 rounded-2xl p-6">
-        <p class="text-[0.75rem] font-bold uppercase tracking-wider text-burn mb-3">Students &amp; families</p>
-        <p class="text-[0.92rem] text-ink-2 font-light leading-[1.85]">An honest, decomposable score for every institution they are considering &mdash; with sub-metrics they can interrogate, alternatives they can compare, and well-being signals nobody else will show them.</p>
+<HeiShell title="About HEI: the Holistic Education Index" description="The Holistic Education Index assesses institutions by what they do for the people who study there. Independent of every institution it assesses, built for students. The first rankings will be published in July 2027.">
+<div class="ha">
+  <section class="ed-wrap ha-open" aria-labelledby="haTitle">
+    <ol class="ed-crumbs" aria-label="Breadcrumb"><li><a href="/hei">HEI</a></li><li><span aria-current="page">About HEI</span></li></ol>
+    <div class="ha-head">
+      <div>
+        <p class="ed-kicker">About the Holistic Education Index</p>
+        <h1 class="ed-h1 ha-title" id="haTitle">Built for the student, not the institution.</h1>
+        <p class="ed-dek">HEI assesses universities, schools and publicly funded education programmes by what shapes a student's actual life: the quality of learning, the wellbeing of the learner and the integrity of the institution. Not prestige, not citation volume, and not the inputs an institution can curate.</p>
+        <div class="ed-cta"><a class="ed-btn" href="/hei/v1">Read the framework</a><a class="ed-btn ghost" href="/hei#ranking">Explore institutions</a></div>
       </div>
-      <div class="bg-white border border-ink/10 rounded-2xl p-6">
-        <p class="text-[0.75rem] font-bold uppercase tracking-wider text-burn mb-3">Career counsellors &amp; advisors</p>
-        <p class="text-[0.92rem] text-ink-2 font-light leading-[1.85]">A defensible framework for guiding a young person &mdash; not based on which institution sounds impressive at a dinner table, but which one matches their actual nature and likelihood of thriving.</p>
-      </div>
-      <div class="bg-white border border-ink/10 rounded-2xl p-6">
-        <p class="text-[0.75rem] font-bold uppercase tracking-wider text-burn mb-3">Reformers within institutions</p>
-        <p class="text-[0.92rem] text-ink-2 font-light leading-[1.85]">A scoring instrument that exposes where to actually improve, with sub-metric decomposition. Not a black-box rank to game &mdash; a diagnostic to act on.</p>
-      </div>
-      <div class="bg-white border border-ink/10 rounded-2xl p-6">
-        <p class="text-[0.75rem] font-bold uppercase tracking-wider text-burn mb-3">Public-policy and audit</p>
-        <p class="text-[0.92rem] text-ink-2 font-light leading-[1.85]">An independent index against which publicly-funded education programmes can be assessed. Where funds are flowing. Where outcomes follow. Where they do not.</p>
+      <dl class="ed-ledger ha-ledger" aria-label="Where HEI stands">
+        <div><dt>Framework</dt><dd>Version 1.0, published. <a class="ha-a" href="/hei/v1">Read it</a></dd></div>
+        <div><dt>Review</dt><dd>Under academic advisory review</dd></div>
+        <div><dt>First rankings</dt><dd>{HEI_FIRST_RANKINGS}, higher education institutions</dd></div>
+        <div><dt>Before then</dt><dd>A working directory of institutions, not a ranking</dd></div>
+        <div><dt>Payment</dt><dd>None from any institution it assesses</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band-white" id="why" aria-labelledby="haWhy">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">Why HEI exists</p><h2 class="ed-h2" id="haWhy">Rankings shape choices. Most measure what an institution can present.</h2></div>
+      <div class="ha-prose">
+        <p>Most global rankings are built from inputs an institution can curate: reputation surveys answered by other administrators, citation counts, endowment size and the names of well-known faculty. None of these tells a sixteen-year-old whether the place they are about to give four years of their life to will teach them, support them when they struggle, or prepare them to build a life.</p>
+        <p>Students choose institutions by rankings. Governments allocate money by them. Parents steer their children by them. When a ranking measures the wrong thing, the whole system optimises for the wrong thing, and the cost falls on people who never see the methodology that shaped their choices: career insecurity, burnout and distress, and graduates who hold degrees without mastery of anything they can stand on.</p>
+        <p class="ed-statement">HEI exists to show which institutions teach, support their students and serve their public role, and which only present well.</p>
       </div>
     </div>
   </section>
 
-  <!-- THE FORMULA -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">The formula</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-8 max-w-3xl">
-      Every score is fully decomposable. No black boxes.
-    </h2>
-    <div class="bg-ink text-cream rounded-2xl p-6 md:p-8 font-mono text-[0.9rem] leading-relaxed mb-8">
-      <p class="opacity-60 text-[0.7rem] uppercase tracking-wider mb-3">HEI Score Formula</p>
-      <p>HEI =</p>
-      <p class="pl-4">(0.30 &times; Academic Excellence)</p>
-      <p class="pl-4">+ (0.20 &times; Research &amp; Innovation)</p>
-      <p class="pl-4">+ (0.20 &times; Student Well-being)</p>
-      <p class="pl-4">+ (0.15 &times; Ethical / Social Impact)</p>
-      <p class="pl-4">+ (0.15 &times; Adaptability)</p>
-    </div>
-    <div class="space-y-5 max-w-3xl text-[0.95rem] text-ink-2 font-light leading-[1.9]">
-      <p>
-        The result is a number between 0 and 100. The sector average in our pilot cohort is between 62 and 68. No institution is expected to score 100 &mdash; the ideal standards are aspirational, set by research rather than by the top performer in any given year.
-      </p>
-      <p>
-        Every HEI score is fully decomposed. Any institution being scored can see exactly which sub-metric drove a change in any dimension. There is no opaque aggregation step. This is a fundamental design requirement &mdash; without traceability, no one can act on the score, and the index becomes another reputation instrument.
-      </p>
-      <p>
-        Smaller and less-resourced institutions face real structural disadvantages on several sub-metrics (open access publishing costs, sustainability infrastructure, technology adoption). The HEI runs a resource-adjusted scoring track for Tier 2 and Tier 3 institutions, applying peer-group normalisation within size and budget bands. This prevents the HEI from simply replicating the prestige hierarchy under a new name.
-      </p>
+  <section class="ed-section" id="root" aria-labelledby="haRoot">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">The deeper root</p><h2 class="ed-h2" id="haRoot">Education, before it was an industry, knew what it was for.</h2></div>
+      <div class="ha-prose">
+        <p>In the gurukul tradition of Bharat, a student lived and studied with a teacher for years, and what they learned followed their own nature, their svadharma, rather than a market signal or an exam quota.</p>
+        <p>Some were trained in scripture and reasoning, some in metallurgy and engineering, some in medicine, governance or the arts. The principle was simple: a person who has mastered the work their nature points them toward is prepared not only for a job, but for a life, and is not paralysed when circumstances change.</p>
+        <p>The training was holistic: physical, mental, emotional, intellectual and spiritual. A student of mathematics studied music; a student of medicine studied ethics. The whole person was developed, because anything less is processing rather than education.</p>
+        <p>HEI does not argue for a return to the past. It takes the deepest insight of that tradition, that education must serve the whole person in line with their nature, and turns it into instruments any modern institution can be assessed against.</p>
+      </div>
     </div>
   </section>
 
-  <!-- WHERE HEI STANDS. Not a roadmap: what exists now, and the one date that has been announced. Dates
-       are published as announcements (src/lib/public-announcements.ts), each on its own page. -->
-  <section class="px-[5vw] py-16 md:py-20 max-w-5xl mx-auto border-t border-ink/8">
-    <p class="text-[0.62rem] font-mono uppercase tracking-[0.18em] text-burn mb-3 font-bold">Where HEI stands</p>
-    <h2 class="font-display text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold text-ink leading-[1.15] tracking-tight mb-3 max-w-3xl">
-      The first rankings will be published in July 2027.
-    </h2>
-    <p class="text-[0.95rem] text-ink-soft font-light leading-[1.85] mb-10 max-w-3xl">
-      Until then, the institutions listed on HEI pages form a working directory used to build and test the assessment. The directory is not a ranking and should not be cited as one.
-    </p>
-
-    <div class="space-y-6">
-
-      <div class="bg-white border border-ink/15 rounded-2xl p-6 md:p-8">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6">
-          <div class="md:col-span-3">
-            <h3 class="font-display text-[1.3rem] font-semibold text-ink leading-tight">The methodology</h3>
-          </div>
-          <div class="md:col-span-9">
-            <p class="text-[0.95rem] text-ink-2 font-light leading-[1.85] mb-3">
-              Methodology v1.0 is complete. It is being reviewed independently by an academic advisory board drawn from institutional research, education economics and public policy, and their critiques will shape v1.1.
-            </p>
-            <p class="text-[0.85rem] text-ink-soft font-light leading-[1.85]">
-              Open to inputs from university leaders, school administrators, government auditors, education economists, and parents and students who have lived the consequences of bad rankings.
-            </p>
-          </div>
-        </div>
+  <section class="ed-section ed-band" id="independence" aria-labelledby="haInd">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">Independence</p><h2 class="ed-h2" id="haInd">No payment from anyone HEI assesses.</h2></div>
+      <div class="ha-prose">
+        <p>Ranking systems are paid for by someone. Some are owned by publishers that sell services to the institutions they rank; some charge institutions to be evaluated; some are funded by governments whose institutions they assess.</p>
+        <p>HEI takes no payment from any institution it assesses, any government whose programmes it evaluates, any foundation with an educational agenda, or any company with an interest in the result. It does not accept donations or run paid placements, and no institution can buy a higher position through a partnership or a sponsorship.</p>
+        <p>HEI is funded the way the rest of EduRankAI is: by products people choose to pay for. One of them, a guidance tool built on the index's own measures, is intended to fund the index for the long term.</p>
       </div>
-
-      <div class="bg-white border-2 border-burn rounded-2xl p-6 md:p-8">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6">
-          <div class="md:col-span-3">
-            <p class="font-mono text-[0.7rem] uppercase tracking-[0.14em] text-burn font-bold mb-2">Announced{rankingsAnnouncement ? ' ' + formatAnnouncementDate(rankingsAnnouncement.published) : ''}</p>
-            <h3 class="font-display text-[1.3rem] font-semibold text-ink leading-tight">The first rankings, July 2027</h3>
-          </div>
-          <div class="md:col-span-9">
-            <p class="text-[0.95rem] text-ink-2 font-light leading-[1.85] mb-3">
-              The first HEI rankings of higher education institutions will be published in July 2027. Every score will be decomposed and every sub-metric traceable, so that each institution can see exactly what shaped its position.
-            </p>
-            <p class="text-[0.85rem] text-ink-soft font-light leading-[1.85]">
-              Permanently free for students, families, and the public. Permanently independent of every institution it measures.
-            </p>
-            {rankingsAnnouncement && <p class="mt-4"><a href={'/announcements/' + rankingsAnnouncement.slug} class="text-[0.9rem] font-semibold text-burn underline underline-offset-4">Read the announcement</a></p>}
-          </div>
-        </div>
-      </div>
-
-      <div class="bg-white border border-ink/15 rounded-2xl p-6 md:p-8">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6">
-          <div class="md:col-span-3">
-            <h3 class="font-display text-[1.3rem] font-semibold text-ink leading-tight">A guidance tool, in development</h3>
-          </div>
-          <div class="md:col-span-9">
-            <p class="text-[0.95rem] text-ink-2 font-light leading-[1.85] mb-4">
-              The index's sub-metrics are also being developed into a tool that helps people and institutions navigate education according to natural trait and real-world resources. It is designed for four kinds of user:
-            </p>
-            <ul class="space-y-2 mb-4">
-              <li class="text-[0.88rem] text-ink-2 leading-[1.7] flex gap-2"><span class="text-burn font-bold flex-shrink-0">&middot;</span><span><strong class="text-ink">Parents</strong> &mdash; understand your child's svadharma and choose education paths aligned with their nature, not just exam ranks.</span></li>
-              <li class="text-[0.88rem] text-ink-2 leading-[1.7] flex gap-2"><span class="text-burn font-bold flex-shrink-0">&middot;</span><span><strong class="text-ink">Students</strong> &mdash; self-discover the work you are most likely to flourish in, given who you are and the resources you actually have.</span></li>
-              <li class="text-[0.88rem] text-ink-2 leading-[1.7] flex gap-2"><span class="text-burn font-bold flex-shrink-0">&middot;</span><span><strong class="text-ink">Educational institutions</strong> &mdash; consultation tool to enhance teaching, well-being, and curriculum alignment using the same HEI sub-metrics they will be evaluated on.</span></li>
-              <li class="text-[0.88rem] text-ink-2 leading-[1.7] flex gap-2"><span class="text-burn font-bold flex-shrink-0">&middot;</span><span><strong class="text-ink">Government institutions</strong> &mdash; programme-level diagnostics to audit publicly-funded education quality and surface where money is not reaching outcomes.</span></li>
-            </ul>
-            <p class="text-[0.85rem] text-ink-soft font-light leading-[1.85] italic">
-              It has no release date. When one is decided, it will be published as an announcement.
-            </p>
-          </div>
-        </div>
-      </div>
-
     </div>
+  </section>
 
-    <div class="bg-cream-2/60 border border-ink/10 rounded-xl p-5 mt-10 max-w-3xl">
-      <p class="text-[0.85rem] text-ink-2 leading-[1.8] font-light">
-        <strong class="text-burn">On dates:</strong> EduRankAI publishes a date only once it has been decided, as a dated announcement with its own page. Education is too important to rush, and bad rankings cause real harm. <a href="/announcements" class="font-semibold text-burn underline underline-offset-4">All announcements</a>
-      </p>
+  <section class="ed-section ed-band-white" id="equity" aria-labelledby="haEq">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">Equal opportunity</p><h2 class="ed-h2" id="haEq">No discrimination, on any basis.</h2></div>
+      <div class="ha-prose">
+        <p>Every learner deserves access to education that fits their nature, whatever their caste, creed, gender, economic background, region of origin, ability or language, or any other line drawn to keep some people behind. HEI is built on that as a design principle.</p>
+        <p>The framework measures it. An institution that does well on average while hiding large gaps for particular groups is marked down for those gaps. HEI reports representation and outcomes across the lines that have historically limited opportunity, and will name institutions that refuse to be transparent.</p>
+        <p>The guidance tool applies the same principle. A child from a small town with few resources, a girl in a region where her path is socially restricted, a learner from a marginalised community and a young person with a disability all receive guidance shaped by their nature and their actual resources, not by the prejudices built into existing gatekeeping.</p>
+        <p class="ed-statement">Equal opportunity is not a feature of the system. It is the reason the system exists.</p>
+      </div>
     </div>
+  </section>
 
-    {heiRoles.length > 0 && (
-      <div class="mt-14 pt-10 border-t border-ink/8">
-        <h3 class="font-display text-[1.3rem] font-semibold text-ink mb-1">Work on the index</h3>
-        <p class="text-[0.85rem] text-ink-soft italic mb-4">{heiTotalLabel} on the teams building it.</p>
-        <div class="flex flex-col gap-2 max-w-3xl">
-          {heiRoles.map((r) => (
-            <a href={'/careers/' + r.slug} class="bg-white border border-ink/10 hover:border-burn-dim rounded-lg p-3.5 flex items-center justify-between gap-3 transition-all group">
-              <div>
-                <p class="font-semibold text-ink text-[0.92rem] group-hover:text-burn transition-colors">{r.title}</p>
-                <p class="text-[0.75rem] text-ink-soft mt-0.5">{r.level} - {r.department_name || r.department_id}</p>
-              </div>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="text-ink-soft group-hover:text-burn transition-colors"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-            </a>
-          ))}
-        </div>
-        {heiTeams.teams.length > 0 && (
-          <div class="mt-4 flex flex-wrap gap-2">
-            {heiTeams.teams.map((t) => (
-              <a href={'/careers/department/' + t.id} class="inline-flex items-center gap-1.5 bg-cream-2 hover:bg-burn-pale border border-ink/10 hover:border-burn-dim rounded-full px-3 py-1.5 text-[0.78rem] text-ink-2 hover:text-burn transition-all">
-                <span>{t.name}</span>
-                <span class="font-mono text-[0.7rem] text-ink-soft">{t.openCount}</span>
-              </a>
+  <section class="ed-section" id="scope" aria-labelledby="haScope">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">Scope</p><h2 class="ed-h2" id="haScope">Three tiers, one framework.</h2></div></div>
+      <p class="ed-p ha-lead">Most rankings stop at the university gates, though much of what shapes a life happens earlier. HEI's framework covers the whole path.</p>
+      <ul class="ed-index">
+        {SCOPES.map((s) => (
+          <li class="ed-index-row">
+            <span class="ed-index-name">{s.label}</span>
+            <span class="ed-index-body"><span class="ed-index-text">{s.detail}</span></span>
+            <span class="ed-index-meta"><span class="ed-mono">{s.tier}</span></span>
+          </li>
+        ))}
+      </ul>
+      <dl class="ed-ledger ha-notes">
+        <div><dt>In July 2027</dt><dd>The first rankings cover higher education institutions only. No date has been announced for schools or government programmes.</dd></div>
+        <div><dt>Why government programmes</dt><dd>Public money is spent on education and rarely audited against what students gain from it. Where corruption or negligence decides what children learn, it is an educational variable, and HEI will report it.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band" id="measures" aria-labelledby="haMeasures">
+    <div class="ed-wrap ed-split">
+      <div>
+        <p class="ed-label">What HEI measures</p>
+        <h2 class="ed-h2" id="haMeasures">Four areas, one composite.</h2>
+        <p class="ed-p">Each area is broken into aspects, and every aspect into evidence an institution can be checked against. The full framework lists them.</p>
+        <p class="ha-formula"><code>{HEI_FORMULA}</code></p>
+        <a class="ed-btn ghost" href="/hei/v1">Read framework v1.0</a>
+      </div>
+      <ol class="ed-qlist">
+        {HEI_AREAS.map((a) => <li><span class="q-area">{a.name}<span class="ha-w">{a.weight}%</span></span><p class="q-note">{a.text}</p></li>)}
+      </ol>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band-white" id="compare" aria-labelledby="haCompare">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">Compared with existing rankings</p><h2 class="ed-h2" id="haCompare">What existing rankings measure, and what they leave out.</h2></div></div>
+      <p class="ed-p ha-lead">The first column gives the most that any of the major global rankings measures, on the most generous reading. The second gives what the HEI framework is designed to measure. Nothing has been measured under it yet: the first rankings will be published in {HEI_FIRST_RANKINGS}.</p>
+      <div class="ha-table-wrap">
+        <table class="ha-table">
+          <colgroup><col class="c1" /><col /><col /></colgroup>
+          <thead><tr><th scope="col">Concern</th><th scope="col">Existing global rankings</th><th scope="col">HEI framework</th></tr></thead>
+          <tbody>
+            {compared.map((r) => (
+              <tr>
+                <th scope="row">{r.dim}</th>
+                <td><span class={'ha-mark ' + r.existing}><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/>{r.existing === 'full' && <circle cx="7" cy="7" r="5.5" fill="currentColor"/>}{r.existing === 'partial' && <path d="M7 1.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/>}</svg>{r.existingLabel}</span></td>
+                <td><span class={'ha-mark ' + r.hei}><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/>{r.hei === 'full' && <circle cx="7" cy="7" r="5.5" fill="currentColor"/>}{r.hei === 'partial' && <path d="M7 1.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/>}</svg>{r.heiLabel}</span></td>
+              </tr>
             ))}
-          </div>
-        )}
+          </tbody>
+        </table>
       </div>
-    )}
-
-    <div class="flex flex-wrap gap-3 mt-10">
-      <a href="/hei" class="btn-primary">See the live index &rarr;</a>
-      <a href="/hei/v1" class="btn-ghost">The v1.0 canonical framework</a>
-      <a href="mailto:hei@edurankai.in?subject=HEI Methodology Feedback" class="btn-ghost">Request the methodology document</a>
-      <a href={heiTeamHref} class="btn-ghost">Join the HEI team</a>
     </div>
   </section>
 
-</BaseLayout>
+  <section class="ed-section" id="serves" aria-labelledby="haServes">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">Who it serves</p><h2 class="ed-h2" id="haServes">Built for the people the system has been failing.</h2></div></div>
+      <ul class="ed-qlist cols">
+        {SERVES.map((s) => <li><span class="q-area">{s.who}</span><p class="q-note">{s.what}</p></li>)}
+      </ul>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band" id="score" aria-labelledby="haScore">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">How a score is built</p><h2 class="ed-h2" id="haScore">Every score can be taken apart.</h2></div>
+      <div class="ha-prose">
+        <p>A score runs from 0 to 100. No institution is expected to reach 100: the standards are set by research, not by whichever institution performs best in a given year.</p>
+        <p>Every score will be published with its parts, so an institution can see which measure moved which area. There is no opaque aggregation step. Without that, nobody could act on a score, and the index would become one more reputation instrument.</p>
+        <p>Excellence is measured against what students' starting conditions would have predicted. An institution that transforms its students' prospects is recognised ahead of one that only admits students who were already advantaged, so HEI does not reproduce the existing prestige order under a new name.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band-white" id="status" aria-labelledby="haStatus">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">Where HEI stands</p><h2 class="ed-h2" id="haStatus">The first rankings will be published in {HEI_FIRST_RANKINGS}.</h2></div></div>
+      <p class="ed-p ha-lead">Until then, the institutions listed on HEI pages form a working directory used to build and test the assessment. The directory is not a ranking and should not be cited as one.</p>
+      <ul class="ed-index">
+        <li class="ed-index-row">
+          <span class="ed-index-name">The framework</span>
+          <span class="ed-index-body">
+            <span class="ed-index-text">Version 1.0 is published and under academic advisory review; the critiques it draws will shape version 1.1. Comments are welcome from university and school leaders, auditors, education economists, and students and parents who have lived with the consequences of rankings.</span>
+          </span>
+          <span class="ed-index-meta"><span class="ed-status demonstrated">Published</span></span>
+        </li>
+        <li class="ed-index-row">
+          <span class="ed-index-name">The first rankings</span>
+          <span class="ed-index-body">
+            <span class="ed-index-text">The first HEI rankings of higher education institutions will be published in {HEI_FIRST_RANKINGS}, free to students, families and the public, with every score published with its parts.</span>
+            {record && <a class="ha-a" href={recordHref}>Read the announcement, {formatAnnouncementDate(record.published)}</a>}
+          </span>
+          <span class="ed-index-meta"><span class="ed-status announced">Announced</span></span>
+        </li>
+        <li class="ed-index-row">
+          <span class="ed-index-name">A guidance tool</span>
+          <span class="ed-index-body">
+            <span class="ed-index-text">The index's measures are also being developed into a tool that helps people and institutions choose by nature and by the resources they actually have. It has no release date; when one is decided, it will be published as an announcement.</span>
+            <span class="ha-users">{USERS.map((u) => <span><strong>{u.who}</strong>: {u.what}</span>)}</span>
+          </span>
+          <span class="ed-index-meta"><span class="ed-status investigating">In development</span></span>
+        </li>
+      </ul>
+      <p class="ed-small ha-dates">EduRankAI publishes a date only once it has been decided, as a dated announcement with its own page. <a class="ha-a" href="/announcements">All announcements</a></p>
+
+      {heiRoles.length > 0 && (
+        <div class="ha-roles">
+          <h3 class="ed-h3">Work on the index</h3>
+          <p class="ed-small">{heiTotalLabel} on the teams building it.</p>
+          <ul class="ha-role-list">
+            {heiRoles.map((r) => (
+              <li><a href={'/careers/' + r.slug}><span class="ha-role-t">{r.title}</span><span class="ha-role-m">{r.level} &middot; {r.department_name || r.department_id}</span></a></li>
+            ))}
+          </ul>
+          {heiTeams.teams.length > 0 && (
+            <p class="ha-teams">{heiTeams.teams.map((t) => <a href={'/careers/department/' + t.id}>{t.name}<span class="ed-mono">{t.openCount}</span></a>)}</p>
+          )}
+        </div>
+      )}
+
+      <div class="ed-cta ha-cta">
+        <a class="ed-btn" href="/hei#ranking">Explore institutions</a>
+        <a class="ed-btn ghost" href="/hei/v1">Read framework v1.0</a>
+        <a class="ed-btn ghost" href="mailto:hei@edurankai.in?subject=HEI%20methodology%20feedback">Send feedback on the methodology</a>
+        <a class="ed-btn ghost" href={heiTeamHref}>Join the HEI team</a>
+      </div>
+    </div>
+  </section>
+</div>
+</HeiShell>
+
+<style>
+  .ha-open { padding-top: clamp(28px, 4vw, 48px); padding-bottom: clamp(48px, 6vw, 88px); }
+  .ha-head { display: grid; gap: 40px; grid-template-columns: 1fr; align-items: end; }
+  @media (min-width: 1000px) { .ha-head { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(40px, 5vw, 88px); } }
+  .ha-title { max-width: 16ch; }
+  .ha-ledger dd { font-size: 0.94rem; }
+  .ha-a { color: var(--ed-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .ha-a:hover { color: var(--ed-signal-text, #b23c08); }
+  .ha-prose { max-width: 42rem; }
+  .ha-prose p { font-size: 1.02rem; line-height: 1.75; color: var(--ed-ink2); margin: 0 0 18px; }
+  .ha-prose p.ed-statement { color: var(--ed-ink); margin: 28px 0 0; font-size: clamp(1.3rem, 2.1vw, 1.75rem); }
+  .ha-lead { max-width: 46rem; margin-bottom: 26px; }
+  .ha-notes { margin-top: 30px; max-width: 60rem; }
+  .ha-formula { margin: 22px 0 22px; padding: 14px 16px; background: #fff; border-left: 2px solid var(--ed-signal); }
+  .ha-formula code { font-family: var(--ed-mono); font-size: 0.92rem; color: var(--ed-ink); overflow-wrap: anywhere; }
+  .ha-w { display: block; font-family: var(--ed-mono); font-size: 0.8125rem; font-weight: 400; color: var(--ed-mute); margin-top: 4px; }
+  .ha-table-wrap { overflow-x: auto; }
+  .ha-table { width: 100%; table-layout: fixed; border-collapse: collapse; border-top: 1px solid var(--ed-ink); font-size: 0.95rem; }
+  .ha-table col.c1 { width: 46%; }
+  @media (max-width: 560px) { .ha-table { font-size: 0.875rem; } .ha-table col.c1 { width: 40%; } .ha-mark { flex-wrap: wrap; gap: 4px 8px; font-size: 0.8125rem; } }
+  .ha-table thead th { text-align: left; font-size: 0.8125rem; font-weight: 500; color: var(--ed-mute); padding: 12px 16px 12px 0; border-bottom: 1px solid var(--ed-line); }
+  .ha-table tbody th { text-align: left; font-weight: 500; color: var(--ed-ink); padding: 13px 16px 13px 0; border-bottom: 1px solid var(--ed-line); }
+  .ha-table td { padding: 13px 16px 13px 0; border-bottom: 1px solid var(--ed-line); }
+  .ha-mark { display: inline-flex; align-items: center; gap: 8px; font-size: 0.875rem; color: var(--ed-ink2); }
+  .ha-mark svg { flex-shrink: 0; }
+  .ha-mark.full svg { color: var(--ed-ink); }
+  .ha-mark.partial svg { color: var(--ed-soft); }
+  .ha-mark.missing { color: var(--ed-mute); }
+  .ha-mark.missing svg { color: var(--ed-line2); }
+  .ha-users { display: grid; gap: 6px; margin-top: 8px; font-size: 0.92rem; line-height: 1.55; color: var(--ed-soft); }
+  .ha-users strong { color: var(--ed-ink); font-weight: 600; }
+  .ha-dates { margin: 22px 0 0; }
+  .ha-roles { margin-top: 48px; padding-top: 30px; border-top: 1px solid var(--ed-line); }
+  .ha-roles .ed-h3 { margin: 0 0 4px; }
+  .ha-role-list { list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--ed-ink); max-width: 52rem; }
+  .ha-role-list a { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 14px 0; border-bottom: 1px solid var(--ed-line); text-decoration: none; color: var(--ed-ink); }
+  .ha-role-list a:hover .ha-role-t { text-decoration: underline; text-underline-offset: 3px; }
+  .ha-role-t { font-weight: 600; }
+  .ha-role-m { font-size: 0.875rem; color: var(--ed-mute); }
+  .ha-teams { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+  .ha-teams a { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--ed-line2); border-radius: 999px; padding: 6px 14px; font-size: 0.85rem; color: var(--ed-ink2); text-decoration: none; }
+  .ha-teams a:hover { border-color: var(--ed-ink); color: var(--ed-ink); }
+  .ha-teams .ed-mono { font-size: 0.75rem; color: var(--ed-mute); }
+  .ha-cta { margin-top: 40px; flex-wrap: wrap; }
+</style>
