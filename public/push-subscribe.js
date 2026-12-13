@@ -87,6 +87,17 @@
 
     if (!opts.autoPrompt) return;
 
+    // Never ask a visitor who is reading the public site. A permission prompt on arrival, before
+    // the visitor has done anything, interrupts reading and is refused by most people who see it.
+    // Only someone signed in (the era_in hint cookie) and inside their own workspace has anything
+    // to be notified about.
+    try {
+      var signedIn = /(?:^|;\s*)era_in=(a|s)(?:;|$)/.test(document.cookie);
+      var p = location.pathname || '';
+      var inWorkspace = p.indexOf('/portal') === 0 || p.indexOf('/admin') === 0;
+      if (!signedIn || !inWorkspace) return;
+    } catch (_) { return; }
+
     // Only prompt ONCE per device per browser-session — never nag.
     var key = 'edurankai_push_prompted_v1';
     try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (_) {}

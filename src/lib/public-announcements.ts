@@ -7,21 +7,29 @@
 //
 // WHY THIS REPLACES PUBLIC ROADMAPS. A roadmap on a public page reads as a list of intentions with
 // percentages beside them. An announcement is a dated statement with its own permanent URL: it says
-// what was decided, what it means, and what it does not mean. Internal milestones and completion
-// figures stay in the admin and research environments.
+// what was decided, what it means, and what it does not mean.
+//
+// AN OFFICIAL RECORD, NOT A WEB PAGE. Every announcement has:
+//  - a permanent identifier (ERA-PUB-yyyy-nnn) and a permanent slug, never changed or reused;
+//  - numbered versions. The text of every released version is preserved: the current text lives in
+//    the entry, every earlier text in public-announcements-archive.ts, and each version's SHA-256
+//    is recorded below. public-announcements.test.ts recomputes every hash, so a released text that
+//    is edited without a new version fails the build. A correction is a new version with a note;
+//  - a canonical plain-text record (canonicalRecord) served at /announcements/<slug>/record-v<n>.txt,
+//    whose SHA-256 anyone can check against the hash printed on the page. The hash shows the text is
+//    the one released; it says nothing about whether a claim in it is right.
+//  - a withdrawal state. A withdrawn record is never deleted: it stays at its address with a notice.
 //
 // EDITORIAL RULES (enforced by public-announcements.test.ts):
-//  - Every entry has a permanent slug. A slug is never changed or reused once published; a mistake
-//    is fixed with a dated entry in `corrections`, which the page prints.
 //  - An entry dated in the future is SCHEDULED: no listing or page shows it until that date.
-//  - Every entry names the photograph that illustrates it (src/data/editorial-images.ts) and links
-//    only to pages that exist.
+//  - Every entry links only to pages that exist, and every photograph comes from the register in
+//    src/data/editorial-images.ts.
 //  - Nothing here states a number, a capability or a date that has not been decided. Confidential
 //    technical detail (architectures, model sizes, training data, results) is never published here.
 //
 // Drafting, review and approval: an entry reaches the site only when the change that adds it is
-// reviewed and merged, so its whole history (who wrote it, who approved it, every correction) is
-// the repository's history.
+// reviewed and merged, so its whole history (who wrote it, who approved it, every revision) is
+// the repository's history as well as the version list below.
 
 import type { EditorialImageKey } from '@/data/editorial-images';
 
@@ -40,38 +48,69 @@ export const ANNOUNCEMENT_CATEGORIES = [
 
 export type AnnouncementCategory = (typeof ANNOUNCEMENT_CATEGORIES)[number]['id'];
 
+/** The permanent address prefix written into every record. It is part of the hashed text, so it
+ *  never changes, even if the site's preferred host does: the apex domain redirects to the site. */
+export const RECORD_BASE = 'https://edurankai.in';
+
 export interface AnnouncementSection {
   heading: string;
   paragraphs: string[];
   list?: string[];
 }
 
-export interface PublicAnnouncement {
+/** The text that is versioned and hashed. */
+export interface AnnouncementContent {
+  title: string;
+  dek: string;
+  facts: { label: string; value: string }[];
+  sections: AnnouncementSection[];
+}
+
+export interface PublicationVersion {
+  version: number;
+  /** YYYY-MM-DD the version was released. */
+  date: string;
+  /** What changed. Version 1 says "Original publication." */
+  note: string;
+  /** SHA-256 (hex) of canonicalRecord() for this version. */
+  sha256: string;
+}
+
+/** The cover a publication is shown with. 'photo' uses the entry's register photograph. */
+export type CoverKind = 'ananta' | 'evs' | 'hei' | 'document';
+
+export interface PublicAnnouncement extends AnnouncementContent {
+  /** Permanent identifier, ERA-PUB-yyyy-nnn. */
+  id: string;
   slug: string;
   category: AnnouncementCategory;
   /** The programme or subject, printed above the title. */
   kicker: string;
-  title: string;
-  /** One or two sentences: the whole announcement for someone who reads nothing else. */
-  dek: string;
-  /** Publication date, YYYY-MM-DD. A future date schedules the entry. */
+  /** Who issues the record. */
+  issuedBy: string;
+  /** First publication date, YYYY-MM-DD. A future date schedules the entry. */
   published: string;
-  updated?: string;
-  image: EditorialImageKey;
-  facts: { label: string; value: string }[];
-  sections: AnnouncementSection[];
+  cover: CoverKind;
+  /** A register photograph, where the cover uses one. */
+  image?: EditorialImageKey;
   related: { label: string; href: string; note: string }[];
-  corrections: { date: string; note: string }[];
+  /** Every released version, oldest first; the last is the current text above. */
+  versions: PublicationVersion[];
+  /** Set only if the record is withdrawn. It then stays at its address with this notice. */
+  withdrawn?: { date: string; reason: string };
 }
 
 export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
   {
+    id: 'ERA-PUB-2026-001',
     slug: 'hei-inaugural-rankings-july-2027',
     category: 'institutional',
     kicker: 'Holistic Education Index',
+    issuedBy: 'EduRankAI',
     title: 'The first EduRankAI rankings of higher education institutions will be published in July 2027',
     dek: 'The Holistic Education Index (HEI) will publish its first rankings of higher education institutions in July 2027. Until then, the institutions shown on HEI pages form a working directory, not a ranking.',
     published: '2026-12-13',
+    cover: 'hei',
     image: 'hei-chandigarh',
     facts: [
       { label: 'First publication', value: 'July 2027' },
@@ -126,28 +165,31 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
       { label: 'Methodology and rationale', href: '/ecosystem/hei', note: 'What HEI measures, and why existing rankings leave it out.' },
       { label: 'Register an institution', href: '/hei/register', note: 'For higher education institutions taking part.' },
     ],
-    corrections: [],
+    versions: [
+      { version: 1, date: '2026-12-13', note: 'Original publication.', sha256: '9c1d93b7546c2ad2741773d97cecbb0d4157d9d13f245d94aa96988a628705dc' },
+    ],
   },
   {
+    id: 'ERA-PUB-2026-002',
     slug: 'ananta-first-model-september-2027',
     category: 'research',
     kicker: 'ANANTA',
+    issuedBy: 'EduRankAI',
     title: 'The first ANANTA model is planned for release by September 2027',
     dek: 'ANANTA is EduRankAI\'s foundation model research programme. Its first model is planned for release by September 2027. EVS, the existing experimental model programme, continues to develop the capabilities that contribute to it.',
     published: '2026-12-13',
-    image: 'blackboard',
+    cover: 'ananta',
     facts: [
       { label: 'First model', value: 'Planned for release by September 2027' },
       { label: 'Experimental programme', value: 'EVS, in progress now' },
-      { label: 'Research questions', value: 'Published on the research page' },
+      { label: 'Research questions', value: 'Published on the ANANTA programme page' },
       { label: 'Not covered here', value: 'Architecture, size, training data and evaluation results' },
     ],
     sections: [
       {
-        heading: 'The question behind ANANTA',
+        heading: 'The questions behind ANANTA',
         paragraphs: [
-          'A child at a blackboard learns arithmetic from a handful of worked examples and a teacher who explains why they work. The most capable language models learn from very large volumes of text. The distance between those two ways of learning is the question EduRankAI\'s research is organised around.',
-          'The research programme has published the questions it is working on:',
+          'ANANTA studies how a model can learn, reason and generalise more like a careful human learner: from fewer, better-structured examples, with reasoning as its primary operation, and with knowledge it can revise as it learns more. The programme has published the questions it is working on:',
         ],
         list: [
           'Can a model learn a subject from one well-written textbook, rather than from vast quantities of text?',
@@ -158,9 +200,9 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
         ],
       },
       {
-        heading: 'Why education is where it is tested',
+        heading: 'Where it is evaluated',
         paragraphs: [
-          'Learning is where intelligence is most visible and most testable. To explain a concept to one particular learner, at that learner\'s pace and starting from what they already know, a model has to represent the subject, the learner and the gap between them. That is why EduRankAI develops and evaluates its models in education first.',
+          'ANANTA models are evaluated on reasoning across domains, including mathematics, the sciences, language and education. Education is one of those domains rather than the whole of the programme: explaining a concept to a particular learner, from what that learner already knows, is a demanding test of whether a model represents a subject or only reproduces text about it.',
         ],
       },
       {
@@ -173,15 +215,19 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
       {
         heading: 'What this announcement does not cover',
         paragraphs: [
-          'This announcement does not describe ANANTA\'s architecture, size, training data or evaluation results. That information is confidential research and is not published here.',
+          'This announcement does not describe ANANTA\'s architecture, size, training data or evaluation results. That information is confidential research and is not published here. Results will be published with the evaluation that produced them.',
         ],
       },
     ],
     related: [
-      { label: 'The research programme', href: '/research', note: 'The thesis, the architectural principles and the open questions.' },
+      { label: 'The ANANTA programme', href: '/research/ananta', note: 'Purpose, research questions, evaluation and governance.' },
+      { label: 'EVS, the experimental programme', href: '/research/evs', note: 'Where architectures and learning methods are tested first.' },
       { label: 'Research careers', href: '/careers', note: 'Open research and engineering roles.' },
     ],
-    corrections: [],
+    versions: [
+      { version: 1, date: '2026-12-13', note: 'Original publication.', sha256: '820d431034384681821e5290bb92238aa9633c29866ed4564f5cc1748fa51b98' },
+      { version: 2, date: '2026-12-13', note: 'Revised on the day of publication. The opening analogy was replaced by a statement of what the programme studies; the section on education now describes evaluation across domains, of which education is one; links to the ANANTA and EVS programme pages were added. The facts announced are unchanged.', sha256: '36e8d438fb7dcccf823ade8154f73109dbe5aaf7ec1d1db43d673a28618032ef' },
+    ],
   },
 ];
 
@@ -195,7 +241,7 @@ export function publishedAnnouncements(now: Date = new Date()): PublicAnnounceme
   const today = todayInIndia(now);
   return PUBLIC_ANNOUNCEMENTS.filter((a) => a.published <= today)
     .slice()
-    .sort((a, b) => (a.published < b.published ? 1 : a.published > b.published ? -1 : 0));
+    .sort((a, b) => (a.published < b.published ? 1 : a.published > b.published ? -1 : a.id < b.id ? 1 : -1));
 }
 
 export function announcementBySlug(slug: unknown, now: Date = new Date()): PublicAnnouncement | null {
@@ -222,10 +268,73 @@ export function otherAnnouncements(a: PublicAnnouncement, n = 3, now: Date = new
   return publishedAnnouncements(now).filter((x) => x.slug !== a.slug).slice(0, n);
 }
 
+export function currentVersion(a: PublicAnnouncement): PublicationVersion {
+  return a.versions[a.versions.length - 1];
+}
+
+/** The date of the latest version, for "updated" metadata. */
+export function lastUpdated(a: PublicAnnouncement): string {
+  return currentVersion(a).date;
+}
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 /** "12 December 2026". */
 export function formatAnnouncementDate(iso: string): string {
   const [y, m, d] = iso.split('-').map((x) => Number(x));
   return d + ' ' + MONTHS[m - 1] + ' ' + y;
+}
+
+/**
+ * The canonical plain-text record of one version: what is hashed, and what is served at
+ * /announcements/<slug>/record-v<n>.txt. Deterministic: LF line endings, one trailing newline.
+ * Changing this function changes every hash, so it is frozen; extend records by adding versions.
+ */
+export function canonicalRecord(a: PublicAnnouncement, v: PublicationVersion, content: AnnouncementContent): string {
+  const out: string[] = [
+    'EduRankAI official record',
+    'Identifier: ' + a.id,
+    'Version: ' + v.version,
+    'Version date: ' + v.date,
+    'First published: ' + a.published,
+    'Category: ' + categoryLabel(a.category),
+    'Issued by: ' + a.issuedBy,
+    'Permanent address: ' + RECORD_BASE + '/announcements/' + a.slug,
+  ];
+  if (v.version > 1) out.push('Change note: ' + v.note);
+  out.push('', content.title, '', content.dek, '', 'Key facts');
+  for (const f of content.facts) out.push('- ' + f.label + ': ' + f.value);
+  for (const s of content.sections) {
+    out.push('', s.heading);
+    for (const p of s.paragraphs) out.push('', p);
+    if (s.list && s.list.length) { out.push(''); for (const li of s.list) out.push('- ' + li); }
+  }
+  return out.join('\n') + '\n';
+}
+
+/** The current text of an entry, in the shape that is versioned. */
+export function currentContent(a: PublicAnnouncement): AnnouncementContent {
+  return { title: a.title, dek: a.dek, facts: a.facts, sections: a.sections };
+}
+
+/** "EduRankAI (2026). Title (ERA-PUB-2026-002, version 2). https://..." */
+export function citationText(a: PublicAnnouncement): string {
+  const v = currentVersion(a);
+  return 'EduRankAI (' + a.published.slice(0, 4) + '). ' + a.title + ' (' + a.id + ', version ' + v.version + ', ' + formatAnnouncementDate(v.date) + '). ' + RECORD_BASE + '/announcements/' + a.slug;
+}
+
+export function citationBibtex(a: PublicAnnouncement): string {
+  const v = currentVersion(a);
+  const key = 'edurankai' + a.id.replace(/[^0-9]/g, '');
+  const month = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][Number(a.published.slice(5, 7)) - 1];
+  return [
+    '@misc{' + key + ',',
+    '  author = {{EduRankAI}},',
+    '  title = {' + a.title + '},',
+    '  year = {' + a.published.slice(0, 4) + '},',
+    '  month = ' + month + ',',
+    '  howpublished = {Official record ' + a.id + ', version ' + v.version + '},',
+    '  url = {' + RECORD_BASE + '/announcements/' + a.slug + '}',
+    '}',
+  ].join('\n');
 }

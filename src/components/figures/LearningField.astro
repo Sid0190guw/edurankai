@@ -1,0 +1,279 @@
+---
+// Figure: a small neural network learning to separate two interleaved spirals, trained in the
+// visitor's browser. Nothing is pre-computed: the weights start random and every frame is real
+// gradient descent. 200 points train the network; 100 more are held out and only ever evaluated, so
+// the "held-out accuracy" readout is a live measurement of generalisation, not a decoration.
+//
+// Cost: ~4 KB of script, idle until the page has painted, paused when scrolled away or when the tab
+// is hidden, stopped once converged. With reduced motion it trains without animating and draws the
+// result once.
+interface Props { id?: string; caption?: boolean; label?: string }
+const { id = 'lf', caption = true, label = 'Fig. 1' } = Astro.props;
+---
+<figure class="lf ed-fig" data-lf id={id}>
+  <div class="lf-stage">
+    <canvas class="lf-canvas" role="img" aria-label="A square field divided into two coloured regions by a boundary that a neural network is learning. Two interleaved spirals of points, one orange and one blue, are being separated."></canvas>
+    <noscript><p class="lf-nojs">This figure trains a small neural network in your browser, and needs JavaScript to run.</p></noscript>
+  </div>
+  <div class="lf-bar">
+    <p class="lf-read" aria-hidden="true">
+      <span><i>Step</i> <b data-lf-step>0</b></span>
+      <span><i>Loss</i> <b data-lf-loss>-</b></span>
+      <span><i>Training accuracy</i> <b data-lf-train>-</b></span>
+      <span><i>Held-out accuracy</i> <b data-lf-test>-</b></span>
+    </p>
+    <div class="lf-ctl">
+      <button type="button" data-lf-toggle>Pause</button>
+      <button type="button" data-lf-reset>Train again</button>
+    </div>
+  </div>
+  <p class="ed-sr" aria-live="polite" data-lf-status></p>
+  {caption && (
+    <figcaption>
+      <b>{label}</b>A network with two hidden layers of 16 units learns to separate two interleaved spirals, in your browser, as you read. Filled points train it; ringed points are held out and only tested, so held-out accuracy measures how well what it learned generalises. Nothing here is pre-computed.
+    </figcaption>
+  )}
+</figure>
+
+<script>
+  type Rand = () => number;
+  const mulberry32 = (a: number): Rand => () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const H1 = 16, H2 = 16;
+  // Parameter layout in one array: W1 (H1x2), b1, W2 (H2xH1), b2, W3 (H2), b3.
+  const oW1 = 0, ob1 = oW1 + H1 * 2, oW2 = ob1 + H1, ob2 = oW2 + H2 * H1, oW3 = ob2 + H2, ob3 = oW3 + H2, NP = ob3 + 1;
+
+  function spirals(n: number, noise: number, rand: Rand, phase: number) {
+    const xs: number[] = [], ys: number[] = [], cs: number[] = [];
+    for (let c = 0; c < 2; c++) {
+      for (let i = 0; i < n; i++) {
+        const r = (i / n) * 5;
+        const t = (1.75 * i / n) * 2 * Math.PI + c * Math.PI + phase;
+        xs.push((r * Math.sin(t) + (rand() * 2 - 1) * noise) / 6);
+        ys.push((r * Math.cos(t) + (rand() * 2 - 1) * noise) / 6);
+        cs.push(c);
+      }
+    }
+    return { xs, ys, cs };
+  }
+
+  function init(rand: Rand) {
+    const P = new Float64Array(NP);
+    const fill = (o: number, len: number, fin: number, fout: number) => {
+      const a = Math.sqrt(6 / (fin + fout));
+      for (let i = 0; i < len; i++) P[o + i] = (rand() * 2 - 1) * a;
+    };
+    fill(oW1, H1 * 2, 2, H1); fill(oW2, H2 * H1, H1, H2); fill(oW3, H2, H2, 1);
+    return P;
+  }
+
+  const a1 = new Float64Array(H1), a2 = new Float64Array(H2), d2 = new Float64Array(H2);
+  function predict(P: Float64Array, x0: number, x1: number) {
+    for (let j = 0; j < H1; j++) a1[j] = Math.tanh(P[oW1 + j * 2] * x0 + P[oW1 + j * 2 + 1] * x1 + P[ob1 + j]);
+    let o = P[ob3];
+    for (let k = 0; k < H2; k++) {
+      let s = P[ob2 + k];
+      const row = oW2 + k * H1;
+      for (let j = 0; j < H1; j++) s += P[row + j] * a1[j];
+      a2[k] = Math.tanh(s);
+      o += P[oW3 + k] * a2[k];
+    }
+    return 1 / (1 + Math.exp(-o));
+  }
+
+  function setup(fig: HTMLElement) {
+    const canvas = fig.querySelector('canvas') as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const $ = (s: string) => fig.querySelector(s) as HTMLElement;
+    const elStep = $('[data-lf-step]'), elLoss = $('[data-lf-loss]'), elTrain = $('[data-lf-train]'), elTest = $('[data-lf-test]');
+    const btnToggle = $('[data-lf-toggle]') as HTMLButtonElement, btnReset = $('[data-lf-reset]') as HTMLButtonElement;
+    const status = $('[data-lf-status]');
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const G = 60;
+    const field = document.createElement('canvas'); field.width = G; field.height = G;
+    const fctx = field.getContext('2d')!;
+    const img = fctx.createImageData(G, G);
+    // Paper-tinted ends of the field: warm for one class, cool for the other.
+    const CA = [250, 221, 204], CB = [214, 227, 242], MID = [247, 246, 242];
+
+    let seed = 7, P = init(mulberry32(seed)), G1 = new Float64Array(NP), M = new Float64Array(NP), V = new Float64Array(NP);
+    let train = spirals(100, 0.25, mulberry32(101), 0), test = spirals(50, 0.25, mulberry32(202), 0.06);
+    let step = 0, loss = 0, accTrain = 0, accTest = 0, running = !reduce, visible = true, done = false, frame = 0, raf = 0;
+    const MAX_STEPS = 3500, LR = 0.012, B1 = 0.9, B2 = 0.999;
+
+    function trainStep() {
+      G1.fill(0);
+      const n = train.xs.length;
+      let L = 0, ok = 0;
+      for (let i = 0; i < n; i++) {
+        const x0 = train.xs[i], x1 = train.ys[i], y = train.cs[i];
+        const p = predict(P, x0, x1);
+        L += -(y * Math.log(p + 1e-9) + (1 - y) * Math.log(1 - p + 1e-9));
+        if ((p > 0.5 ? 1 : 0) === y) ok++;
+        const dO = p - y;
+        G1[ob3] += dO;
+        for (let k = 0; k < H2; k++) {
+          G1[oW3 + k] += dO * a2[k];
+          d2[k] = dO * P[oW3 + k] * (1 - a2[k] * a2[k]);
+          G1[ob2 + k] += d2[k];
+          const row = oW2 + k * H1;
+          for (let j = 0; j < H1; j++) G1[row + j] += d2[k] * a1[j];
+        }
+        for (let j = 0; j < H1; j++) {
+          let s = 0;
+          for (let k = 0; k < H2; k++) s += d2[k] * P[oW2 + k * H1 + j];
+          const d1 = s * (1 - a1[j] * a1[j]);
+          G1[ob1 + j] += d1; G1[oW1 + j * 2] += d1 * x0; G1[oW1 + j * 2 + 1] += d1 * x1;
+        }
+      }
+      step++;
+      const c1 = 1 - Math.pow(B1, step), c2 = 1 - Math.pow(B2, step);
+      for (let i = 0; i < NP; i++) {
+        const g = G1[i] / n;
+        M[i] = B1 * M[i] + (1 - B1) * g;
+        V[i] = B2 * V[i] + (1 - B2) * g * g;
+        P[i] -= LR * (M[i] / c1) / (Math.sqrt(V[i] / c2) + 1e-8);
+      }
+      loss = L / n; accTrain = ok / n;
+    }
+
+    function evalTest() {
+      let ok = 0;
+      for (let i = 0; i < test.xs.length; i++) if ((predict(P, test.xs[i], test.ys[i]) > 0.5 ? 1 : 0) === test.cs[i]) ok++;
+      accTest = ok / test.xs.length;
+    }
+
+    function size() {
+      const w = canvas.clientWidth || 480, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(w * dpr);
+    }
+
+    function draw() {
+      const W = canvas.width, H = canvas.height;
+      for (let gy = 0; gy < G; gy++) {
+        for (let gx = 0; gx < G; gx++) {
+          const p = predict(P, (gx + 0.5) / G * 2 - 1, 1 - (gy + 0.5) / G * 2);
+          const t = Math.abs(p - 0.5) * 2;
+          const C = p > 0.5 ? CA : CB;
+          const edge = t < 0.08 ? 0.82 : 1;
+          const o = (gy * G + gx) * 4;
+          img.data[o] = (MID[0] + (C[0] - MID[0]) * t) * edge;
+          img.data[o + 1] = (MID[1] + (C[1] - MID[1]) * t) * edge;
+          img.data[o + 2] = (MID[2] + (C[2] - MID[2]) * t) * edge;
+          img.data[o + 3] = 255;
+        }
+      }
+      fctx.putImageData(img, 0, 0);
+      ctx!.imageSmoothingEnabled = true;
+      ctx!.drawImage(field, 0, 0, W, H);
+      const r = Math.max(2.6, W / 150);
+      const px = (x: number) => (x + 1) / 2 * W, py = (y: number) => (1 - y) / 2 * H;
+      ctx!.lineWidth = Math.max(1, W / 420);
+      for (let i = 0; i < train.xs.length; i++) {
+        ctx!.beginPath(); ctx!.arc(px(train.xs[i]), py(train.ys[i]), r, 0, Math.PI * 2);
+        ctx!.fillStyle = train.cs[i] ? '#d9480f' : '#1d4e89'; ctx!.fill();
+        ctx!.strokeStyle = 'rgba(255,255,255,0.85)'; ctx!.stroke();
+      }
+      ctx!.lineWidth = Math.max(1.2, W / 300);
+      for (let i = 0; i < test.xs.length; i++) {
+        ctx!.beginPath(); ctx!.arc(px(test.xs[i]), py(test.ys[i]), r * 1.05, 0, Math.PI * 2);
+        ctx!.strokeStyle = test.cs[i] ? '#d9480f' : '#1d4e89'; ctx!.stroke();
+      }
+      const pct = (v: number) => (v * 100).toFixed(1) + '%';
+      elStep.textContent = step.toLocaleString('en-IN');
+      elLoss.textContent = step ? loss.toFixed(3) : '-';
+      elTrain.textContent = step ? pct(accTrain) : '-';
+      elTest.textContent = step ? pct(accTest) : '-';
+    }
+
+    function finish() {
+      done = true; running = false; evalTest(); draw();
+      btnToggle.disabled = true; btnToggle.textContent = 'Finished';
+      status.textContent = 'Training finished at step ' + step + '. Training accuracy ' + (accTrain * 100).toFixed(1) + ' per cent, held-out accuracy ' + (accTest * 100).toFixed(1) + ' per cent.';
+    }
+
+    function converged() { return step >= MAX_STEPS || (accTrain === 1 && loss < 0.025); }
+
+    function tick() {
+      raf = 0;
+      if (!running || !visible || document.hidden || done) return;
+      const t0 = performance.now();
+      let n = 0;
+      while (n < 60 && performance.now() - t0 < 7) { trainStep(); n++; if (converged()) break; }
+      frame++;
+      if (frame % 3 === 0) evalTest();
+      if (converged()) { finish(); return; }
+      if (frame % 2 === 0) draw();
+      raf = requestAnimationFrame(tick);
+    }
+    function kick() { if (!raf && running && !done) raf = requestAnimationFrame(tick); }
+
+    // Reduced motion: train in idle chunks without animating, then draw once.
+    function trainQuietly() {
+      const chunk = () => {
+        const t0 = performance.now();
+        while (performance.now() - t0 < 12) { trainStep(); if (converged()) { finish(); return; } }
+        setTimeout(chunk, 0);
+      };
+      chunk();
+    }
+
+    function reset() {
+      seed++;
+      const r = mulberry32(seed * 7919);
+      P = init(r); G1 = new Float64Array(NP); M = new Float64Array(NP); V = new Float64Array(NP);
+      const phase = (seed % 5) * 0.35;
+      train = spirals(100, 0.25, mulberry32(seed * 31 + 1), phase); test = spirals(50, 0.25, mulberry32(seed * 31 + 2), phase + 0.06);
+      step = 0; loss = 0; accTrain = 0; accTest = 0; done = false; frame = 0;
+      btnToggle.disabled = false; btnToggle.textContent = reduce ? 'Pause' : 'Pause';
+      status.textContent = 'Training again from new random weights.';
+      draw();
+      if (reduce) { trainQuietly(); } else { running = true; kick(); }
+    }
+
+    btnToggle.addEventListener('click', () => {
+      if (done) return;
+      running = !running;
+      btnToggle.textContent = running ? 'Pause' : 'Resume';
+      if (running) kick();
+    });
+    btnReset.addEventListener('click', reset);
+    if (reduce) btnToggle.hidden = true;
+
+    size(); draw();
+    if ('ResizeObserver' in window) new ResizeObserver(() => { size(); draw(); }).observe(canvas);
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver((es) => { visible = es[0].isIntersecting; if (visible) kick(); }, { threshold: 0.05 }).observe(fig);
+    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
+
+    const start = () => { if (reduce) trainQuietly(); else kick(); };
+    const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void, o?: { timeout: number }) => void);
+    if (ric) ric(start, { timeout: 1200 }); else setTimeout(start, 400);
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-lf]').forEach(setup);
+</script>
+
+<style>
+  .lf { position: relative; }
+  .lf-stage { position: relative; background: #f7f6f2; border: 1px solid rgba(18, 18, 17, 0.14); }
+  .lf-canvas { display: block; width: 100%; aspect-ratio: 1 / 1; height: auto; }
+  .lf-nojs { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; font-size: 0.875rem; color: #4c4943; margin: 0; }
+  .lf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 10px 0 0; border-bottom: 1px solid rgba(18, 18, 17, 0.12); padding-bottom: 10px; }
+  .lf-read { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 0.75rem; color: #4c4943; font-variant-numeric: tabular-nums; }
+  .lf-read i { font-style: normal; color: #7a756c; }
+  .lf-read b { font-weight: 500; color: #121211; }
+  .lf-ctl { display: flex; gap: 6px; }
+  .lf-ctl button { font: inherit; font-family: 'Geist', system-ui, sans-serif; font-size: 0.8125rem; font-weight: 500; min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(18, 18, 17, 0.22); background: #fff; color: #121211; cursor: pointer; }
+  .lf-ctl button:hover { border-color: #121211; }
+  .lf-ctl button[disabled] { opacity: 0.55; cursor: default; }
+  .lf-ctl button:focus-visible { outline: 2px solid #ff4f00; outline-offset: 2px; }
+</style>

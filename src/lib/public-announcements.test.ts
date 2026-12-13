@@ -1,26 +1,29 @@
-// The editorial rules for public announcements and the photograph library, as tests. Each rule here
-// is one a person would otherwise have to remember when adding an announcement or a photograph.
+// The editorial and integrity rules for EduRankAI's official records, and for the photograph
+// library, as tests. Each rule here is one a person would otherwise have to remember when adding or
+// revising a record.
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   PUBLIC_ANNOUNCEMENTS, ANNOUNCEMENT_CATEGORIES, publishedAnnouncements, announcementBySlug,
   categoriesInUse, otherAnnouncements, formatAnnouncementDate, todayInIndia, isAnnouncementCategory,
-  type PublicAnnouncement,
+  canonicalRecord, currentVersion, citationText, citationBibtex, RECORD_BASE,
+  type PublicAnnouncement, type AnnouncementContent,
 } from './public-announcements';
+import { ARCHIVED_VERSIONS } from './public-announcements-archive';
+import { versionContent, versionRecord, recordJson, recordOgImage, coverCaption } from './publication-records';
 import { EDITORIAL_IMAGES, ALL_EDITORIAL_IMAGES, IMAGE_WIDTHS, imageSrc } from '@/data/editorial-images';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isRealDate = (d: string) => ISO_DATE.test(d) && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) === d;
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
-// Every string a reader sees in one announcement.
+// Every string a reader sees in one version of a record.
+function contentText(c: AnnouncementContent): string[] {
+  return [c.title, c.dek, ...c.facts.flatMap((f) => [f.label, f.value]), ...c.sections.flatMap((s) => [s.heading, ...s.paragraphs, ...(s.list || [])])];
+}
 function textOf(a: PublicAnnouncement): string[] {
-  return [
-    a.kicker, a.title, a.dek,
-    ...a.facts.flatMap((f) => [f.label, f.value]),
-    ...a.sections.flatMap((s) => [s.heading, ...s.paragraphs, ...(s.list || [])]),
-    ...a.related.flatMap((r) => [r.label, r.note]),
-    ...a.corrections.map((c) => c.note),
-  ];
+  return [a.kicker, ...contentText(a), ...a.related.flatMap((r) => [r.label, r.note]), ...a.versions.map((v) => v.note), ...(a.withdrawn ? [a.withdrawn.reason] : [])];
 }
 
 // The page file that serves an internal path, if any. Covers plain pages, index pages and a
@@ -38,18 +41,27 @@ function pageExists(href: string): boolean {
 const ARROWS = new RegExp('[' + String.fromCharCode(0x2190) + '-' + String.fromCharCode(0x21ff) + ']');
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F000}-\u{1F2FF}\u{FE0F}]/u;
 // Words that turn a dated statement into a promotion, a roadmap or a claim nobody can check.
+// A record announces decisions; the long-term objective is stated on the research pages, not here.
 const OVERCLAIM = /guarantee|world'?s first|revolutionar|game[- ]chang|cutting[- ]edge|superintelligen|\bASI\b|\bAGI\b|roadmap|\b\d+\s*%|per ?cent\b/i;
 // Real companies are never named in public copy. The ones most likely to be reached for when
 // writing about consulting, rankings or models.
 const COMPANY = /\b(McKinsey|Deloitte|IBM|Accenture|Google|Microsoft|OpenAI|Anthropic|Meta|Amazon|Coursera|Udemy|edX|Infosys|TCS|Wipro|QS|Times Higher Education|NIRF)\b/;
+// A claim that superintelligence, or general intelligence, exists or has been reached.
+const ACHIEVED = /(achiev|reach|attain|built|deliver|launch|releas)\w*\s+(artificial\s+)?(superintelligen|general intelligence|\bASI\b|\bAGI\b)|(superintelligen\w*|\bASI\b|\bAGI\b)\s+(is|are|has been|have been)\s+(here|achieved|available|built|live|real)|first\s+(ASI|AGI|superintelligen)/i;
 
-describe('public announcements', () => {
-  it('have unique, permanent-looking slugs', () => {
+describe('official records', () => {
+  it('have unique, permanent-looking slugs and identifiers', () => {
     const slugs = PUBLIC_ANNOUNCEMENTS.map((a) => a.slug);
+    const ids = PUBLIC_ANNOUNCEMENTS.map((a) => a.id);
     expect(new Set(slugs).size).toBe(slugs.length);
-    for (const s of slugs) {
-      expect(s, s).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-      expect(s.length, s).toBeLessThanOrEqual(80);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const a of PUBLIC_ANNOUNCEMENTS) {
+      expect(a.slug, a.slug).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      expect(a.slug.length, a.slug).toBeLessThanOrEqual(80);
+      expect(a.id, a.slug).toMatch(/^ERA-PUB-\d{4}-\d{3}$/);
+      // The year in the identifier is the year of first publication.
+      expect(a.id.slice(8, 12), a.slug).toBe(a.published.slice(0, 4));
+      expect(a.issuedBy.trim().length, a.slug).toBeGreaterThan(0);
     }
   });
 
@@ -59,26 +71,89 @@ describe('public announcements', () => {
     expect(isAnnouncementCategory('roadmap')).toBe(false);
   });
 
-  it('carry real dates, and nothing is updated or corrected before it was published', () => {
+  it('number their versions from 1 without gaps, dated on or after publication and never backwards', () => {
     for (const a of PUBLIC_ANNOUNCEMENTS) {
       expect(isRealDate(a.published), a.slug).toBe(true);
-      if (a.updated) {
-        expect(isRealDate(a.updated), a.slug).toBe(true);
-        expect(a.updated >= a.published, a.slug).toBe(true);
-      }
-      for (const c of a.corrections) {
-        expect(isRealDate(c.date), a.slug).toBe(true);
-        expect(c.date >= a.published, a.slug).toBe(true);
-        expect(c.note.trim().length, a.slug).toBeGreaterThan(0);
+      expect(a.versions.length, a.slug).toBeGreaterThan(0);
+      a.versions.forEach((v, i) => {
+        expect(v.version, a.slug).toBe(i + 1);
+        expect(isRealDate(v.date), a.slug + ' v' + v.version).toBe(true);
+        expect(v.date >= a.published, a.slug + ' v' + v.version).toBe(true);
+        if (i > 0) expect(v.date >= a.versions[i - 1].date, a.slug + ' v' + v.version).toBe(true);
+        expect(v.note.trim().length, a.slug + ' v' + v.version).toBeGreaterThan(0);
+        expect(v.sha256, a.slug + ' v' + v.version).toMatch(/^[0-9a-f]{64}$/);
+      });
+      expect(a.versions[0].note).toBe('Original publication.');
+      if (a.withdrawn) {
+        expect(isRealDate(a.withdrawn.date), a.slug).toBe(true);
+        expect(a.withdrawn.date >= a.published, a.slug).toBe(true);
+        expect(a.withdrawn.reason.trim().length, a.slug).toBeGreaterThan(10);
       }
     }
   });
 
-  it('are illustrated by a photograph that exists, at every width, with a share preview', () => {
+  it('keep the text of every released version, and every published SHA-256 matches its text', () => {
+    // A released text edited without a new version fails here: its hash no longer matches.
     for (const a of PUBLIC_ANNOUNCEMENTS) {
-      expect(EDITORIAL_IMAGES[a.image], a.slug).toBeTruthy();
-      for (const w of IMAGE_WIDTHS) expect(existsSync('public' + imageSrc(a.image, w)), a.slug + ' ' + w).toBe(true);
-      expect(existsSync('public/images/editorial/og/' + a.image + '.jpg'), a.slug + ' share preview').toBe(true);
+      for (const v of a.versions) {
+        const c = versionContent(a, v.version);
+        expect(c, a.slug + ' v' + v.version + ' text is kept').toBeTruthy();
+        expect(sha256(canonicalRecord(a, v, c!)), a.slug + ' v' + v.version).toBe(v.sha256);
+      }
+    }
+  });
+
+  it('archive only versions that were released and superseded', () => {
+    for (const [slug, versions] of Object.entries(ARCHIVED_VERSIONS)) {
+      const a = PUBLIC_ANNOUNCEMENTS.find((x) => x.slug === slug);
+      expect(a, slug).toBeTruthy();
+      for (const n of Object.keys(versions).map(Number)) {
+        expect(a!.versions.some((v) => v.version === n), slug + ' v' + n).toBe(true);
+        expect(n, slug + ' the current version lives in the entry, not the archive').toBeLessThan(currentVersion(a!).version);
+      }
+    }
+  });
+
+  it('serve each record text exactly as hashed: LF line endings and one trailing newline', () => {
+    for (const a of PUBLIC_ANNOUNCEMENTS) {
+      for (const v of a.versions) {
+        const r = versionRecord(a, v.version)!;
+        expect(r.text.startsWith('EduRankAI official record\nIdentifier: ' + a.id + '\n'), a.slug).toBe(true);
+        expect(r.text).not.toMatch(/\r/);
+        expect(r.text.endsWith('\n') && !r.text.endsWith('\n\n'), a.slug).toBe(true);
+        expect(r.text).toContain('Permanent address: ' + RECORD_BASE + '/announcements/' + a.slug);
+      }
+      expect(versionRecord(a, 0)).toBeNull();
+      expect(versionRecord(a, a.versions.length + 1)).toBeNull();
+    }
+  });
+
+  it('publish machine-readable metadata and a citation naming the identifier and version', () => {
+    for (const a of PUBLIC_ANNOUNCEMENTS) {
+      const j: any = recordJson(a);
+      expect(j.identifier).toBe(a.id);
+      expect(j.versions.length).toBe(a.versions.length);
+      for (const v of j.versions) {
+        expect(v.sha256).toMatch(/^[0-9a-f]{64}$/);
+        expect(v.text).toBe(RECORD_BASE + '/announcements/' + a.slug + '/record-v' + v.version + '.txt');
+      }
+      const cur = currentVersion(a);
+      expect(citationText(a)).toContain(a.id + ', version ' + cur.version);
+      expect(citationBibtex(a)).toMatch(/^@misc\{edurankai\d+,/);
+      expect(citationBibtex(a)).toContain('url = {' + RECORD_BASE + '/announcements/' + a.slug + '}');
+    }
+  });
+
+  it('are shown with a cover the site draws, and any share preview or photograph exists', () => {
+    for (const a of PUBLIC_ANNOUNCEMENTS) {
+      expect(['ananta', 'evs', 'hei', 'document']).toContain(a.cover);
+      if (a.cover !== 'document') expect(coverCaption(a).length, a.slug).toBeGreaterThan(20);
+      const og = recordOgImage(a);
+      if (og) expect(existsSync('public' + og), a.slug + ' share preview ' + og).toBe(true);
+      if (a.image) {
+        expect(EDITORIAL_IMAGES[a.image], a.slug).toBeTruthy();
+        for (const w of IMAGE_WIDTHS) expect(existsSync('public' + imageSrc(a.image, w)), a.slug + ' ' + w).toBe(true);
+      }
     }
   });
 
@@ -102,9 +177,10 @@ describe('public announcements', () => {
     }
   });
 
-  it('contain no emoji, no promotional or roadmap language, and no company names', () => {
+  it('contain no emoji, no promotional or roadmap language, and no company names, in any version', () => {
     for (const a of PUBLIC_ANNOUNCEMENTS) {
-      for (const t of textOf(a)) {
+      const texts = [...textOf(a), ...a.versions.flatMap((v) => contentText(versionContent(a, v.version)!))];
+      for (const t of texts) {
         expect(t, a.slug).not.toMatch(EMOJI);
         expect(t, a.slug).not.toMatch(OVERCLAIM);
         expect(t, a.slug).not.toMatch(COMPANY);
@@ -129,10 +205,17 @@ describe('public announcements', () => {
     // Confidential technical detail is named as withheld, never given.
     expect(anantaText).not.toMatch(/\b\d+(\.\d+)?\s*(B|M|billion|million)\s*(param|token)/i);
   });
+
+  it('the current ANANTA text does not describe children or present education as the whole programme', () => {
+    const ananta = PUBLIC_ANNOUNCEMENTS.find((a) => a.slug === 'ananta-first-model-september-2027')!;
+    const now = contentText(ananta).join(' ');
+    expect(now).not.toMatch(/child|blackboard/i);
+    expect(now).toMatch(/Education is one of those domains/);
+  });
 });
 
 describe('scheduling', () => {
-  it('a future-dated announcement is on no list and has no page until its day', () => {
+  it('a future-dated record is on no list and has no page until its day', () => {
     const first = PUBLIC_ANNOUNCEMENTS.map((a) => a.published).sort()[0];
     const dayBefore = new Date(new Date(first + 'T00:00:00+05:30').getTime() - 60_000);
     expect(publishedAnnouncements(dayBefore)).toEqual([]);
@@ -160,6 +243,23 @@ describe('scheduling', () => {
 
   it('dates read as a person writes them', () => {
     expect(formatAnnouncementDate('2027-07-01')).toBe('1 July 2027');
+  });
+});
+
+describe('the record routes', () => {
+  const route = readFileSync('src/pages/announcements/[slug]/[file].ts', 'utf8');
+  it('serve the text that was hashed, and nothing for an unknown file', () => {
+    expect(route).toContain('versionRecord(a, Number(m[1]))');
+    expect(route).toMatch(/record-v\(\[1-9\]\[0-9\]\{0,3\}\)\\\.txt/);
+    expect(route).toContain("text/plain; charset=utf-8");
+    expect(route).toContain('NOT_FOUND()');
+  });
+  it('the record page prints every version with its hash, and the verification commands use the download name', () => {
+    const page = readFileSync('src/pages/announcements/[slug].astro', 'utf8');
+    expect(page).toContain('versionsNewestFirst.map');
+    expect(page).toContain('x.sha256');
+    expect(page).toContain("a.id + '-v' + v.version + '.txt'");
+    expect(route).toContain("a.id + '-v' + r.version.version + '.txt\"'");
   });
 });
 
@@ -231,21 +331,46 @@ describe('the HEI pages agree with the July 2027 announcement', () => {
   });
 });
 
-describe('the homepage', () => {
-  const src = existsSync('src/pages/index.astro') ? readFileSync('src/pages/index.astro', 'utf8') : '';
+describe('the core pages state the long-term objective without claiming it', () => {
+  const pages = ['src/pages/index.astro', 'src/pages/research.astro', 'src/pages/research/ananta.astro', 'src/pages/research/evs.astro', 'src/pages/about.astro'];
+  const copyOf = (f: string) => readFileSync(f, 'utf8').replace(/^---[\s\S]*?---/, '').replace(/<style[\s\S]*?<\/style>/g, '');
 
-  it('links to a named announcement only through the publication check', () => {
-    // A literal href to /announcements/<slug> would be a 404 while that announcement is scheduled.
-    expect(src).not.toMatch(/href="\/announcements\/[a-z0-9-]+"/);
+  it('never says superintelligence or general intelligence has been reached', () => {
+    for (const f of pages) expect(copyOf(f), f).not.toMatch(ACHIEVED);
   });
 
-  it('prints no invented figure for open roles', () => {
-    expect(src).not.toMatch(/liveRoleCount\s*=\s*\d+/);
+  it('wherever superintelligence is named, it is named as an objective that no system meets today', () => {
+    for (const f of pages) {
+      const copy = copyOf(f);
+      if (!/superintelligen/i.test(copy)) continue;
+      expect(copy, f).toMatch(/objective/i);
+    }
+    expect(copyOf('src/pages/index.astro')).toMatch(/No such system exists today/);
+    expect(copyOf('src/pages/research.astro')).toMatch(/No such system exists today/);
   });
 
-  it('carries no roadmap, percentage or superintelligence claim', () => {
-    const copy = src.replace(/^---[\s\S]*?---/, '').replace(/<style[\s\S]*?<\/style>/g, '');
-    expect(copy).not.toMatch(/roadmap|superintelligen|\bASI\b|\b\d+\s*%/i);
-    expect(copy).not.toMatch(COMPANY);
+  it('state no published result, and no model size, that does not exist', () => {
+    for (const f of pages) {
+      const copy = copyOf(f);
+      expect(copy, f).not.toMatch(/\b\d+(\.\d+)?\s*(B|M|billion|million|trillion)\s*(param|token)/i);
+      expect(copy, f).not.toMatch(/state[- ]of[- ]the[- ]art|outperform|beats? (every|all|the best)/i);
+      expect(copy, f).not.toMatch(COMPANY);
+      expect(copy, f).not.toMatch(EMOJI);
+      expect(copy, f).not.toMatch(ARROWS);
+    }
+  });
+
+  it('the homepage links to a named record only through the publication check', () => {
+    // A literal href to /announcements/<slug> would be a 404 while that record is scheduled.
+    expect(readFileSync('src/pages/index.astro', 'utf8')).not.toMatch(/href="\/announcements\/[a-z0-9-]+"/);
+  });
+
+  it('the homepage prints no invented figure for open roles', () => {
+    expect(readFileSync('src/pages/index.astro', 'utf8')).not.toMatch(/liveRoleCount\s*=\s*\d+/);
+  });
+
+  it('the achieved-claim check catches the sentences it exists for', () => {
+    for (const bad of ['We have achieved artificial superintelligence.', 'Superintelligence is here.', 'the first ASI model', 'EduRankAI built AGI']) expect(bad).toMatch(ACHIEVED);
+    for (const ok of ['pursue artificial superintelligence as a long-term scientific objective', 'No such system exists today.']) expect(ok).not.toMatch(ACHIEVED);
   });
 });

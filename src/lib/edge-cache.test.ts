@@ -13,7 +13,10 @@ describe('the CDN can store public pages', () => {
     expect(ANON_EDGE_CACHE_CONTROL).not.toMatch(/private|no-store|no-cache/);
   });
   it('caches the public pages', () => {
-    for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet', '/announcements', '/announcements/hei-inaugural-rankings-july-2027', '/image-credits']) {
+    for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet', '/announcements', '/announcements/hei-inaugural-rankings-july-2027', '/image-credits',
+      '/research/ananta', '/research/evs', '/announcements/ananta-first-model-september-2027/record-v1.txt',
+      '/announcements/ananta-first-model-september-2027/record.json', '/announcements/ananta-first-model-september-2027/cite.bib',
+      '/announcements/ananta-first-model-september-2027/v/1']) {
       expect(isPublicCacheable(p), p).toBe(true);
     }
   });
@@ -24,7 +27,8 @@ describe('the CDN can store public pages', () => {
     }
   });
   it('never caches private, gated or form pages', () => {
-    for (const p of ['', '/portal', '/admin', '/apply', '/products/visvambhara/access', '/samarth/register', '/samarth/start', '/samarth/insights', '/verify/ABC123', '/api/track']) {
+    for (const p of ['', '/portal', '/admin', '/apply', '/products/visvambhara/access', '/samarth/register', '/samarth/start', '/samarth/insights', '/verify/ABC123', '/api/track',
+      '/announcements/x/record-v0.txt', '/announcements/x/record.txt', '/announcements/x/v/0', '/announcements/x/v/1/extra', '/search']) {
       expect(isPublicCacheable(p), p).toBe(false);
     }
   });
@@ -33,6 +37,8 @@ describe('the CDN can store public pages', () => {
       '/': 'src/pages/index.astro', '/about': 'src/pages/about.astro', '/careers': 'src/pages/careers/index.astro',
       '/samarth': 'src/pages/samarth/index.astro',
       '/announcements': 'src/pages/announcements/index.astro', '/announcements/x': 'src/pages/announcements/[slug].astro',
+      '/announcements/x/v/2': 'src/pages/announcements/[slug]/v/[n].astro', '/announcements/x/record.json': 'src/pages/announcements/[slug]/[file].ts',
+      '/research/ananta': 'src/pages/research/ananta.astro', '/research/evs': 'src/pages/research/evs.astro',
       '/image-credits': 'src/pages/image-credits.astro',
     };
     for (const [path, file] of Object.entries(pages)) {
