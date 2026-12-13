@@ -1,33 +1,65 @@
 ---
+// /admin/mail - YOUR OWN MAILBOX, inside the admin console.
+//
+// It used to open only for the super admin (mail.manage) and sent everyone else back to /admin, so
+// an HR or recruitment administrator who clicked Mail landed on the dashboard again: "Mail does not
+// open". The mailbox shows the person their OWN mail (every read in src/lib/mail.ts is keyed by
+// mail_box.user_id) and every write endpoint already authorises through canUseMailbox(), so the
+// door now asks that same question. The shared company-mail controls (settings, domains, employee
+// access) stay with the super admin and are only linked for them.
+//
+// A refusal is shown on this page, never as a redirect: a redirect to /admin from a link in the
+// admin menu is the loop that made this look broken.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import MailClient from '@/components/MailClient.astro';
 import { transportStatus } from '@/lib/mail-transport';
-import { can } from '@/lib/auth/permissions';
+import { canUseMailbox } from '@/lib/auth/mail-access';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
-if (!can(user, 'mail.manage')) return Astro.redirect('/admin');
 
-const transport = await transportStatus();
-const isSuperAdmin = user.role === 'super_admin';
+const access = await canUseMailbox(user as any);
+const isSuperAdmin = (user as any).role === 'super_admin';
+let transport: { mode: string; detail: string } = { mode: 'none', detail: '' };
+let transportKnown = false;
+if (access.allowed) {
+  try { transport = await transportStatus(); transportKnown = true; }
+  catch (e: any) { console.error('[admin/mail] transportStatus', e?.cause?.message || e?.message); }
+}
 ---
 <AdminLayout title="Mail" activeNav="mail">
-  {transport.mode === 'none' && (
-    <div style="background:rgba(251,191,36,0.10);border-bottom:1px solid rgba(251,191,36,0.25);padding:8px 16px;font-size:11.5px;color:#fbbf24;display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
-      <span>Internal mail works now. External send/receive is not configured yet.</span>
-      {isSuperAdmin && <a href="/admin/mail/settings" style="color:#fbbf24;font-weight:700;text-decoration:underline;white-space:nowrap;">Connect your mail server &rarr;</a>}
-    </div>
+  {!access.allowed && (
+    <section class="am-deny">
+      <h1>{access.denial ? access.denial.title : 'This mailbox is not open to this account'}</h1>
+      <p>{access.denial ? access.denial.reason : 'Ask HR to check the employee record linked to the address you signed in with.'}</p>
+    </section>
   )}
-  {transport.mode !== 'none' && isSuperAdmin && (
-    <div style="background:rgba(16,185,129,0.08);border-bottom:1px solid rgba(16,185,129,0.2);padding:7px 16px;font-size:11.5px;color:#6ee7b7;display:flex;justify-content:space-between;gap:10px;align-items:center;">
-      <span>External mail via {transport.detail}.</span>
-      <a href="/admin/mail/settings" style="color:#6ee7b7;text-decoration:underline;white-space:nowrap;">Mail settings &rarr;</a>
-    </div>
+  {access.allowed && transportKnown && transport.mode === 'none' && (
+    <p class="am-note warn">
+      Mail between colleagues works. Sending to and receiving from outside addresses is not switched on yet.
+      {isSuperAdmin && <a href="/admin/mail/settings">Connect the mail server</a>}
+    </p>
   )}
-  <MailClient user={user} basePath="/admin/mail" />
+  {access.allowed && transport.mode !== 'none' && isSuperAdmin && (
+    <p class="am-note ok">
+      Outside mail goes through {transport.detail}.
+      <a href="/admin/mail/settings">Mail settings</a>
+      <a href="/admin/mail/access">Employee mail access</a>
+    </p>
+  )}
+  {access.allowed && <MailClient user={user} basePath="/admin/mail" />}
 </AdminLayout>
 
 <style is:global>
   .admin-body:has(.mailc) .admin-main, .admin-main:has(.mailc){ padding:0 !important; }
   .admin-html .mailc{ height:100dvh; }
+  .am-note{ margin:0; padding:8px 16px; font-size:12.5px; display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }
+  .am-note a{ color:inherit; font-weight:700; text-decoration:underline; text-underline-offset:2px; }
+  .am-note.warn{ background:rgba(217,119,6,0.10); border-bottom:1px solid rgba(217,119,6,0.30); color:#b45309; }
+  .am-note.ok{ background:rgba(22,163,74,0.08); border-bottom:1px solid rgba(22,163,74,0.25); color:#15803d; }
+  .admin-html[data-theme="dark"] .am-note.warn{ color:#fbbf24; }
+  .admin-html[data-theme="dark"] .am-note.ok{ color:#86efac; }
+  .am-deny{ max-width:36rem; margin:12vh auto; padding:0 20px; text-align:center; }
+  .am-deny h1{ font-size:1.3rem; margin:0 0 10px; }
+  .am-deny p{ margin:0; line-height:1.6; opacity:0.8; }
 </style>

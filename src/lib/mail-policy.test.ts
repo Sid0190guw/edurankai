@@ -121,3 +121,41 @@ describe('the workspace Mail entry opens the working mailbox', () => {
     expect(read('src/lib/workforce/navigation.ts')).toMatch(/key: 'mail',\s*label: 'Mail',\s*href: '\/portal\/employee\/mail'/);
   });
 });
+
+describe('Mail opens for every mailbox holder inside the admin console', () => {
+  const s = read('src/pages/admin/mail.astro');
+  it('asks canUseMailbox(), not the super admin capability', () => {
+    expect(s).toMatch(/await canUseMailbox\(user as any\)/);
+    expect(s).not.toMatch(/can\(user, 'mail\.manage'\)\) return Astro\.redirect\('\/admin'\)/);
+  });
+  it('refuses on the page instead of redirecting back to the dashboard', () => {
+    expect(s).toMatch(/!access\.allowed && \(/);
+    expect(s).not.toMatch(/Astro\.redirect\('\/admin'\)/);
+  });
+});
+
+describe('selecting several at once', () => {
+  it('the mailbox selection bar is shown whenever there are conversations', () => {
+    const s = read('src/components/MailClient.astro');
+    expect(s).toMatch(/<div class="mc-bulk idle" id="mcBulk" hidden=\{list\.length === 0\}>/);
+    expect(s).not.toMatch(/bar\.hidden = picks\.length === 0/);
+  });
+  it('the access page changes a selection of people in one transaction, bounded', () => {
+    const p = read('src/pages/admin/mail/access.astro');
+    expect(p).toMatch(/fd\.getAll\('user_id'\)/);
+    expect(p).toMatch(/applyPolicyChanges\(/);
+    const lib = read('src/lib/mail-policy.ts');
+    expect(lib).toMatch(/export const MAX_BULK_CHANGES = 500/);
+    const fn = lib.slice(lib.indexOf('export async function applyPolicyChanges'));
+    expect(fn.indexOf('db.transaction(')).toBeGreaterThan(0);
+    expect(fn.indexOf('for (const change of changes)')).toBeGreaterThan(fn.indexOf('db.transaction('));
+  });
+});
+
+describe('the employee mailbox is on the light palette', () => {
+  it('pins paper and ink tokens, not the old dark ones', () => {
+    const s = read('src/pages/portal/employee/mail.astro');
+    expect(s).toMatch(/--o-bg0:#f7f6f2/);
+    expect(s).not.toMatch(/--o-bg0:#07090d/);
+  });
+});

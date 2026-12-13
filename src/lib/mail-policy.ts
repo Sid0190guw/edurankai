@@ -162,26 +162,42 @@ export function describeChange(c: PolicyChange): string {
  * switch nobody can account for later.
  */
 export async function applyPolicyChange(actorUserId: string, change: PolicyChange, reason: string): Promise<void> {
+  await applyPolicyChanges(actorUserId, [change], reason);
+}
+
+/** The most people one request may change, so a mistaken "select all" is bounded. */
+export const MAX_BULK_CHANGES = 500;
+
+/**
+ * Several changes with one reason, all in ONE transaction: either every selected person is changed
+ * and logged, or nobody is. Used by the selection bar on /admin/mail/access.
+ */
+export async function applyPolicyChanges(actorUserId: string, changes: PolicyChange[], reason: string): Promise<number> {
   const why = String(reason || '').trim().slice(0, 500);
   if (why.length < 5) throw new Error('Write a reason of at least a few words. It is kept with the change.');
-  const summary = describeChange(change);
+  if (!changes.length) throw new Error('Select at least one person first.');
+  if (changes.length > MAX_BULK_CHANGES) throw new Error('Change at most ' + MAX_BULK_CHANGES + ' people at a time.');
   await db.transaction(async (tx: any) => {
-    if (change.scope === 'org') {
-      await tx.execute(sql`INSERT INTO mail_org_policy (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
-      if (change.field === 'mailboxes_enabled') {
-        await tx.execute(sql`UPDATE mail_org_policy SET mailboxes_enabled = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE id = 1`);
+    for (const change of changes) {
+      const summary = describeChange(change);
+      if (change.scope === 'org') {
+        await tx.execute(sql`INSERT INTO mail_org_policy (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+        if (change.field === 'mailboxes_enabled') {
+          await tx.execute(sql`UPDATE mail_org_policy SET mailboxes_enabled = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE id = 1`);
+        } else {
+          await tx.execute(sql`UPDATE mail_org_policy SET external_sending_enabled = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE id = 1`);
+        }
+        await tx.execute(sql`INSERT INTO mail_policy_log (actor_user_id, scope, target_user_id, change, reason) VALUES (${actorUserId}, 'org', NULL, ${summary}, ${why})`);
       } else {
-        await tx.execute(sql`UPDATE mail_org_policy SET external_sending_enabled = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE id = 1`);
+        await tx.execute(sql`INSERT INTO mail_user_policy (user_id) VALUES (${change.userId}) ON CONFLICT (user_id) DO NOTHING`);
+        if (change.field === 'mailbox_suspended') {
+          await tx.execute(sql`UPDATE mail_user_policy SET mailbox_suspended = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE user_id = ${change.userId}`);
+        } else {
+          await tx.execute(sql`UPDATE mail_user_policy SET external_blocked = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE user_id = ${change.userId}`);
+        }
+        await tx.execute(sql`INSERT INTO mail_policy_log (actor_user_id, scope, target_user_id, change, reason) VALUES (${actorUserId}, 'user', ${change.userId}, ${summary}, ${why})`);
       }
-      await tx.execute(sql`INSERT INTO mail_policy_log (actor_user_id, scope, target_user_id, change, reason) VALUES (${actorUserId}, 'org', NULL, ${summary}, ${why})`);
-    } else {
-      await tx.execute(sql`INSERT INTO mail_user_policy (user_id) VALUES (${change.userId}) ON CONFLICT (user_id) DO NOTHING`);
-      if (change.field === 'mailbox_suspended') {
-        await tx.execute(sql`UPDATE mail_user_policy SET mailbox_suspended = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE user_id = ${change.userId}`);
-      } else {
-        await tx.execute(sql`UPDATE mail_user_policy SET external_blocked = ${change.value}, updated_by = ${actorUserId}, updated_at = NOW(), reason = ${why} WHERE user_id = ${change.userId}`);
-      }
-      await tx.execute(sql`INSERT INTO mail_policy_log (actor_user_id, scope, target_user_id, change, reason) VALUES (${actorUserId}, 'user', ${change.userId}, ${summary}, ${why})`);
     }
   });
+  return changes.length;
 }
