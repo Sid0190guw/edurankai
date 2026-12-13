@@ -20,3 +20,11 @@ UPDATE hei_aspects
    SET description = 'Institutions with high retraction rates lose points proportional to retraction frequency.'
  WHERE id = 'ri_retraction_rate'
    AND description LIKE '%NIRF institutions%';
+
+-- 3. The seed wrote the apostrophe in three Wellbeing aspects as the six characters \u2019, so the
+--    page printed "institution\u2019s walls". '\u2019' below is those six characters (standard
+--    strings); E'\u2019' is the apostrophe itself. Only rows that contain the sequence change.
+UPDATE hei_aspects
+   SET description = replace(description, '\u2019', E'\u2019'),
+       measurement_notes = replace(measurement_notes, '\u2019', E'\u2019')
+ WHERE position('\u2019' in coalesce(description, '') || coalesce(measurement_notes, '')) > 0;

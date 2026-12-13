@@ -39,6 +39,9 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // (src/lib/public-announcements.ts, src/data/editorial-images.ts): no database read, no form.
   '/announcements', '/image-credits',
   '/research/ananta', '/research/evs',
+  // The HEI framework page: methodology tables, the same for everyone. A failed read marks the render
+  // degraded, which the middleware never lets the CDN keep.
+  '/hei/v1',
 ]);
 
 // Pages that match a pattern below but render differently for a signed-in visitor. /resume was in
@@ -66,6 +69,8 @@ export function isPublicCacheable(path: string): boolean {
   if (/^\/samarth\/services\/[a-z0-9-]+$/.test(path)) return true;
   // SAMARTH client pathways, rendered from a static list.
   if (/^\/samarth\/for\/[a-z-]+$/.test(path)) return true;
+  // One published HEI story. The page reads no visitor; a failed read is a 503 or a degraded render.
+  if (/^\/hei\/story\/[A-Za-z0-9_-]+$/.test(path)) return true;
   // One announcement, rendered from the static list in src/lib/public-announcements.ts.
   if (/^\/announcements\/[a-z0-9-]+$/.test(path)) return true;
   // The machine-readable forms of a record and its archived versions: static, identical for everyone.
