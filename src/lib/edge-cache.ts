@@ -35,6 +35,9 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // Search-discovery pages (static catalogues). /samarth/start is NOT here: it renders a result from
   // its query string. /samarth/insights reads the database and stays dynamic.
   '/samarth/for', '/samarth/industries', '/samarth/questions', '/samarth/international',
+  // Public announcements and the photograph credits. Both are rendered from static modules
+  // (src/lib/public-announcements.ts, src/data/editorial-images.ts): no database read, no form.
+  '/announcements', '/image-credits',
 ]);
 
 // Pages that match a pattern below but render differently for a signed-in visitor. /resume was in
@@ -62,5 +65,7 @@ export function isPublicCacheable(path: string): boolean {
   if (/^\/samarth\/services\/[a-z0-9-]+$/.test(path)) return true;
   // SAMARTH client pathways, rendered from a static list.
   if (/^\/samarth\/for\/[a-z-]+$/.test(path)) return true;
+  // One announcement, rendered from the static list in src/lib/public-announcements.ts.
+  if (/^\/announcements\/[a-z0-9-]+$/.test(path)) return true;
   return false;
 }

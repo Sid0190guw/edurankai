@@ -1,39 +1,41 @@
 ---
 import { db } from '@/lib/db';
-import { heiInstitutions, heiDimensions, heiSubmetrics, heiStories, heiInstitutionScores } from '@/lib/db/schema';
+import { heiInstitutions, heiDimensions, heiSubmetrics, heiStories } from '@/lib/db/schema';
 import { asc, eq, and, desc } from 'drizzle-orm';
 import { marked } from 'marked';
+import { announcementBySlug, formatAnnouncementDate } from '@/lib/public-announcements';
 
 // Fetch all DB-driven content with safe fallbacks
 let publishedStories: any[] = [];
 let publishedInstitutions: any[] = [];
 let allDimensions: any[] = [];
 let allSubmetrics: any[] = [];
-let scoresByInstitution: Record<string, Record<string, string>> = {};
+// A failed read is not an empty list. It marks the render degraded, so the middleware does not let
+// the CDN keep a page that says "no institutions" because the database was briefly unreachable.
+let institutionsFailed = false;
+let readFailed = false;
 
 try {
   publishedStories = await db.select().from(heiStories).where(eq(heiStories.isPublished, true)).orderBy(desc(heiStories.publishedAt)).limit(6);
-} catch (e) { console.error('[hei] stories fetch failed:', e); }
+} catch (e: any) { readFailed = true; console.error('[hei] stories fetch failed:', e?.cause?.message || e?.message); }
 
+// THE DIRECTORY IS NOT A RANKING. The first HEI rankings are announced for July 2027
+// (/announcements/hei-inaugural-rankings-july-2027). Until then this page lists institutions in
+// alphabetical order, with no position, no score and no comparison with any other ranking, so
+// nothing on it can be read or cited as a rank.
 try {
-  publishedInstitutions = await db.select().from(heiInstitutions).where(eq(heiInstitutions.isPublished, true)).orderBy(asc(heiInstitutions.truthRank), asc(heiInstitutions.name)).limit(50);
-} catch (e) { console.error('[hei] institutions fetch failed:', e); }
+  publishedInstitutions = await db.select().from(heiInstitutions).where(eq(heiInstitutions.isPublished, true)).orderBy(asc(heiInstitutions.name)).limit(50);
+} catch (e: any) { readFailed = true; institutionsFailed = true; console.error('[hei] institutions fetch failed:', e?.cause?.message || e?.message); }
 
 try {
   allDimensions = await db.select().from(heiDimensions).where(eq(heiDimensions.isPublished, true)).orderBy(asc(heiDimensions.sortOrder));
-} catch (e) { console.error('[hei] dimensions fetch failed:', e); }
+} catch (e: any) { readFailed = true; console.error('[hei] dimensions fetch failed:', e?.cause?.message || e?.message); }
 
 try {
   allSubmetrics = await db.select().from(heiSubmetrics).orderBy(asc(heiSubmetrics.dimensionId), asc(heiSubmetrics.sortOrder));
-} catch (e) { console.error('[hei] submetrics fetch failed:', e); }
+} catch (e: any) { readFailed = true; console.error('[hei] submetrics fetch failed:', e?.cause?.message || e?.message); }
+if (readFailed) Astro.response.headers.set('x-era-degraded', '1');
 
-try {
-  const allScores = await db.select().from(heiInstitutionScores);
-  for (const s of allScores) {
-    if (!scoresByInstitution[s.institutionId]) scoresByInstitution[s.institutionId] = {};
-    scoresByInstitution[s.institutionId][s.dimensionId] = s.score;
-  }
-} catch (e) { console.error('[hei] scores fetch failed:', e); }
 
 // Group submetrics by dimension
 const submetricsByDimension: Record<string, any[]> = {};
@@ -43,6 +45,7 @@ for (const sm of allSubmetrics) {
 }
 
 const today = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
+const rankingsAnnouncement = announcementBySlug('hei-inaugural-rankings-july-2027');
 const totalWeight = allDimensions.reduce((sum, d) => sum + parseFloat(d.weightPercent || '0'), 0);
 
 function fmtDate(d: any): string {
@@ -67,8 +70,8 @@ function categoryLabel(c: string): string {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>EduRankAI - The Truth Report on Universities</title>
-<meta name="description" content="A new ranking that measures what universities actually do. Rooted in research. Built for students. No payment to game the score." />
+<title>Holistic Education Index (HEI) | EduRankAI</title>
+<meta name="description" content="The Holistic Education Index assesses higher education institutions by what they do for their students. The first rankings will be published in July 2027. No institution can pay for its position." />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,800&family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -87,8 +90,11 @@ function categoryLabel(c: string): string {
 
   .masthead { background: var(--paper); border-bottom: 2px solid var(--ink); padding: 20px 40px 14px; }
   .masthead-top { display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);letter-spacing:0.05em;padding-bottom:12px;border-bottom:1px solid var(--rule);text-transform:uppercase;font-weight:500; }
-  .live-tag { display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-weight:600; }
-  .live-dot { width:7px;height:7px;border-radius:50%;background:var(--accent);animation:blink 1.4s infinite; }
+  .rank-notice { margin: 0 0 56px; padding: 22px 26px; border-left: 3px solid var(--accent); background: #fff; border-top: 1px solid var(--rule); border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  .rank-notice-k { font-family: 'JetBrains Mono', monospace; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 8px; }
+  .rank-notice-t { font-family: 'Fraunces', serif; font-size: 22px; line-height: 1.3; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
+  .rank-notice-b { font-size: 15px; line-height: 1.6; color: var(--ink-2); margin: 0; max-width: 760px; }
+  .rank-notice-a { display: inline-block; margin-top: 12px; font-weight: 600; font-size: 14px; color: var(--accent); }
   @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
   .brand-row { padding: 18px 0 6px; text-align: center; }
   .brand { font-family:'Fraunces',serif;font-size:64px;font-weight:700;letter-spacing:-0.04em;line-height:0.95;color:var(--ink); }
@@ -162,8 +168,8 @@ function categoryLabel(c: string): string {
 
 <header class="masthead">
   <div class="masthead-top">
-    <div>Vol. 1 - Issue 01 - {today} - <span class="live-tag"><span class="live-dot"></span>LIVE</span> Data refreshed daily</div>
-    <div>Pre-launch preview - Methodology v0.4</div>
+    <div>{today} - Working directory</div>
+    <div>First rankings: July 2027</div>
   </div>
   <div class="brand-row">
     <div class="brand">EduRank<span class="dot">.</span>AI</div>
@@ -171,7 +177,7 @@ function categoryLabel(c: string): string {
   </div>
   <nav class="masthead-nav">
     <a href="#stories">Investigations</a>
-    <a href="#ranking">The Ranking</a>
+    <a href="#ranking">Directory</a>
     <a href="#methodology">Methodology</a>
     <a href="/ecosystem/hei">About HEI</a>
     <a href="/contact">Contact</a>
@@ -183,9 +189,9 @@ function categoryLabel(c: string): string {
   <section class="hero-banner" style="margin:0 -40px 48px; padding: 56px 40px;">
     <div class="hero-content">
       <div>
-        <div class="hero-eyebrow">The Truth Report - Volume 1</div>
-        <h1 class="hero-title">The world's universities, ranked by what's <em>actually happening</em> - not what brochures say.</h1>
-        <p class="hero-sub">For 30 years, university rankings have been written by the universities themselves. We rebuilt the methodology from scratch. Every claim is sourced. Every institution has a right of reply. Every student has a voice. Nobody pays to look better.</p>
+        <div class="hero-eyebrow">The Holistic Education Index</div>
+        <h1 class="hero-title">Higher education institutions, assessed by what is <em>actually happening</em> - not what brochures say.</h1>
+        <p class="hero-sub">The Holistic Education Index assesses institutions by what they do for the people who study there. Every claim is sourced. Every institution has a right of reply. Every student has a voice. No institution can pay for its position.</p>
       </div>
       <div class="hero-stat">
         <div class="hero-stat-num">14,488</div>
@@ -195,8 +201,15 @@ function categoryLabel(c: string): string {
     </div>
   </section>
 
+  <aside class="rank-notice" aria-label="Announcement">
+    <div class="rank-notice-k">Announcement{rankingsAnnouncement ? ' - ' + formatAnnouncementDate(rankingsAnnouncement.published) : ''}</div>
+    <p class="rank-notice-t">The first HEI rankings will be published in July 2027.</p>
+    <p class="rank-notice-b">Until then, the institutions listed on this page are a working directory used to build and test the assessment. They are listed alphabetically. The list is not a ranking and should not be cited as one.</p>
+    {rankingsAnnouncement && <a class="rank-notice-a" href={'/announcements/' + rankingsAnnouncement.slug}>Read the announcement</a>}
+  </aside>
+
   <section id="stories">
-    <div class="section-eyebrow">This week's investigations</div>
+    <div class="section-eyebrow">Investigations</div>
     <h2 class="section-title">What rankings won't tell you</h2>
     <p class="section-lead">Original journalism on what universities do and don't disclose, why student outcomes drift from the prestige cycle, and where public money goes vs where outcomes follow.</p>
 
@@ -219,35 +232,27 @@ function categoryLabel(c: string): string {
   </section>
 
   <section id="ranking" style="margin-top: 64px;">
-    <div class="section-eyebrow">The ranking - updated daily</div>
-    <h2 class="section-title">Top universities - measured honestly</h2>
-    <p class="section-lead">Seven dimensions. Public methodology. Click any university for the full evidence file.</p>
+    <div class="section-eyebrow">Working directory</div>
+    <h2 class="section-title">Institutions in the directory</h2>
+    <p class="section-lead">Listed alphabetically. This is not a ranking: the first HEI rankings will be published in July 2027.</p>
 
     {publishedInstitutions.length === 0 ? (
-      <div class="empty-note">No institutions published yet. Methodology review is in progress; pilot cohort data publishes after Phase 1 sign-off.</div>
+      <div class="empty-note">{institutionsFailed ? 'The directory could not be loaded just now. Please reload the page in a moment.' : 'No institutions are listed yet.'}</div>
     ) : (
       <div style="overflow-x:auto;border:1px solid var(--rule);border-radius:2px;">
         <table class="ranking-table">
           <thead>
             <tr>
-              <th>#</th>
               <th>Institution</th>
-              <th>Truth Score</th>
-              <th>NIRF</th>
-              <th>QS</th>
-              <th>THE</th>
+              <th>Type</th>
               <th>Location</th>
             </tr>
           </thead>
           <tbody>
-            {publishedInstitutions.map((i, idx) => (
+            {publishedInstitutions.map((i) => (
               <tr>
-                <td class="rank">{i.truthRank || (idx + 1)}</td>
-                <td class="inst-name">{i.name}{i.type ? ' / ' + i.type : ''}</td>
-                <td class="score">{i.truthScore || '-'}</td>
-                <td class="external-rank">{i.nirfRank || '-'}</td>
-                <td class="external-rank">{i.qsRank || '-'}</td>
-                <td class="external-rank">{i.theRank || '-'}</td>
+                <td class="inst-name">{i.name}</td>
+                <td>{i.type || '-'}</td>
                 <td>{i.city ? i.city + ', ' : ''}{i.country}</td>
               </tr>
             ))}
@@ -259,11 +264,11 @@ function categoryLabel(c: string): string {
 
   <section id="methodology" style="margin-top: 64px;">
     <div class="section-eyebrow">How we measure</div>
-    <h2 class="section-title">Seven dimensions. Published in full.</h2>
-    <p class="section-lead">The methodology, source code, weights, and every data pipeline is open. If you disagree with our weights, fork them. If you spot an error, file an issue. Working Paper v0.4 is in academic peer review now - the public ranking goes live only after review is complete.</p>
+    <h2 class="section-title">The methodology, published in full.</h2>
+    <p class="section-lead">Every dimension, its weight and its sub-measures are published here. The methodology is under academic advisory review, and the first rankings will be published in July 2027.</p>
 
     {allDimensions.length === 0 ? (
-      <div class="empty-note">Methodology dimensions loading. Check back.</div>
+      <div class="empty-note">The methodology's dimensions will be published here.</div>
     ) : (
       <div>
         {allDimensions.map((d, idx) => (
@@ -294,7 +299,7 @@ function categoryLabel(c: string): string {
     <section class="institutions-cta" style="margin-top:48px;padding:36px 28px;border-radius:18px;background:linear-gradient(135deg, rgba(255,79,0,0.04) 0%, rgba(255,79,0,0.01) 100%);border:1px solid rgba(255,79,0,0.18);">
       <div style="max-width:760px;margin:0 auto;">
         <p style="font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:0.12em;color:var(--accent);font-weight:700;text-transform:uppercase;margin-bottom:10px;">For Institutions</p>
-        <h2 style="font-family:'Fraunces',serif;font-size:30px;line-height:1.2;color:var(--ink);font-weight:600;letter-spacing:-0.01em;margin-bottom:14px;">Engage with the Truth Report</h2>
+        <h2 style="font-family:'Fraunces',serif;font-size:30px;line-height:1.2;color:var(--ink);font-weight:600;letter-spacing:-0.01em;margin-bottom:14px;">Take part in the Holistic Education Index</h2>
         <p style="font-size:15.5px;line-height:1.65;color:var(--text-2);max-width:680px;margin-bottom:24px;">If you represent a university, school, training institute, or other educational entity listed here, you can register, claim your institution, submit verified data with evidence URLs, and exercise right-of-reply on any findings — per Principle 1 of the HEI methodology.</p>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px;">
@@ -313,7 +318,7 @@ function categoryLabel(c: string): string {
         </div>
 
         <p style="font-size:12.5px;color:var(--muted);margin-top:22px;line-height:1.6;">
-          Per <strong style="color:var(--ink);">Principle 1</strong> of the HEI v0.4 / v1.0 methodology: no published institutional score depends on data supplied directly by the institution being ranked. Self-submitted scores are <strong style="color:var(--ink);">candidate scores</strong> requiring independent cross-verification by the editorial team against your evidence URLs before publication.
+          Under <strong style="color:var(--ink);">Principle 1</strong> of the HEI methodology, no published institutional score depends on data supplied directly by the institution being assessed. Self-submitted scores are <strong style="color:var(--ink);">candidate scores</strong> requiring independent cross-verification by the editorial team against your evidence URLs before publication.
         </p>
       </div>
     </section>
@@ -323,9 +328,10 @@ function categoryLabel(c: string): string {
 <footer class="footer">
   <div class="footer-inner">
     <h4>EduRankAI <span style="color: var(--accent-2);">Truth Report</span></h4>
-    <p>Published by EduRankAI - a Bharat-built frontier AI lab. Methodology in academic peer review. Public ranking goes live after Phase 1 sign-off.</p>
+    <p>Published by EduRankAI, a research and engineering organisation in India. The methodology is under academic advisory review. The first rankings will be published in July 2027.</p>
     <p style="margin-top:14px;">
       <a href="/ecosystem/hei">About HEI</a> -
+      <a href="/announcements">Announcements</a> -
       <a href="/p/privacy">Privacy</a> -
       <a href="/p/terms">Terms</a> -
       <a href="/contact">Contact</a> -

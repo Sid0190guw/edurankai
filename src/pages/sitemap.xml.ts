@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { roles } from '@/lib/db/schema';
 import { eq, desc } from 'drizzle-orm';
 import { samarthPublicPages } from '@/lib/samarth/public-pages';
+import { publishedAnnouncements } from '@/lib/public-announcements';
 
 const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string }> = [
   { path: '/', changefreq: 'weekly', priority: '1.0' },
@@ -24,6 +25,8 @@ const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string 
   { path: '/events', changefreq: 'weekly', priority: '0.7' },
   { path: '/contact', changefreq: 'monthly', priority: '0.7' },
   { path: '/about', changefreq: 'monthly', priority: '0.8' },
+  { path: '/announcements', changefreq: 'weekly', priority: '0.85' },
+  { path: '/image-credits', changefreq: 'yearly', priority: '0.3' },
   { path: '/faq', changefreq: 'monthly', priority: '0.7' },
   { path: '/accessibility', changefreq: 'yearly', priority: '0.4' },
   { path: '/p/privacy', changefreq: 'yearly', priority: '0.4' },
@@ -170,6 +173,17 @@ export const GET: APIRoute = async () => {
       .concat(insightRows.map((a) => '  <url><loc>' + SITE.url + '/samarth/insights/' + a.slug + '</loc><lastmod>' + (a.updated_at ? new Date(a.updated_at).toISOString().split('T')[0] : today) + '</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>'))
     : [];
 
+  // Published announcements: their own date as lastmod (the date of the last correction, if any),
+  // never "today", so a crawler sees when each one actually changed. Scheduled entries are absent
+  // until their date, exactly as they are absent from /announcements.
+  const announcementUrls = publishedAnnouncements().map((a) =>
+    '  <url>'
+    + '<loc>' + SITE.url + '/announcements/' + a.slug + '</loc>'
+    + '<lastmod>' + (a.updated || a.published) + '</lastmod>'
+    + '<changefreq>monthly</changefreq>'
+    + '<priority>0.8</priority>'
+    + '</url>');
+
   const staticUrls = STATIC_ROUTES.map((r) => {
     return '  <url>'
       + '<loc>' + SITE.url + r.path + '</loc>'
@@ -253,7 +267,7 @@ export const GET: APIRoute = async () => {
 
   const xml = '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-    + staticUrls.concat(roleUrls).concat(departmentUrls).concat(divisionUrls).concat(courseUrls).concat(pathUrls).concat(instructorUrls).concat(schoolUrls).concat(insightUrls).join('\n') + '\n'
+    + staticUrls.concat(announcementUrls).concat(roleUrls).concat(departmentUrls).concat(divisionUrls).concat(courseUrls).concat(pathUrls).concat(instructorUrls).concat(schoolUrls).concat(insightUrls).join('\n') + '\n'
     + '</urlset>\n';
 
   // A sitemap missing every job posting is not a slightly smaller sitemap; it is a statement that
