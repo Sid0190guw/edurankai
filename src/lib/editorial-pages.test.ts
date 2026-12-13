@@ -70,3 +70,39 @@ describe('credential ledger', () => {
     expect(s).not.toMatch(/<script/);
   });
 });
+
+describe('developers', () => {
+  const s = read('src/pages/developers.astro');
+  it('is a light editorial page, not a dark one', () => {
+    expect(s).toMatch(/@\/styles\/editorial\.css/);
+    expect(s).not.toMatch(/background:\s*#0a0a0c/);
+  });
+  it('takes the lab count from the catalogue instead of a hard-coded number', () => {
+    expect(s).toMatch(/LAB_CATALOGUE\.length/);
+    expect(s).not.toMatch(/36\+/);
+  });
+});
+
+describe('lab catalogue', () => {
+  it('lists every lab once, so the API and the authoring picker show no duplicates', async () => {
+    const src = read('src/lib/aquintutor-authoring.ts');
+    const body = src.slice(src.indexOf('export const LAB_CATALOGUE = ['), src.indexOf('];', src.indexOf('export const LAB_CATALOGUE = [')));
+    const slugs = (body.replace(/\/\/[^\n]*/g, '').match(/'([a-z0-9-]+)'/g) || []).map((x) => x.slice(1, -1));
+    expect(slugs.length).toBeGreaterThan(30);
+    expect(new Set(slugs).size).toBe(slugs.length);
+  });
+});
+
+describe('events', () => {
+  const s = read('src/pages/events.astro');
+  it('runs no DDL on a page view', () => {
+    expect(s).not.toMatch(/ALTER TABLE/);
+  });
+  it('a failed read is marked degraded and said, not shown as "no events"', () => {
+    expect(s).toMatch(/x-era-degraded/);
+    expect(s).toMatch(/could not be loaded just now/);
+  });
+  it('names no outside platform in its copy', () => {
+    expect(s).not.toMatch(/LinkedIn/);
+  });
+});

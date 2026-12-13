@@ -1,123 +1,122 @@
-﻿---
+---
+// /events: upcoming and past events. Edge-cached; a failed read marks the render degraded so the CDN
+// never keeps an empty list, and the page says the list could not be loaded instead of "no events".
+// The request-time schema change that used to run here is gone: final_event_at already exists (this
+// page's own SELECT has been reading it), and DDL does not belong on a public page view.
 import BaseLayout from '@/layouts/BaseLayout.astro';
+import '@/styles/editorial.css';
 import { db } from '@/lib/db';
-import { events } from '@/lib/db/schema';
-import { eq, ne, asc, desc, and, or, sql } from 'drizzle-orm';
-
-// Add final_event_at column (idempotent runtime ALTER — the column isn't in
-// the Drizzle schema yet but the events page reads it via raw SQL below).
-try { await db.execute(sql`ALTER TABLE events ADD COLUMN IF NOT EXISTS final_event_at TIMESTAMPTZ`); } catch (_) {}
+import { sql } from 'drizzle-orm';
 
 function rowsOf(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
-const upcoming = rowsOf(await db.execute(sql`
-  SELECT id, slug, title, description, mode, starts_at, ends_at, final_event_at,
-    location, capacity, cover_image_url
-  FROM events WHERE status = 'upcoming' ORDER BY starts_at ASC
-`));
+let upcoming: any[] = [];
+let past: any[] = [];
+let readable = true;
+try {
+  upcoming = rowsOf(await db.execute(sql`
+    SELECT id, slug, title, description, mode, starts_at, ends_at, final_event_at,
+      location, capacity, cover_image_url
+    FROM events WHERE status = 'upcoming' ORDER BY starts_at ASC
+  `));
+  past = rowsOf(await db.execute(sql`
+    SELECT id, slug, title, mode, starts_at, ends_at, final_event_at, location
+    FROM events WHERE status = 'past' ORDER BY starts_at DESC LIMIT 10
+  `));
+} catch (e: any) {
+  readable = false;
+  console.error('[events] read failed:', e?.cause?.message || e?.message);
+}
+if (!readable) Astro.response.headers.set('x-era-degraded', '1');
 
-const past = rowsOf(await db.execute(sql`
-  SELECT id, slug, title, mode, starts_at, ends_at, final_event_at, location
-  FROM events WHERE status = 'past' ORDER BY starts_at DESC LIMIT 10
-`));
-
-const MODE_LABELS: Record<string, string> = {
-  online: 'Online',
-  in_person: 'In-Person',
-  hybrid: 'Hybrid'
-};
-
+const MODES = [['online', 'Online'], ['in_person', 'In person'], ['hybrid', 'Hybrid']];
+const modeOf = (m: string) => (MODES.find((x) => x[0] === m) || [m, m || ''])[1];
 function formatDate(d: any): string {
-  if (!d) return 'TBD';
+  if (!d) return 'To be confirmed';
   return new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
 }
-
 function formatDateTime(d: any): string {
-  if (!d) return 'TBD';
+  if (!d) return 'To be confirmed';
   return new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
+const ARROW = 'M5 12h14M13 6l6 6-6 6';
+const next = upcoming.map((e) => {
+  const cap = Number(e.capacity) || 0;
+  return {
+    href: '/events/' + e.slug, title: e.title, text: e.description || '', image: e.cover_image_url || '',
+    facts: [
+      ['Starts', formatDateTime(e.starts_at)],
+      ['Ends', formatDateTime(e.ends_at)],
+      ['Final event', formatDateTime(e.final_event_at)],
+      ['Format', modeOf(e.mode)],
+      ...(e.location ? [['Where', String(e.location)]] : []),
+      ...(cap > 0 && cap < 10000 ? [['Places', String(cap)]] : []),
+    ],
+  };
+});
+const before = past.map((e) => ({ href: '/events/' + e.slug, title: e.title, meta: [formatDate(e.starts_at), modeOf(e.mode), e.location || ''].filter(Boolean).join(' \u00b7 ') }));
 ---
-<BaseLayout title="Events" description="Talks, workshops, and conversations from EduRankAI.">
-
-  <section class="px-[5vw] py-12 md:py-20 max-w-4xl mx-auto">
-
-    <div class="mb-10 md:mb-14">
-      <p class="text-[0.62rem] font-mono uppercase tracking-[0.15em] text-burn font-bold mb-2">EVENTS</p>
-      <h1 class="font-display text-[clamp(2.2rem,5.5vw,3.5rem)] font-semibold text-ink leading-[1.05] tracking-tight mb-4">
-        Talks, workshops, <em class="italic text-burn font-medium">and conversations.</em>
-      </h1>
-      <p class="text-[1.05rem] text-ink-soft leading-relaxed max-w-2xl">
-        We host events on AI safety, education research, frontier model evaluation, and the spaces in between. Most are small and intentional rather than broadcasts.
-      </p>
-    </div>
-
-    {upcoming.length > 0 && (
-      <div class="mb-12">
-        <h2 class="font-display text-[1.4rem] font-semibold text-ink mb-5">Upcoming</h2>
-        <div class="flex flex-col gap-4">
-          {upcoming.map((e) => (
-            <a href={'/events/' + e.slug} class="bg-white border border-ink/10 hover:border-burn-dim rounded-2xl overflow-hidden transition-all block group">
-              {(e as any).cover_image_url && <img src={(e as any).cover_image_url} alt={e.title} class="w-full h-44 object-cover" loading="lazy" />}
-              <div class="p-5 md:p-6">
-              <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3 mb-2">
-                <h3 class="font-display text-[1.2rem] font-semibold text-ink leading-tight group-hover:text-burn transition-colors">{e.title}</h3>
-                <div class="flex gap-2 shrink-0">
-                  <span class="text-[0.65rem] font-bold uppercase tracking-wider bg-burn-pale text-burn border border-burn-dim px-2 py-0.5 rounded-full">Upcoming</span>
-                  <span class="text-[0.65rem] font-bold uppercase tracking-wider bg-sky-bg text-sky border border-sky-border px-2 py-0.5 rounded-full">{MODE_LABELS[e.mode] || e.mode}</span>
-                </div>
-              </div>
-              <p class="text-[0.85rem] text-ink-2 leading-relaxed mb-3">{e.description}</p>
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-3">
-                <div class="bg-cream-2/60 border border-ink/8 rounded-lg px-3 py-2">
-                  <p class="text-[0.6rem] font-mono uppercase tracking-[0.14em] text-ink-soft font-bold mb-0.5">Starts</p>
-                  <p class="text-[0.78rem] text-ink font-medium leading-snug">{formatDateTime((e as any).starts_at)}</p>
-                </div>
-                <div class="bg-cream-2/60 border border-ink/8 rounded-lg px-3 py-2">
-                  <p class="text-[0.6rem] font-mono uppercase tracking-[0.14em] text-ink-soft font-bold mb-0.5">Ends</p>
-                  <p class="text-[0.78rem] text-ink font-medium leading-snug">{formatDateTime((e as any).ends_at)}</p>
-                </div>
-                <div class="bg-burn-pale/60 border border-burn-dim rounded-lg px-3 py-2">
-                  <p class="text-[0.6rem] font-mono uppercase tracking-[0.14em] text-burn font-bold mb-0.5">Final event</p>
-                  <p class="text-[0.78rem] text-ink font-medium leading-snug">{formatDateTime((e as any).final_event_at)}</p>
-                </div>
-              </div>
-              <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.78rem] text-ink-soft">
-                {e.location && <span>at {e.location}</span>}
-                {e.capacity && e.capacity > 0 && e.capacity <= 9999 && <span>{e.capacity} spots</span>}
-              </div>
-              </div>
-            </a>
-          ))}
-        </div>
-      </div>
-    )}
-
-    {upcoming.length === 0 && (
-      <div class="bg-cream-2 border border-ink/10 rounded-2xl p-8 md:p-10 mb-12 text-center">
-        <p class="font-display text-[1.1rem] font-semibold text-ink mb-1">No events scheduled right now</p>
-        <p class="text-[0.88rem] text-ink-soft">Check back soon or follow us on LinkedIn for announcements.</p>
-      </div>
-    )}
-
-    {past.length > 0 && (
-      <div>
-        <h2 class="font-display text-[1.4rem] font-semibold text-ink mb-5">Past events</h2>
-        <div class="flex flex-col gap-2">
-          {past.map((e) => (
-            <a href={'/events/' + e.slug} class="bg-cream-2/40 border border-ink/8 hover:border-ink/20 rounded-xl p-4 transition-all block group">
-              <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
-                <div>
-                  <p class="font-semibold text-ink text-[0.95rem] group-hover:text-burn transition-colors">{e.title}</p>
-                  <p class="text-[0.75rem] text-ink-soft mt-0.5">{formatDate((e as any).starts_at)} - {MODE_LABELS[e.mode] || e.mode} - {e.location || ''}</p>
-                </div>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="text-ink-soft group-hover:text-burn transition-colors hidden md:block"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-              </div>
-            </a>
-          ))}
-        </div>
-      </div>
-    )}
-
+<BaseLayout title="Events" description="Talks, workshops and conversations from EduRankAI on AI, education research and model evaluation.">
+<div class="ed ev">
+  <section class="ed-wrap ev-open" aria-labelledby="evTitle">
+    <p class="ed-kicker">Events</p>
+    <h1 class="ed-h1 ev-title" id="evTitle">Talks, workshops and conversations.</h1>
+    <p class="ed-dek">On AI, education research, model evaluation and the ground between them. Most are small and held for discussion rather than broadcast.</p>
   </section>
 
+  <section class="ed-section ed-band-white" aria-labelledby="evNext">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">Upcoming</p><h2 class="ed-h2" id="evNext">What is next.</h2></div></div>
+      {!readable && <p class="ev-empty" role="status">The events list could not be loaded just now. Please try again in a moment.</p>}
+      {readable && next.length === 0 && <p class="ev-empty">No events are scheduled right now. Dates are published as <a class="ev-a" href="/announcements">announcements</a> once they are decided.</p>}
+      {next.length > 0 && (
+        <ul class="ev-cards">
+          {next.map((e) => (
+            <li class="ev-card">
+              {e.image && <img src={e.image} alt="" loading="lazy" class="ev-img" />}
+              <div class="ev-card-body">
+                <h3 class="ed-h3"><a class="ev-a" href={e.href}>{e.title}</a></h3>
+                {e.text && <p class="ev-text">{e.text}</p>}
+                <dl class="ed-ledger ev-facts">{e.facts.map((f) => <div><dt>{f[0]}</dt><dd>{f[1]}</dd></div>)}</dl>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  </section>
+
+  {before.length > 0 && (
+    <section class="ed-section" aria-labelledby="evPast">
+      <div class="ed-wrap">
+        <div class="ed-head-row"><div><p class="ed-label">Past</p><h2 class="ed-h2" id="evPast">Earlier events.</h2></div></div>
+        <ul class="ed-index">
+          {before.map((e) => (
+            <li><a class="ed-index-row" href={e.href}>
+              <span class="ed-index-name ev-past-name">{e.title}</span>
+              <span class="ed-index-body"><span class="ed-index-text">{e.meta}</span></span>
+              <span class="ed-index-meta"><span></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={ARROW}></path></svg></span>
+            </a></li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )}
+</div>
 </BaseLayout>
+
+<style>
+  .ev-open { padding-top: clamp(40px, 6vw, 88px); padding-bottom: clamp(40px, 5vw, 72px); }
+  .ev-title { max-width: 16ch; }
+  .ev-a { color: var(--ed-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .ev-empty { margin: 0; padding: 20px 22px; background: var(--ed-paper2); color: var(--ed-ink2); max-width: 48rem; }
+  .ev-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 24px; }
+  .ev-card { display: grid; grid-template-columns: 1fr; border: 1px solid var(--ed-line); background: #fff; }
+  @media (min-width: 900px) { .ev-card { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); } }
+  .ev-img { width: 100%; height: 100%; min-height: 200px; object-fit: cover; display: block; }
+  .ev-card-body { padding: clamp(20px, 3vw, 32px); display: grid; gap: 14px; align-content: start; }
+  .ev-card-body .ed-h3 { margin: 0; }
+  .ev-text { margin: 0; color: var(--ed-ink2); line-height: 1.65; }
+  .ev-facts { margin-top: 4px; }
+  .ev-past-name { font-size: clamp(1.2rem, 1.8vw, 1.6rem); }
+</style>
