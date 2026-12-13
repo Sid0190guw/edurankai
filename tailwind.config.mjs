@@ -23,7 +23,10 @@ export default {
           3: '#E9E3D9'
         },
         burn: {
-          DEFAULT: '#FF4F00',
+          // Was #FF4F00, which is 3.1:1 on white: every text-burn line and every white label on a
+          // bg-burn button failed WCAG AA. #BF3D00 is 5.4:1 on white and 4.7:1 on cream-2, and still
+          // reads as the brand orange. The editorial system keeps #ff4f00 for marks, never for text.
+          DEFAULT: '#BF3D00',
           2: '#FF7040',
           3: '#FF9870',
           pale: '#FFF3EE',

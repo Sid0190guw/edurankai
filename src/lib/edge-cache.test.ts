@@ -16,7 +16,7 @@ describe('the CDN can store public pages', () => {
     for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet', '/announcements', '/announcements/hei-inaugural-rankings-july-2027', '/image-credits',
       '/research/ananta', '/research/evs', '/announcements/ananta-first-model-september-2027/record-v1.txt',
       '/announcements/ananta-first-model-september-2027/record.json', '/announcements/ananta-first-model-september-2027/cite.bib',
-      '/announcements/ananta-first-model-september-2027/v/1']) {
+      '/announcements/ananta-first-model-september-2027/v/1', '/hei', '/hei/v1', '/hei/story/a-published-story', '/ecosystem/hei']) {
       expect(isPublicCacheable(p), p).toBe(true);
     }
   });
@@ -28,9 +28,15 @@ describe('the CDN can store public pages', () => {
   });
   it('never caches private, gated or form pages', () => {
     for (const p of ['', '/portal', '/admin', '/apply', '/products/visvambhara/access', '/samarth/register', '/samarth/start', '/samarth/insights', '/verify/ABC123', '/api/track',
-      '/announcements/x/record-v0.txt', '/announcements/x/record.txt', '/announcements/x/v/0', '/announcements/x/v/1/extra', '/search']) {
+      '/announcements/x/record-v0.txt', '/announcements/x/record.txt', '/announcements/x/v/0', '/announcements/x/v/1/extra', '/search',
+      '/hei/register', '/hei/login', '/hei/claim', '/hei/portal', '/hei/portal/token', '/hei/story/x/edit']) {
       expect(isPublicCacheable(p), p).toBe(false);
     }
+  });
+  it('a cached page that answers 503 marks it degraded, so the middleware keeps it out of the CDN', () => {
+    // The middleware overwrites Cache-Control on every cacheable path; only x-era-degraded stops it.
+    const story = readFileSync('src/pages/hei/story/[slug].astro', 'utf8');
+    expect(story).toMatch(/status: 503, headers: \{[^}]*'x-era-degraded': '1'/);
   });
   it('every cached page reads no signed-in user to decide what to show', () => {
     const pages: Record<string, string> = {
@@ -40,6 +46,8 @@ describe('the CDN can store public pages', () => {
       '/announcements/x/v/2': 'src/pages/announcements/[slug]/v/[n].astro', '/announcements/x/record.json': 'src/pages/announcements/[slug]/[file].ts',
       '/research/ananta': 'src/pages/research/ananta.astro', '/research/evs': 'src/pages/research/evs.astro',
       '/image-credits': 'src/pages/image-credits.astro',
+      '/hei': 'src/pages/hei.astro', '/hei/v1': 'src/pages/hei/v1.astro', '/hei/story/x': 'src/pages/hei/story/[slug].astro',
+      '/ecosystem/hei': 'src/pages/ecosystem/hei.astro',
     };
     for (const [path, file] of Object.entries(pages)) {
       let src = '';

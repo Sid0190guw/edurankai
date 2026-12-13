@@ -16,11 +16,16 @@ async function read<T>(name: string, run: () => Promise<T[]>): Promise<T[]> {
   catch (e: any) { failed.add(name); console.error('[hei/v1] ' + name + ' read failed:', e?.cause?.message || e?.message); return []; }
 }
 // One after another, not in parallel: five small reads, and no shared sql fragment between them.
-const metrics: any[] = await read('metrics', () => db.select().from(heiMetrics).where(eq(heiMetrics.methodologyVersion, 'v1.0')).orderBy(asc(heiMetrics.sortOrder)));
-const aspects: any[] = await read('aspects', () => db.select().from(heiAspects).where(eq(heiAspects.methodologyVersion, 'v1.0')).orderBy(asc(heiAspects.sortOrder)));
-const pipelines: any[] = await read('pipelines', () => db.select().from(heiPipelines).orderBy(asc(heiPipelines.sortOrder)));
-const sdgMap: any[] = await read('sdg', () => db.select().from(heiSdgIndicMap).orderBy(asc(heiSdgIndicMap.sdgNumber)));
-const purusharthas: any[] = await read('purusharthas', () => db.select().from(heiPurusharthas).orderBy(asc(heiPurusharthas.sortOrder)));
+// The seed once wrote apostrophes as the six characters \u2019 (scripts/setup-hei-v1.mjs, fixed there;
+// db/hei-v1-copy-fixes.sql repairs the stored rows). Until that runs, decode any such sequence here so
+// the page never prints one.
+const decode = (v: unknown) => (typeof v === 'string' ? v.replace(/\\u([0-9a-fA-F]{4})/g, (_m, h) => String.fromCharCode(parseInt(h, 16))) : v);
+const tidy = (r: any) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, decode(v)]));
+const metrics: any[] = (await read('metrics', () => db.select().from(heiMetrics).where(eq(heiMetrics.methodologyVersion, 'v1.0')).orderBy(asc(heiMetrics.sortOrder)))).map(tidy);
+const aspects: any[] = (await read('aspects', () => db.select().from(heiAspects).where(eq(heiAspects.methodologyVersion, 'v1.0')).orderBy(asc(heiAspects.sortOrder)))).map(tidy);
+const pipelines: any[] = (await read('pipelines', () => db.select().from(heiPipelines).orderBy(asc(heiPipelines.sortOrder)))).map(tidy);
+const sdgMap: any[] = (await read('sdg', () => db.select().from(heiSdgIndicMap).orderBy(asc(heiSdgIndicMap.sdgNumber)))).map(tidy);
+const purusharthas: any[] = (await read('purusharthas', () => db.select().from(heiPurusharthas).orderBy(asc(heiPurusharthas.sortOrder)))).map(tidy);
 if (failed.size > 0) Astro.response.headers.set('x-era-degraded', '1');
 
 const aspectsByMetric = new Map<string, any[]>();
@@ -29,7 +34,7 @@ for (const a of aspects) {
   list.push(a);
   aspectsByMetric.set(a.metricId, list);
 }
-const metricRows = metrics.map((m, i) => ({ ...m, idx: String(i + 1).padStart(2, '0'), aspects: aspectsByMetric.get(m.id) || [] }));
+const metricRows = metrics.map((m, i) => ({ ...m, idx: String(i + 1).padStart(2, '0'), weight: (parseFloat(m.weightPercent || '0') || 0) + '%', aspects: aspectsByMetric.get(m.id) || [] }));
 const totalWeight = metrics.reduce((s, m) => s + (parseFloat(m.weightPercent || '0') || 0), 0);
 const USE = [
   ['direct_citation', 'Direct citation'],
@@ -68,7 +73,7 @@ const unavailable = 'This part of the framework could not be loaded just now. Pl
               <h3 class="ed-h3">{m.title}</h3>
               {m.subtitle && <p class="hv-sub">{m.subtitle}</p>}
             </div>
-            <span class="hv-weight">{m.weightPercent}%</span>
+            <span class="hv-weight">{m.weight}</span>
           </div>
           <p class="ed-p">{m.description}</p>
           {m.blurb && <p class="ed-small hv-blurb">{m.blurb}</p>}

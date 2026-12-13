@@ -236,10 +236,10 @@ for (const [id, m, ord, title, root, desc, sdg, notes] of RI_ASPECTS) {
 // === Seed Wellbeing's 3 duty-bearers ===
 const WELLBEING_ASPECTS = [
   ['wb_society', 'wellbeing', 21, 'Society duty', 'dāna',
-   'What society owes: giving to educational institutions; supporting students from outside the institution\\u2019s walls; cultural climate that honours learning. Measured via aggregate donation patterns to the institution, community engagement with its students, cultural metrics of how learning is regarded in the institution\\u2019s region. Society\\u2019s failure does not exempt the institution, but it does explain part of the score and should be visible to readers.',
+   'What society owes: giving to educational institutions; supporting students from outside the institution’s walls; cultural climate that honours learning. Measured via aggregate donation patterns to the institution, community engagement with its students, cultural metrics of how learning is regarded in the institution’s region. Society’s failure does not exempt the institution, but it does explain part of the score and should be visible to readers.',
    'SDG 1, SDG 17', 'Visible to readers — explains part of the score'],
   ['wb_government', 'wellbeing', 22, 'Government duty', 'rāj-dharma',
-   'What government owes: right governance of the flow from tax-collection to institutional execution. Identification and removal of corruption layers. Facilitation of teacher formation where qualified teachers do not yet exist. Per-student public funding actually reaching the institution; transparency of governance; punishment-as-reform of corruption when it appears. Government\\u2019s duty is duty, not ehsān — the citizen already paid through tax.',
+   'What government owes: right governance of the flow from tax-collection to institutional execution. Identification and removal of corruption layers. Facilitation of teacher formation where qualified teachers do not yet exist. Per-student public funding actually reaching the institution; transparency of governance; punishment-as-reform of corruption when it appears. Government’s duty is duty, not ehsān — the citizen already paid through tax.',
    'SDG 16', 'Duty, not favour — citizen already paid through tax'],
   ['wb_institution', 'wellbeing', 23, 'Institution duty', 'sva-dharma',
    'What the institution owes: faithful execution. Right recruitment of teachers, daily training in all eight HDI aspects, honest reporting, accountability to students above all other constituencies. Recruitment quality (do hired teachers embody what they transmit?), execution rigour (does the daily life of the campus match the prospectus?), accountability response (when something goes wrong, what does the institution actually do?).',
@@ -329,9 +329,9 @@ const SDG_MAP = [
   [9, 'Industry & Innovation', 'Vijñānam as right application', 'vijñānam ānando brahma', 'Innovation as fulfilment of knowledge, not novelty for its own sake.'],
   [10, 'Reduced Inequalities', 'Sarve bhavantu sukhinaḥ; dignity of all functional work', 'sarve bhavantu sukhinaḥ', 'May all beings be happy. Functional equality across all work that society needs.'],
   [11, 'Sustainable Cities', 'Vāstu and right urban dharma', 'śilpa-śāstra principles', 'Cities built in alignment with natural patterns; sustainable not as policy but as inherited wisdom.'],
-  [12, 'Responsible Consumption', 'Aparigraha; minimal grasping', 'aparigraha', 'Non-grasping. Consumption only what is needed for one\\u2019s svadharma to be fulfilled.'],
-  [13, 'Climate Action', 'Bhūmi is Mātā', 'mātā bhūmiḥ putro\\u2019haṁ pṛthivyāḥ', 'Earth as mother (Atharva Veda 12.1.12). Stewardship as filial duty — pollution as harm to one\\u2019s own mother.'],
-  [14, 'Life Below Water', 'Reverence for jala-jīva; varuṇa-dharma', 'jalachara-dharma', 'Aquatic life as worthy of protection; oceans as Varuṇa\\u2019s realm requiring reverence.'],
+  [12, 'Responsible Consumption', 'Aparigraha; minimal grasping', 'aparigraha', 'Non-grasping. Consumption only what is needed for one’s svadharma to be fulfilled.'],
+  [13, 'Climate Action', 'Bhūmi is Mātā', 'mātā bhūmiḥ putro’haṁ pṛthivyāḥ', 'Earth as mother (Atharva Veda 12.1.12). Stewardship as filial duty — pollution as harm to one’s own mother.'],
+  [14, 'Life Below Water', 'Reverence for jala-jīva; varuṇa-dharma', 'jalachara-dharma', 'Aquatic life as worthy of protection; oceans as Varuṇa’s realm requiring reverence.'],
   [15, 'Life on Land', 'Vana-rakṣaṇa; protection of forests, animals, soil', 'sarvabhūta-hita', 'All beings worthy of protection. Vanavāsa-tradition: time in forest as part of human development.'],
   [16, 'Peace, Justice, Strong Institutions', 'Dharma itself — that which holds the social table up', 'dharma eva hato hanti dharmo rakṣati rakṣitaḥ', 'Institutions that support standing, not extract value. Daṇḍa as reform of intent, not retribution.'],
   [17, 'Partnerships', 'Sangha; sanghaṭana; collective dharma-action', 'saha vīryaṁ karavāvahai', 'May we work together with vigour. Cooperative action for common dharma.']
