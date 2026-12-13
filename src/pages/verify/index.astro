@@ -1,102 +1,116 @@
 ---
+// /verify: the public credential ledger. Anyone can look up a certificate by its number and check
+// it against the published Ed25519 key.
+//
+// The list below shows certificates without the holder's name. A certificate exists so its holder
+// can prove it to someone they choose; that person has the number and sees the name on
+// /verify/<number>. Broadcasting every holder's name and course on an edge-cached public page went
+// beyond that purpose.
+//
+// It also used to say that the signing key stays on the application server and that the ledger
+// could be anchored to a public blockchain. The key is stored in the database (docs/security/
+// crypto-inventory.md, finding 1) and no anchoring exists, so neither is said any more.
 import BaseLayout from '@/layouts/BaseLayout.astro';
+import '@/styles/editorial.css';
 import { getLedger, getLedgerStats, getPublicKeyPem } from '@/lib/certificates';
 
-const stats = await getLedgerStats();
-const ledger = await getLedger(60);
+// A number typed into the form arrives here and goes straight to its own page, so the search works
+// without a script.
+const asked = (Astro.url.searchParams.get('cert') || '').trim();
+if (asked) return Astro.redirect('/verify/' + encodeURIComponent(asked.slice(0, 80)));
+
+let stats: { total: number; height: number } | null = null;
+let ledger: any[] = [];
+let ledgerReadable = true;
+try {
+  stats = await getLedgerStats();
+  ledger = await getLedger(60);
+} catch (e: any) {
+  ledgerReadable = false;
+  console.error('[verify] ledger read failed:', e?.cause?.message || e?.message);
+}
 let pubKey = '';
-try { pubKey = await getPublicKeyPem(); } catch {}
+try { pubKey = await getPublicKeyPem(); } catch (e: any) { console.error('[verify] public key read failed:', e?.cause?.message || e?.message); }
+if (!ledgerReadable || !pubKey) Astro.response.headers.set('x-era-degraded', '1');
 
 function fmt(d: any) { try { return new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }); } catch { return ''; } }
-function short(h: string | undefined) { if (!h) return '—'; return h.slice(0, 8) + '…' + h.slice(-6); }
+const short = (h: string | undefined) => (h ? h.slice(0, 10) + '...' + h.slice(-6) : 'none');
+const blocks = ledger.map((b: any) => ({ idx: b.chain_index, title: b.course_title, date: fmt(b.issued_at), cert: b.cert_number, hash: short(b.block_hash), href: '/verify/' + encodeURIComponent(b.cert_number) }));
 ---
-<BaseLayout title="Credential ledger" description="The EduRankAI verifiable credential ledger — a hash-chained, Ed25519-signed record of every certificate issued.">
+<BaseLayout title="Credential ledger" description="Check any EduRankAI certificate by its number. Every certificate is a block in a SHA-256 hash chain, signed with Ed25519, and the public key is published here.">
+<div class="ed vf">
+  <section class="ed-wrap vf-open" aria-labelledby="vfTitle">
+    <p class="ed-kicker">Credential ledger</p>
+    <div class="vf-head">
+      <div>
+        <h1 class="ed-h1 vf-title" id="vfTitle">Check any EduRankAI certificate.</h1>
+        <p class="ed-dek">Every certificate is a block in a hash chain: each block's hash includes the one before it, so changing any past record breaks every record after it. Each block is signed with Ed25519, and the public key is published below, so a certificate can be checked against it without relying on this page.</p>
+        <form class="vf-search" action="/verify" method="get" role="search">
+          <label class="ed-sr" for="vfCert">Certificate number</label>
+          <input id="vfCert" name="cert" type="text" placeholder="Certificate number, for example ERA-CERT-..." autocomplete="off" spellcheck="false" maxlength="80" />
+          <button class="ed-btn" type="submit">Check</button>
+        </form>
+      </div>
+      <dl class="ed-ledger" aria-label="The ledger">
+        <div><dt>Certificates</dt><dd>{stats ? stats.total : 'Could not be read just now'}</dd></div>
+        <div><dt>Chain height</dt><dd>{stats ? stats.height : 'Could not be read just now'}</dd></div>
+        <div><dt>Hash</dt><dd>SHA-256</dd></div>
+        <div><dt>Signature</dt><dd>Ed25519</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="ed-section ed-band-white" aria-labelledby="vfChain">
+    <div class="ed-wrap">
+      <div class="ed-head-row"><div><p class="ed-label">The chain</p><h2 class="ed-h2" id="vfChain">Most recent certificates.</h2></div></div>
+      <p class="ed-small vf-lead">Holders' names are not listed here. Someone shown a certificate by its holder can check it, name included, from its number.</p>
+      {!ledgerReadable && <p class="vf-empty" role="status">The ledger could not be read just now. Please try again in a moment.</p>}
+      {ledgerReadable && blocks.length === 0 && <p class="vf-empty">No certificates have been issued yet.</p>}
+      {blocks.length > 0 && (
+        <ol class="vf-blocks">
+          {blocks.map((b) => (
+            <li>
+              <span class="vf-idx ed-mono">#{b.idx}</span>
+              <span class="vf-main"><span class="vf-t">{b.title}</span><span class="vf-sub ed-mono">{b.cert} &middot; {b.date}</span></span>
+              <span class="vf-hash ed-mono">{b.hash}</span>
+              <a class="vf-check" href={b.href}>Check<span class="ed-sr"> certificate {b.cert}</span></a>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  </section>
+
+  <section class="ed-section" aria-labelledby="vfKey">
+    <div class="ed-wrap ed-split">
+      <div><p class="ed-label">Issuing key</p><h2 class="ed-h2" id="vfKey">The public key.</h2><p class="ed-p">This is all that is needed to check a certificate's signature.</p></div>
+      <div>
+        {pubKey ? <pre class="vf-key">{pubKey.trim()}</pre> : <p class="vf-empty" role="status">The public key could not be read just now.</p>}
+      </div>
+    </div>
+  </section>
+</div>
+</BaseLayout>
 
 <style>
-  body { background: #FAF8F5; color: #0E0B08; }
-  .lg-wrap { max-width: 1000px; margin: 0 auto; padding: 44px 5vw 80px; }
-  .lg-eye { font-family: 'Geist Mono', monospace; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: #FF4F00; font-weight: 700; }
-  .lg-h1 { font-family: 'Cormorant Garamond', serif; font-size: clamp(34px, 5vw, 54px); font-weight: 600; letter-spacing: -0.03em; margin: 8px 0 12px; line-height: 1.02; }
-  .lg-h1 em { color: #FF4F00; font-style: italic; font-weight: 500; }
-  .lg-sub { font-size: 16px; color: #2E2520; max-width: 660px; line-height: 1.65; }
-
-  .lg-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 26px 0; }
-  .lg-stat { background: #fff; border: 1px solid rgba(14,11,8,0.10); border-radius: 12px; padding: 16px 18px; }
-  .lg-stat-v { font-family: 'Cormorant Garamond', serif; font-size: 30px; font-weight: 600; line-height: 1; }
-  .lg-stat-l { font-family: 'Geist Mono', monospace; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #7A6F68; margin-top: 6px; font-weight: 700; }
-
-  .lg-search { display: flex; gap: 8px; margin: 18px 0 26px; flex-wrap: wrap; }
-  .lg-search input { flex: 1; min-width: 240px; background: #fff; border: 1px solid rgba(14,11,8,0.15); padding: 12px 16px; border-radius: 10px; font-family: ui-monospace, monospace; font-size: 14px; }
-  .lg-search button { background: #FF4F00; color: #fff; border: none; padding: 12px 24px; border-radius: 10px; font-family: 'Geist Mono', monospace; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 700; cursor: pointer; }
-
-  .lg-key { background: #0E0B08; color: #cfd6da; border-radius: 14px; padding: 20px 22px; margin-bottom: 26px; }
-  .lg-key h2 { font-family: 'Geist Mono', monospace; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: #67e8f9; font-weight: 700; margin: 0 0 10px; }
-  .lg-key pre { font-family: ui-monospace, monospace; font-size: 10.5px; color: #86efac; white-space: pre-wrap; word-break: break-all; margin: 0; line-height: 1.4; }
-
-  .lg-chain h2 { font-family: 'Cormorant Garamond', serif; font-size: 24px; font-weight: 600; margin: 0 0 14px; letter-spacing: -0.01em; }
-  .lg-block { background: #fff; border: 1px solid rgba(14,11,8,0.10); border-radius: 12px; padding: 16px 18px; margin-bottom: 8px; display: grid; grid-template-columns: 60px 1fr auto; gap: 14px; align-items: center; }
-  .lg-block-idx { font-family: 'Geist Mono', monospace; font-size: 22px; font-weight: 700; color: #FF4F00; text-align: center; }
-  .lg-block-title { font-family: 'Cormorant Garamond', serif; font-size: 17px; font-weight: 600; line-height: 1.2; }
-  .lg-block-sub { font-family: ui-monospace, monospace; font-size: 11px; color: #7A6F68; margin-top: 3px; }
-  .lg-block-hash { font-family: ui-monospace, monospace; font-size: 11px; color: #2E2520; text-align: right; }
-  .lg-block-hash a { color: #FF4F00; text-decoration: none; }
-  .lg-empty { padding: 30px; text-align: center; color: #7A6F68; font-family: 'Geist Mono', monospace; font-size: 13px; background: #fff; border: 1px solid rgba(14,11,8,0.10); border-radius: 12px; }
-  .lg-note { font-size: 13px; color: #7A6F68; line-height: 1.65; margin-top: 18px; }
+  .vf-open { padding-top: clamp(40px, 6vw, 88px); padding-bottom: clamp(48px, 6vw, 88px); }
+  .vf-head { display: grid; gap: 40px; grid-template-columns: 1fr; align-items: end; }
+  @media (min-width: 1000px) { .vf-head { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: clamp(40px, 5vw, 88px); } }
+  .vf-title { max-width: 16ch; }
+  .vf-search { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; max-width: 36rem; }
+  .vf-search input { flex: 1 1 240px; min-width: 0; height: 46px; padding: 0 18px; border: 1px solid var(--ed-line2); border-radius: 999px; background: #fff; font-family: var(--ed-mono); font-size: 0.95rem; color: var(--ed-ink); }
+  .vf-search input:focus-visible { outline: 2px solid var(--ed-ink); outline-offset: 2px; }
+  .vf-lead { margin: 0 0 18px; }
+  .vf-empty { margin: 0; padding: 18px 20px; background: var(--ed-paper2); color: var(--ed-ink2); }
+  .vf-blocks { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--ed-ink); }
+  .vf-blocks li { display: grid; grid-template-columns: 56px 1fr auto; gap: 6px 16px; align-items: baseline; padding: 14px 0; border-bottom: 1px solid var(--ed-line); }
+  @media (min-width: 760px) { .vf-blocks li { grid-template-columns: 64px 1fr 200px auto; } }
+  .vf-idx { color: var(--ed-mute); }
+  .vf-main { display: grid; gap: 3px; min-width: 0; }
+  .vf-t { font-weight: 600; color: var(--ed-ink); }
+  .vf-sub { font-size: 0.8125rem; color: var(--ed-mute); overflow-wrap: anywhere; }
+  .vf-hash { display: none; font-size: 0.8125rem; color: var(--ed-soft); }
+  @media (min-width: 760px) { .vf-hash { display: block; } }
+  .vf-check { font-size: 0.9rem; font-weight: 600; color: var(--ed-ink); text-decoration: underline; text-underline-offset: 3px; }
+  .vf-key { margin: 0; padding: 18px 20px; background: #fff; border: 1px solid var(--ed-line); font-family: var(--ed-mono); font-size: 0.8125rem; line-height: 1.5; color: var(--ed-ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
-
-<main class="lg-wrap">
-  <p class="lg-eye">EduRankAI · Public credential ledger</p>
-  <h1 class="lg-h1">Every certificate, <em>provably real</em>.</h1>
-  <p class="lg-sub">Each EduRankAI certificate is a block in a hash chain — its block hash includes the previous block's hash, so tampering with any past record breaks every later one. Each block is signed with Ed25519. Anyone can verify a credential here without trusting us.</p>
-
-  <div class="lg-strip">
-    <div class="lg-stat"><div class="lg-stat-v">{stats.total}</div><div class="lg-stat-l">Certificates on chain</div></div>
-    <div class="lg-stat"><div class="lg-stat-v">{stats.height}</div><div class="lg-stat-l">Chain height</div></div>
-    <div class="lg-stat"><div class="lg-stat-v">SHA-256</div><div class="lg-stat-l">Hash function</div></div>
-    <div class="lg-stat"><div class="lg-stat-v">Ed25519</div><div class="lg-stat-l">Signature scheme</div></div>
-  </div>
-
-  <form class="lg-search" id="verifyForm">
-    <input id="certInput" type="text" placeholder="Enter a certificate number, e.g. ERA-CERT-..." />
-    <button type="submit">Verify</button>
-  </form>
-
-  {pubKey && (
-    <div class="lg-key">
-      <h2>EduRankAI issuing public key · Ed25519</h2>
-      <pre>{pubKey.trim()}</pre>
-    </div>
-  )}
-
-  <div class="lg-chain">
-    <h2>The chain</h2>
-    {ledger.length === 0 ? (
-      <div class="lg-empty">No certificates issued yet. Complete a course and the first block appears here.</div>
-    ) : (
-      ledger.map((b: any) => (
-        <div class="lg-block">
-          <div class="lg-block-idx">#{b.chain_index}</div>
-          <div>
-            <div class="lg-block-title">{b.course_title}</div>
-            <div class="lg-block-sub">{b.holder_name || b.user_name || 'Learner'} · {fmt(b.issued_at)} · {b.cert_number}</div>
-          </div>
-          <div class="lg-block-hash">
-            block {short(b.block_hash)}<br/>
-            <a href={'/verify/' + b.cert_number}>verify &rarr;</a>
-          </div>
-        </div>
-      ))
-    )}
-  </div>
-
-  <p class="lg-note">The ledger root can additionally be anchored to a public blockchain on a periodic basis for third-party timestamping. The signing private key never leaves EduRankAI's server; only the public key above is published, which is all that is needed to verify any certificate.</p>
-</main>
-
-<script is:inline>
-  document.getElementById('verifyForm').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var v = document.getElementById('certInput').value.trim();
-    if (v) window.location.href = '/verify/' + encodeURIComponent(v);
-  });
-</script>
-</BaseLayout>
