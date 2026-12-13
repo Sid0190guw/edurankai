@@ -12,7 +12,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 
 | Family | Pages | Editorial | Legacy | Indexable | Edge-cached | Endpoints |
 |---|---:|---:|---:|---:|---:|---:|
-| Public | 91 | 16 | 75 | 67 | 20 | 3 |
+| Public | 91 | 18 | 73 | 67 | 20 | 3 |
 | Careers | 31 | 0 | 31 | 27 | 10 | 0 |
 | HEI | 7 | 7 | 0 | 6 | 4 | 0 |
 | SAMARTH | 25 | 25 | 0 | 19 | 13 | 0 |
@@ -20,7 +20,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | Portal | 173 | 4 | 169 | 0 | 0 | 2 |
 | Admin | 360 | 0 | 360 | 0 | 0 | 16 |
 | API | 0 | 0 | 0 | 0 | 0 | 419 |
-| **All** | **897** | **52** | **845** | **307** | **47** | **442** |
+| **All** | **897** | **54** | **843** | **307** | **47** | **442** |
 
 ## Public pages (91)
 
@@ -45,14 +45,14 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | `/credentials/course/[code]` | AquinTutor layout | legacy | public | no | dynamic |
 | `/credentials` | AquinTutor layout | legacy | public | yes | dynamic |
 | `/developers/mail` | Base layout | legacy | public | yes | dynamic |
-| `/developers` | Base layout | legacy | public | yes | edge |
+| `/developers` | Base layout | editorial | public | yes | edge |
 | `/ecosystem/[slug]` | Base layout | legacy | public | yes | edge |
 | `/ecosystem` | Base layout | editorial | public | yes | edge |
 | `/enroll-face` | Base layout | legacy | public, personalised | no | dynamic |
 | `/events/[slug]` | Base layout | legacy | public, personalised | yes | dynamic |
 | `/events/panel/[eventId]` | Base layout | legacy | public, personalised | yes | dynamic |
 | `/events/register/[slug]` | Base layout | legacy | public, personalised | yes | dynamic |
-| `/events` | Base layout | legacy | public | yes | edge |
+| `/events` | Base layout | editorial | public | yes | edge |
 | `/f/[slug]` | Base layout | legacy | public, personalised | no | dynamic |
 | `/f` | other | legacy | public, personalised | yes | dynamic |
 | `/faq` | Base layout | editorial | public | yes | edge |

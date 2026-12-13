@@ -17,6 +17,7 @@ Each item below was merged after CI passed. It was then checked on `https://www.
 | #27 | HEI: its own header and footer on every HEI page, one v1.0 framework shared by three pages, and rebuilt hub, framework and About pages |
 | #28 | Sitewide audit. See below. |
 | #29 | Contact, FAQ, ecosystem and the public credential ledger rebuilt in the editorial system. The ledger no longer lists holders' names, and no longer claims the signing key stays on the server or that the ledger is anchored to a blockchain. |
+| #30 | Developers (light, with the lab count read from the catalogue) and events (guarded reads, no schema change on a page view) rebuilt. The lab catalogue lists each lab once. |
 
 The audit (#28) adds:
 - 90 page titles no longer repeat the brand their layout already adds.
@@ -29,8 +30,8 @@ The audit (#28) adds:
 
 ## Left to do
 
-From the register: **52 of 897 pages** are built in the current design system. The rest still use the older styling and work as before:
-- 75 public pages
+From the register: **54 of 897 pages** are built in the current design system. The rest still use the older styling and work as before:
+- 73 public pages
 - 31 careers pages
 - 210 AquinTutor pages
 - 169 portal pages
@@ -38,7 +39,7 @@ From the register: **52 of 897 pages** are built in the current design system. T
 
 The order proposed for rebuilding them:
 1. Careers (index, role pages, apply)
-2. The remaining public pages (venture detail pages, products, policies, events, developers, labs, academies)
+2. The remaining public pages (venture detail pages, products, policies, labs, academies)
 3. AquinTutor's public pages
 4. The signed-in portal and admin screens
 
