@@ -34,6 +34,9 @@ import BaseLayout from '@/layouts/BaseLayout.astro';
 import MailClient from '@/components/MailClient.astro';
 import { canUseMailbox } from '@/lib/auth/mail-access';
 import { transportStatus } from '@/lib/mail-transport';
+import { getMailPolicy } from '@/lib/mail-policy';
+import { db } from '@/lib/db';
+import { sql } from 'drizzle-orm';
 
 // Declared before anything that uses them: `const` is not hoisted, and a handler reaching a later
 // declaration has taken pages down on this project.
@@ -58,6 +61,28 @@ if (access.allowed) {
     logFail('transportStatus', e);
   }
 }
+
+// What the super admin has switched off for this person, said before they compose rather than after
+// they press Send. canUseMailbox() has already refused a suspended mailbox, so only the external
+// switch can be off here. A failed read shows nothing extra: /api/mail/send checks again and refuses.
+let externalNote: string | null = null;
+if (access.allowed && access.via === 'employee') {
+  const pol = await getMailPolicy(user.id);
+  if (pol.ok && !pol.policy.externalAllowed) externalNote = pol.policy.externalNote;
+}
+
+// Messages kept in the old portal mailbox (/portal/mail, now a read-only archive). The Mail entry in
+// the workspace now opens this page directly, so the archive gets its own link here for the people
+// who have something in it. A failed read just leaves the link out: the archive is still at its URL.
+let hasArchive = false;
+if (access.allowed) {
+  try {
+    const r: any = await db.execute(sql`SELECT 1 FROM portal_mail_thread_state WHERE user_id = ${user.id} LIMIT 1`);
+    hasArchive = (Array.isArray(r) ? r : (r?.rows || [])).length > 0;
+  } catch (e: any) {
+    logFail('archive check', e);
+  }
+}
 ---
 <BaseLayout title="Mail" description="Your work mailbox." showNav={false} showFooter={false} noindex={true}>
   {!access.allowed && (
@@ -76,7 +101,10 @@ if (access.allowed) {
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
           <span>Workspace</span>
         </a>
-        <a class="empm-alt" href="/portal/notifications">Notifications</a>
+        <span class="empm-links">
+          {hasArchive && <a class="empm-alt" href="/portal/mail">Older messages</a>}
+          <a class="empm-alt" href="/portal/notifications">Notifications</a>
+        </span>
       </div>
 
       {/* Honest, and only about what THIS person can observe. The admin banner offers a "connect
@@ -96,10 +124,38 @@ if (access.allowed) {
         </p>
       )}
 
+      {externalNote && <p class="empm-note">{externalNote} Messages to colleagues are unaffected.</p>}
+      <p class="empm-new" id="empmNew" hidden>
+        <span id="empmNewText">New mail has arrived.</span>
+        <button type="button" id="empmNewShow">Show it</button>
+      </p>
+
       <MailClient user={user} basePath={HERE} />
     </div>
   )}
 </BaseLayout>
+
+<script is:inline>
+  // Ask for new mail once when the mailbox opens (/api/mail/refresh polls the company inbox at most
+  // every three minutes for everyone). Nothing reloads on its own: a reload could throw away a
+  // message being written, so new mail is announced and the person chooses when to show it.
+  (function () {
+    if (!document.querySelector('.empm')) return;
+    var bar = document.getElementById('empmNew');
+    var text = document.getElementById('empmNewText');
+    var show = document.getElementById('empmNewShow');
+    if (show) show.addEventListener('click', function () { window.location.reload(); });
+    fetch('/api/mail/refresh', { method: 'POST', credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok && d.delivered > 0 && bar && text) {
+          text.textContent = d.delivered === 1 ? 'A new message has arrived.' : d.delivered + ' new messages have arrived.';
+          bar.hidden = false;
+        }
+      })
+      .catch(function () {});
+  })();
+</script>
 
 <style is:global>
   /* The mail client reads --o-* tokens with dark fallbacks (see MailClient.astro). Pinning them
@@ -128,6 +184,13 @@ if (access.allowed) {
     min-height:44px; padding:0 12px; border-radius:10px;
     color:var(--o-mid); text-decoration:none; font-size:13px; font-weight:700;
   }
+  .empm-links { display:inline-flex; align-items:center; gap:4px; }
+  .empm-new {
+    margin:0; padding:8px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px;
+    font-size:13px; background:rgba(34,197,94,0.10); border-bottom:1px solid rgba(34,197,94,0.25); color:#86efac;
+  }
+  .empm-new[hidden] { display:none; }
+  .empm-new button { min-height:36px; padding:0 14px; border-radius:8px; border:1px solid rgba(134,239,172,0.4); background:transparent; color:#dcfce7; font:inherit; font-weight:700; cursor:pointer; }
   .empm-back:hover, .empm-alt:hover, .empm-back:focus-visible, .empm-alt:focus-visible { color:var(--o-hi); background:var(--o-panel); }
   .empm-note {
     margin:0; padding:9px 14px; font-size:12.5px; line-height:1.5;

@@ -316,12 +316,12 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
   {
     key: 'mail',
     label: 'Mail',
-    href: '/portal/mail',
+    href: '/portal/employee/mail',
     icon: 'message',
     group: 'communicate',
     bar: 7,
     audience: worksHere,
-    gate: 'Page: signed in (mail.astro). /portal/mail is now a READ-ONLY ARCHIVE of the old portal_mail_* schema and redirects to /portal/employee/mail — the real SMTP/IMAP client — for anyone with nothing stored in it. Narrowed here to people who work here, which matches canUseMailbox() on the route it hands off to. See NAV_BACKLOG mail.archive.',
+    gate: 'Page: canUseMailbox() (src/lib/auth/mail-access.ts): an active employee record, and a mailbox the super admin has not switched off (src/lib/mail-policy.ts). Opens the real SMTP/IMAP client directly. The old /portal/mail archive is linked from inside the mailbox for people who have messages in it. See NAV_BACKLOG mail.archive.',
   },
 
   // ---------------------------------------------------------------- time

@@ -1,0 +1,287 @@
+---
+// /admin/mail/access - EMPLOYEE MAIL ACCESS, for the super admin.
+//
+// Every active employee has a mailbox at /portal/employee/mail by default: they can write to
+// colleagues, and to anyone outside through the company's SMTP account, and mail sent to their
+// address arrives through the inbound poller. This page is where that is switched off, for one
+// person or for everyone, and where each change is recorded with who made it and why.
+//
+// What it controls is enforced on the server (src/lib/mail-policy.ts, read by canUseMailbox() and
+// by /api/mail/send and the scheduled sender), not by hiding buttons. What it does NOT control is
+// stated on the page: system mail and campaigns have their own switches, and mail already handed to
+// another provider cannot be recalled.
+//
+// Reading message CONTENT is not on this page. It lists people and their switches only.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { db } from '@/lib/db';
+import { sql } from 'drizzle-orm';
+import { can } from '@/lib/auth/permissions';
+import { publicOrigin as requestPublicOrigin } from '@/lib/public-url';
+import { readPolicyOverview, applyPolicyChange, type PolicyChange, type PolicyOverview } from '@/lib/mail-policy';
+import { transportStatus } from '@/lib/mail-transport';
+
+// Declared before the POST handler that uses them: `const` is not hoisted.
+const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function sameOriginRequest(request: Request): boolean {
+  const expected = new Set([requestPublicOrigin(request), new URL(request.url).origin]);
+  const origin = request.headers.get('origin');
+  const referer = request.headers.get('referer');
+  try {
+    if (origin) return expected.has(new URL(origin).origin);
+    if (referer) return expected.has(new URL(referer).origin);
+  } catch { return false; }
+  return false;
+}
+function fmt(iso: string | null): string {
+  if (!iso) return '';
+  try { return new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch { return ''; }
+}
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user as any, 'mail.manage')) return Astro.redirect('/admin/mail');
+
+let okMsg = '';
+let errMsg = '';
+
+if (Astro.request.method === 'POST') {
+  if (!sameOriginRequest(Astro.request)) {
+    errMsg = 'That request did not come from this page, so nothing was changed.';
+  } else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    const action = String(fd.get('action') || '');
+    const reason = String(fd.get('reason') || '');
+    const target = String(fd.get('user_id') || '');
+    let change: PolicyChange | null = null;
+    if (action === 'org-mailboxes-on') change = { scope: 'org', field: 'mailboxes_enabled', value: true };
+    else if (action === 'org-mailboxes-off') change = { scope: 'org', field: 'mailboxes_enabled', value: false };
+    else if (action === 'org-external-on') change = { scope: 'org', field: 'external_sending_enabled', value: true };
+    else if (action === 'org-external-off') change = { scope: 'org', field: 'external_sending_enabled', value: false };
+    else if (UUID.test(target) && action === 'user-suspend') change = { scope: 'user', userId: target, field: 'mailbox_suspended', value: true };
+    else if (UUID.test(target) && action === 'user-restore') change = { scope: 'user', userId: target, field: 'mailbox_suspended', value: false };
+    else if (UUID.test(target) && action === 'user-block-external') change = { scope: 'user', userId: target, field: 'external_blocked', value: true };
+    else if (UUID.test(target) && action === 'user-allow-external') change = { scope: 'user', userId: target, field: 'external_blocked', value: false };
+    if (!change) {
+      errMsg = 'That change was not recognised, so nothing was changed.';
+    } else {
+      try {
+        await applyPolicyChange(String((user as any).id), change, reason);
+        okMsg = 'Saved. The change applies from the next request each person makes.';
+      } catch (e: any) {
+        console.error('[admin/mail/access] change failed:', reasonOf(e));
+        errMsg = /reason/i.test(String(e?.message || '')) ? String(e.message) : 'The change was not saved: ' + reasonOf(e);
+      }
+    }
+  }
+}
+
+let overview: PolicyOverview | null = null;
+let overviewError = '';
+try { overview = await readPolicyOverview(); } catch (e: any) { overviewError = reasonOf(e); console.error('[admin/mail/access] policy read failed:', overviewError); }
+
+let people: any[] = [];
+let peopleError = '';
+try {
+  people = rows(await db.execute(sql`
+    SELECT e.id AS employee_id, e.user_id, e.full_name, e.designation, e.employment_type,
+           d.name AS department, u.email AS login_email, u.mailbox_address, u.internal_handle,
+           u.is_active AS user_active
+    FROM hr_employees e
+    LEFT JOIN users u ON u.id = e.user_id
+    LEFT JOIN departments d ON d.id = e.department_id
+    WHERE e.is_active = true AND lower(coalesce(e.employment_status, 'active')) <> 'inactive'
+    ORDER BY e.full_name
+    LIMIT 3000
+  `));
+} catch (e: any) {
+  peopleError = reasonOf(e);
+  console.error('[admin/mail/access] employee read failed:', peopleError);
+}
+
+let transport = { mode: 'none' as string, detail: '' };
+let lastPoll: string | null = null;
+try { transport = await transportStatus(); } catch (e: any) { console.error('[admin/mail/access] transport read failed:', reasonOf(e)); }
+try { const r = rows(await db.execute(sql`SELECT imap_last_run FROM mail_config WHERE id = 1`))[0]; lastPoll = r?.imap_last_run ? new Date(r.imap_last_run).toISOString() : null; } catch (e: any) { console.error('[admin/mail/access] poll time read failed:', reasonOf(e)); }
+
+const installed = !!overview && overview.installed;
+const org = overview ? overview.org : null;
+const list = people.map((p) => {
+  const uid = p.user_id ? String(p.user_id) : '';
+  const pol = uid && overview ? overview.users.get(uid) : undefined;
+  const address = p.internal_handle && String(p.internal_handle).includes('@') ? String(p.internal_handle) : (p.mailbox_address ? String(p.mailbox_address) : '');
+  const suspended = !!pol && pol.mailboxSuspended;
+  const blocked = !!pol && pol.externalBlocked;
+  let state = 'On';
+  if (!uid) state = 'No sign-in account';
+  else if (p.user_active === false) state = 'Sign-in account inactive';
+  else if (org && !org.mailboxesEnabled) state = 'Off (organisation)';
+  else if (suspended) state = 'Suspended';
+  const outside = !uid || state !== 'On' ? '' : (org && !org.externalEnabled) ? 'Paused (organisation)' : blocked ? 'Blocked' : 'Allowed';
+  return {
+    uid, name: String(p.full_name || ''), role: [p.designation, p.department, p.employment_type].filter(Boolean).join(' · '),
+    address: address || (uid ? 'Assigned when first used' : ''), state, outside, suspended, blocked,
+    changed: pol ? fmt(pol.updatedAt) : '', why: pol?.reason || '',
+    search: (String(p.full_name || '') + ' ' + address + ' ' + String(p.login_email || '') + ' ' + String(p.department || '')).toLowerCase(),
+  };
+});
+const counts = {
+  total: list.length,
+  on: list.filter((p) => p.state === 'On').length,
+  noAccount: list.filter((p) => !p.uid).length,
+  suspended: list.filter((p) => p.suspended).length,
+  blocked: list.filter((p) => p.blocked).length,
+};
+---
+<AdminLayout title="Employee mail access" activeNav="mail-access">
+<div class="ma">
+  <header class="ma-head">
+    <p class="ma-kicker">Mail</p>
+    <h1>Employee mail access</h1>
+    <p class="ma-lead">Every active employee has a mailbox at <code>/portal/employee/mail</code>. They can write to colleagues and to outside addresses, and mail sent to their address arrives in it. Switch it off here, for one person or for everyone. Each change is kept with who made it and why.</p>
+  </header>
+
+  {okMsg && <p class="ma-ok" role="status">{okMsg}</p>}
+  {errMsg && <p class="ma-err" role="alert">{errMsg}</p>}
+
+  {overview && !installed && (
+    <section class="ma-card ma-warn">
+      <h2>The switches are not installed yet</h2>
+      <p>Every employee mailbox is on, with outside sending allowed. To be able to switch them off, run this once against the production database:</p>
+      <pre>psql "$DATABASE_URL" -f db/mail-access-policy.sql</pre>
+      <p>It creates three tables and changes nobody's mail: the defaults are on and allowed.</p>
+    </section>
+  )}
+  {overviewError && <p class="ma-err" role="alert">The current switches could not be read, so none can be changed right now: {overviewError}</p>}
+
+  <section class="ma-card">
+    <h2>Organisation</h2>
+    <dl class="ma-facts">
+      <div><dt>Employee mailboxes</dt><dd>{org ? (org.mailboxesEnabled ? 'On' : 'Off for everyone') : 'Unknown'}</dd></div>
+      <div><dt>Sending outside</dt><dd>{org ? (org.externalEnabled ? 'Allowed' : 'Paused for everyone (outbound lockdown)') : 'Unknown'}</dd></div>
+      <div><dt>Outgoing server</dt><dd>{transport.mode === 'smtp' ? 'Configured (' + transport.detail + ')' : 'Not configured: outside mail cannot leave. Set it in Mail settings.'}</dd></div>
+      <div><dt>Last inbound check</dt><dd>{lastPoll ? fmt(lastPoll) : 'Never, or unknown'}</dd></div>
+      <div><dt>People</dt><dd>{counts.total} active employees: {counts.on} with mail on, {counts.noAccount} without a sign-in account, {counts.suspended} suspended, {counts.blocked} blocked from outside sending</dd></div>
+    </dl>
+    {installed && org && (
+      <div class="ma-orgforms">
+        <form method="POST" class="ma-form">
+          <input type="hidden" name="action" value={org.mailboxesEnabled ? 'org-mailboxes-off' : 'org-mailboxes-on'} />
+          <label>Reason <input name="reason" required minlength="5" maxlength="500" placeholder="Why" /></label>
+          <button type="submit" class={org.mailboxesEnabled ? 'danger' : ''}>{org.mailboxesEnabled ? 'Switch off every employee mailbox' : 'Switch employee mailboxes back on'}</button>
+        </form>
+        <form method="POST" class="ma-form">
+          <input type="hidden" name="action" value={org.externalEnabled ? 'org-external-off' : 'org-external-on'} />
+          <label>Reason <input name="reason" required minlength="5" maxlength="500" placeholder="Why" /></label>
+          <button type="submit" class={org.externalEnabled ? 'danger' : ''}>{org.externalEnabled ? 'Pause all outside sending' : 'Resume outside sending'}</button>
+        </form>
+      </div>
+    )}
+    <p class="ma-small">These switches cover mail employees write in their mailbox, including scheduled messages. They do not cover system mail (offer letters, notifications), campaigns or the transactional API, and they never lock out the super admin. A message already handed to another mail provider cannot be recalled.</p>
+  </section>
+
+  <section class="ma-card">
+    <div class="ma-row-head">
+      <h2>People</h2>
+      <label class="ma-search">Find <input id="maFind" type="search" placeholder="Name, address or department" autocomplete="off" /></label>
+    </div>
+    {peopleError && <p class="ma-err" role="alert">The employee list could not be read: {peopleError}</p>}
+    {!peopleError && list.length === 0 && <p>No active employees were found.</p>}
+    {list.length > 0 && (
+      <div class="ma-table-wrap">
+        <table class="ma-table">
+          <thead><tr><th scope="col">Person</th><th scope="col">Address</th><th scope="col">Mailbox</th><th scope="col">Outside sending</th><th scope="col">Change</th></tr></thead>
+          <tbody>
+            {list.map((p) => (
+              <tr data-find={p.search}>
+                <td><span class="ma-name">{p.name}</span>{p.role && <span class="ma-sub">{p.role}</span>}</td>
+                <td class="ma-mono">{p.address}</td>
+                <td><span class={'ma-state ' + (p.state === 'On' ? 'on' : 'off')}>{p.state}</span>{p.changed && <span class="ma-sub">{p.changed}{p.why ? ': ' + p.why : ''}</span>}</td>
+                <td>{p.outside && <span class={'ma-state ' + (p.outside === 'Allowed' ? 'on' : 'off')}>{p.outside}</span>}</td>
+                <td>
+                  {installed && p.uid && (
+                    <form method="POST" class="ma-form ma-inline">
+                      <input type="hidden" name="user_id" value={p.uid} />
+                      <input name="reason" required minlength="5" maxlength="500" placeholder="Reason" aria-label={'Reason for the change to ' + p.name} />
+                      <button type="submit" name="action" value={p.suspended ? 'user-restore' : 'user-suspend'} class={p.suspended ? '' : 'danger'}>{p.suspended ? 'Restore mailbox' : 'Suspend mailbox'}</button>
+                      <button type="submit" name="action" value={p.blocked ? 'user-allow-external' : 'user-block-external'}>{p.blocked ? 'Allow outside' : 'Block outside'}</button>
+                    </form>
+                  )}
+                  {!p.uid && <span class="ma-sub">Link a sign-in account in HR to give this person a mailbox.</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+
+  {installed && overview && (
+    <section class="ma-card">
+      <h2>Changes</h2>
+      {overview.log.length === 0 && <p>No change has been made yet.</p>}
+      {overview.log.length > 0 && (
+        <ol class="ma-log">
+          {overview.log.map((l) => <li><span class="ma-mono">{fmt(l.at)}</span> <strong>{l.change}</strong>{l.target ? ' for ' + l.target : ''}, by {l.actor || 'unknown'}. <span class="ma-sub">{l.reason}</span></li>)}
+        </ol>
+      )}
+      <p class="ma-small">The change log refuses edits and deletions at the database level. The database owner could still remove that protection; the application cannot.</p>
+    </section>
+  )}
+</div>
+</AdminLayout>
+
+<script is:inline>
+  (function () {
+    var box = document.getElementById('maFind');
+    if (!box) return;
+    box.addEventListener('input', function () {
+      var q = box.value.trim().toLowerCase();
+      document.querySelectorAll('tr[data-find]').forEach(function (tr) {
+        tr.style.display = !q || tr.getAttribute('data-find').indexOf(q) !== -1 ? '' : 'none';
+      });
+    });
+  })();
+</script>
+
+<style>
+  .ma { max-width: 1200px; display: grid; gap: 18px; }
+  .ma-head h1 { margin: 2px 0 8px; font-size: 1.6rem; }
+  .ma-kicker { margin: 0; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.7; }
+  .ma-lead { margin: 0; max-width: 60rem; line-height: 1.6; opacity: 0.85; }
+  .ma code, .ma pre, .ma-mono { font-family: ui-monospace, 'Geist Mono', Consolas, monospace; font-size: 0.85em; }
+  .ma pre { padding: 10px 12px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; overflow-x: auto; }
+  .ma-card { border: 1px solid rgba(127, 127, 127, 0.28); border-radius: 10px; padding: 18px 20px; display: grid; gap: 12px; }
+  .ma-card h2 { margin: 0; font-size: 1.1rem; }
+  .ma-warn { border-color: rgba(217, 119, 6, 0.55); }
+  .ma-ok { margin: 0; padding: 10px 14px; border-left: 3px solid #16a34a; background: rgba(22, 163, 74, 0.1); }
+  .ma-err { margin: 0; padding: 10px 14px; border-left: 3px solid #dc2626; background: rgba(220, 38, 38, 0.1); }
+  .ma-facts { margin: 0; display: grid; gap: 6px; }
+  .ma-facts > div { display: grid; grid-template-columns: 180px 1fr; gap: 12px; }
+  @media (max-width: 640px) { .ma-facts > div { grid-template-columns: 1fr; gap: 2px; } }
+  .ma-facts dt { opacity: 0.7; }
+  .ma-facts dd { margin: 0; }
+  .ma-orgforms { display: flex; flex-wrap: wrap; gap: 12px; }
+  .ma-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ma-form label { display: inline-flex; align-items: center; gap: 6px; }
+  .ma-form input[name="reason"] { min-width: 160px; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(127, 127, 127, 0.4); background: transparent; color: inherit; font: inherit; }
+  .ma-form button { min-height: 36px; padding: 0 12px; border-radius: 6px; border: 1px solid rgba(127, 127, 127, 0.45); background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+  .ma-form button.danger { border-color: rgba(220, 38, 38, 0.6); color: #ef4444; }
+  .ma-small { margin: 0; font-size: 0.85rem; opacity: 0.75; line-height: 1.55; }
+  .ma-row-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+  .ma-search input { margin-left: 6px; padding: 7px 10px; border-radius: 6px; border: 1px solid rgba(127, 127, 127, 0.4); background: transparent; color: inherit; font: inherit; min-width: 240px; }
+  .ma-table-wrap { overflow-x: auto; }
+  .ma-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .ma-table th { text-align: left; font-weight: 600; opacity: 0.7; padding: 8px 10px 8px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.35); white-space: nowrap; }
+  .ma-table td { padding: 10px 10px 10px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.18); vertical-align: top; }
+  .ma-name { display: block; font-weight: 600; }
+  .ma-sub { display: block; font-size: 0.8rem; opacity: 0.7; margin-top: 2px; }
+  .ma-state { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; }
+  .ma-state.on { color: #16a34a; }
+  .ma-state.off { color: #dc2626; }
+  .ma-inline input[name="reason"] { min-width: 120px; }
+  .ma-log { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.9rem; }
+</style>

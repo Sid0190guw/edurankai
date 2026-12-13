@@ -267,6 +267,7 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'mail-settings',  label: 'Mail settings',     href: '/admin/mail/settings',  icon: 'cog',      section: 'settings' },
       { id: 'mail-domains',   label: 'Sending domains',   href: '/admin/mail/domains',   icon: 'globe',    section: 'settings' },
       { id: 'mail-mailboxes', label: 'Mailboxes',         href: '/admin/mail/mailboxes', icon: 'inbox',    section: 'settings' },
+      { id: 'mail-access',    label: 'Employee mail access', href: '/admin/mail/access', icon: 'shield', section: 'settings' },
       // The commercial layer. 'settings' for the same reason as the six above: these are mail
       // PLATFORM screens (tenants, plans, quotas, invoices), super admin only.
       { id: 'mail-tenants',   label: 'Tenants & teams',   href: '/admin/mail/tenants',   icon: 'users',    section: 'settings' },
