@@ -12,7 +12,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 
 | Family | Pages | Editorial | Legacy | Indexable | Edge-cached | Endpoints |
 |---|---:|---:|---:|---:|---:|---:|
-| Public | 91 | 12 | 79 | 67 | 20 | 3 |
+| Public | 91 | 16 | 75 | 67 | 20 | 3 |
 | Careers | 31 | 0 | 31 | 27 | 10 | 0 |
 | HEI | 7 | 7 | 0 | 6 | 4 | 0 |
 | SAMARTH | 25 | 25 | 0 | 19 | 13 | 0 |
@@ -20,7 +20,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | Portal | 173 | 4 | 169 | 0 | 0 | 2 |
 | Admin | 360 | 0 | 360 | 0 | 0 | 16 |
 | API | 0 | 0 | 0 | 0 | 0 | 419 |
-| **All** | **897** | **48** | **849** | **307** | **47** | **442** |
+| **All** | **897** | **52** | **845** | **307** | **47** | **442** |
 
 ## Public pages (91)
 
@@ -40,14 +40,14 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | `/announcements` | Base layout | editorial | public | yes | edge |
 | `/bootcamp` | Base layout | legacy | public | yes | dynamic |
 | `/c/[token]` | Base layout | legacy | public | yes | dynamic |
-| `/contact` | Base layout | legacy | public | yes | dynamic |
+| `/contact` | Base layout | editorial | public | yes | dynamic |
 | `/credentials/[number]` | AquinTutor layout | legacy | public | no | dynamic |
 | `/credentials/course/[code]` | AquinTutor layout | legacy | public | no | dynamic |
 | `/credentials` | AquinTutor layout | legacy | public | yes | dynamic |
 | `/developers/mail` | Base layout | legacy | public | yes | dynamic |
 | `/developers` | Base layout | legacy | public | yes | edge |
 | `/ecosystem/[slug]` | Base layout | legacy | public | yes | edge |
-| `/ecosystem` | Base layout | legacy | public | yes | edge |
+| `/ecosystem` | Base layout | editorial | public | yes | edge |
 | `/enroll-face` | Base layout | legacy | public, personalised | no | dynamic |
 | `/events/[slug]` | Base layout | legacy | public, personalised | yes | dynamic |
 | `/events/panel/[eventId]` | Base layout | legacy | public, personalised | yes | dynamic |
@@ -55,7 +55,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | `/events` | Base layout | legacy | public | yes | edge |
 | `/f/[slug]` | Base layout | legacy | public, personalised | no | dynamic |
 | `/f` | other | legacy | public, personalised | yes | dynamic |
-| `/faq` | Base layout | legacy | public | yes | edge |
+| `/faq` | Base layout | editorial | public | yes | edge |
 | `/forgot-password` | Base layout | legacy | public | no | dynamic |
 | `/founder/console` | Admin layout | legacy | public, personalised | no | dynamic |
 | `/founder/console/person/[id]/intelligence` | Base layout | legacy | public, personalised | yes | dynamic |
@@ -115,7 +115,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | `/verify/[cert]` | Base layout | legacy | public | yes | dynamic |
 | `/verify/document/[serial]` | Base layout | legacy | public | no | dynamic |
 | `/verify/id/[token]` | Base layout | legacy | public, personalised | no | dynamic |
-| `/verify` | Base layout | legacy | public | yes | edge |
+| `/verify` | Base layout | editorial | public | yes | edge |
 | `/verify-by-questions` | Base layout | legacy | public | no | dynamic |
 
 ## Careers pages (31)
