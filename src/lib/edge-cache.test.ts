@@ -13,7 +13,7 @@ describe('the CDN can store public pages', () => {
     expect(ANON_EDGE_CACHE_CONTROL).not.toMatch(/private|no-store|no-cache/);
   });
   it('caches the public pages', () => {
-    for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet']) {
+    for (const p of ['/', '/about', '/careers', '/samarth', '/samarth/questions', '/samarth/services/data-engineering', '/samarth/for/startups', '/policy/privacy', '/ecosystem/sancharan', '/careers/llm-engineering-intern', '/products/meet', '/announcements', '/announcements/hei-inaugural-rankings-july-2027', '/image-credits']) {
       expect(isPublicCacheable(p), p).toBe(true);
     }
   });
@@ -32,6 +32,8 @@ describe('the CDN can store public pages', () => {
     const pages: Record<string, string> = {
       '/': 'src/pages/index.astro', '/about': 'src/pages/about.astro', '/careers': 'src/pages/careers/index.astro',
       '/samarth': 'src/pages/samarth/index.astro',
+      '/announcements': 'src/pages/announcements/index.astro', '/announcements/x': 'src/pages/announcements/[slug].astro',
+      '/image-credits': 'src/pages/image-credits.astro',
     };
     for (const [path, file] of Object.entries(pages)) {
       let src = '';

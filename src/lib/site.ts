@@ -24,6 +24,7 @@ export const NAV_PRIMARY = [
   { label: 'SAMARTH', href: '/samarth' },
   { label: 'Ecosystem', href: '/ecosystem' },
   { label: 'Careers', href: '/careers' },
+  { label: 'Announcements', href: '/announcements' },
   { label: 'Events', href: '/events' },
   { label: 'Policy', href: '/policy' },
   { label: 'Contact', href: '/contact' }
