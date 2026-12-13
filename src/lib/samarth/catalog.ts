@@ -24,7 +24,7 @@ export const SAMARTH = {
 };
 
 export interface Sector {
-  id: 'tertiary' | 'secondary' | 'manufacturing';
+  id: 'primary' | 'tertiary' | 'secondary' | 'manufacturing';
   title: string;
   lead: string;
   industries: string[];
@@ -32,6 +32,13 @@ export interface Sector {
 }
 
 export const SECTORS: readonly Sector[] = [
+  {
+    id: 'primary',
+    title: 'Natural resources and the primary sector',
+    lead: 'Organisations that grow, extract and manage what the land and water provide: farms, fisheries, forests, mines and water utilities.',
+    industries: ['Agriculture', 'Food production', 'Fisheries and aquaculture', 'Forestry', 'Mining', 'Oil and gas', 'Water resources'],
+    solutions: ['Precision agriculture', 'Remote sensing and earth observation', 'Crop, yield and resource forecasting', 'Supply and provenance traceability', 'Environmental monitoring', 'Field and site automation', 'Water management systems'],
+  },
   {
     id: 'tertiary',
     title: 'Services and the tertiary sector',
