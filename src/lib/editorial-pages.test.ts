@@ -106,3 +106,15 @@ describe('events', () => {
     expect(s).not.toMatch(/LinkedIn/);
   });
 });
+
+describe('labs', () => {
+  const s = read('src/pages/labs.astro');
+  it('is in the editorial system and names no other company\'s product', () => {
+    expect(s).toMatch(/@\/styles\/editorial\.css/);
+    expect(s).not.toMatch(/Canvas|Moodle|Blackboard/);
+  });
+  it('claims only the LTI version that exists', () => {
+    expect(s).toMatch(/LTI 1\.1/);
+    expect(s).not.toMatch(/LTI 1\.3|SSO/);
+  });
+});
