@@ -5,7 +5,9 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { deliverMessage, parseAddressList, getMailboxAddress, logOutbound, getMailConfig, deliveryWording, type DeliveryStatus } from '@/lib/mail';
+import { deliverMessage, parseAddressList, getMailboxAddress, logOutbound, getMailConfig, deliveryWording, isInternalAddress, type DeliveryStatus } from '@/lib/mail';
+import { getMailPolicy, outboundFrom } from '@/lib/mail-policy';
+import { holdsCapability } from '@/lib/auth/capability';
 import { sendExternal } from '@/lib/mail-transport';
 import { expandGroupTokens } from '@/lib/mail-groups';
 import { getSignature, scheduleMessage, rewriteLinksForTracking } from '@/lib/mail-advanced';
@@ -155,6 +157,24 @@ export const POST: APIRoute = async ({ request, locals }) => {
   // way out but not on the way in would start refusing its own links.
   bodyHtml = guard.bodyHtml;
 
+  // THE SUPER ADMIN'S EXTERNAL-SENDING SWITCHES (src/lib/mail-policy.ts): a per-person block, or the
+  // organisation-wide outbound lockdown. Checked before anything is stored or scheduled, so a refused
+  // message stays in the composer. The super admin's own capability is never locked out by them.
+  if (!holdsCapability(user, 'mail.manage')) {
+    const outside = [...to, ...cc, ...bcc].filter((a) => !isInternalAddress(a));
+    if (outside.length) {
+      const pol = await getMailPolicy(user.id);
+      if (!pol.ok) return json({ ok: false, error: pol.error }, 503);
+      if (!pol.policy.externalAllowed) {
+        const named = outside.slice(0, 3).join(', ') + (outside.length > 3 ? ' and ' + (outside.length - 3) + ' more' : '');
+        return json({
+          ok: false,
+          error: (pol.policy.externalNote || 'This account cannot send outside the organisation.') + ' Nothing has been sent. Remove ' + named + ', or ask an administrator.',
+        }, 403);
+      }
+    }
+  }
+
   // Scheduled send: stash it and return; the scheduled-send cron delivers it.
   const schedRaw = body.scheduledAt ? new Date(body.scheduledAt) : null;
   if (schedRaw && !isNaN(schedRaw.getTime()) && schedRaw.getTime() > Date.now() + 30000) {
@@ -207,7 +227,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
       // set Reply-To to the actual composer so replies route back to them.
       const cfg = await getMailConfig();
       const envFromAddr = cfg.fromAddress || cfg.smtpUser || fromEmail;
-      const envFrom = `${cfg.fromName || fromName} <${envFromAddr}>`;
+      // "Test Writer via EduRankAI": the address has to be the SMTP account's, the name says who wrote it.
+      const envFrom = outboundFrom(fromName, cfg.fromName || 'EduRankAI', envFromAddr);
       // Inject a 1x1 read-receipt pixel before sending so we know when the
       // recipient opens. Inserted at the bottom of the HTML so it loads after
       // body content; falls through silently if their client blocks images.

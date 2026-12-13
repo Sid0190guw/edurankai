@@ -24,6 +24,7 @@
 import { holdsCapability } from '@/lib/auth/capability';
 import { requireEmployee, type WorkspaceUser } from '@/lib/auth/workspace-access';
 import { logEvent } from '@/lib/logger';
+import { getMailPolicy } from '@/lib/mail-policy';
 
 // Declared at the very top: `const` is not hoisted, and a handler reaching a later declaration has
 // taken pages down on this project.
@@ -61,7 +62,11 @@ export type MailAccessReason =
   /** An internship record, and MAILBOX_REFUSES_INTERNS is on. */
   | 'internship'
   /** The employee lookup did not run. Denied — see the fail-closed note at the top. */
-  | 'lookup-failed';
+  | 'lookup-failed'
+  /** A super admin suspended this mailbox, or switched employee mailboxes off (src/lib/mail-policy.ts). */
+  | 'suspended'
+  /** The mail policy could not be read. Denied, for the same fail-closed reason. */
+  | 'policy-unreadable';
 
 export interface MailAccess {
   /** The only field that may be used to decide. Never infer access from `via` or `reason`. */
@@ -141,6 +146,20 @@ export async function canUseMailbox(user: WorkspaceUser | null | undefined): Pro
           title: 'This mailbox is not open to internship engagements',
           reason: 'Your engagement is recorded as an internship. Ask HR if you should have a company mailbox.',
         },
+      };
+    }
+    // The super admin's switches (src/lib/mail-policy.ts). Default is on; a failed read refuses,
+    // because a database hiccup must never let a suspended mailbox keep working.
+    const policy = await getMailPolicy(user.id);
+    if (!policy.ok) {
+      return { allowed: false, reason: 'policy-unreadable', via: null, denial: { title: 'We could not open your mailbox just now', reason: policy.error } };
+    }
+    if (!policy.policy.mailboxOn) {
+      return {
+        allowed: false,
+        reason: 'suspended',
+        via: null,
+        denial: { title: 'Your mailbox is switched off', reason: (policy.policy.mailboxNote || 'An administrator has switched this mailbox off.') + ' Ask your manager or HR if you think this is a mistake.' },
       };
     }
     return ALLOW('employee');

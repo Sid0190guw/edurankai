@@ -25,7 +25,8 @@ import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { claimDueScheduled, markScheduled, rewriteLinksForTracking } from '@/lib/mail-advanced';
-import { deliverMessage, parseAddressList, logOutbound, getMailConfig, getMailboxAddress } from '@/lib/mail';
+import { deliverMessage, parseAddressList, logOutbound, getMailConfig, getMailboxAddress, isInternalAddress } from '@/lib/mail';
+import { getMailPolicy, outboundFrom } from '@/lib/mail-policy';
 import { sendExternal } from '@/lib/mail-transport';
 import { cronAuth } from '@/lib/auth/cron-auth';
 // Re-read at send time, not trusted from schedule time. See the block in run().
@@ -85,6 +86,19 @@ async function run() {
       if (after < before) {
         console.warn('[scheduled-send] ' + (before - after) + ' recipient(s) of ' + s.id + ' were suppressed between scheduling and sending');
       }
+      // The super admin's switches apply when the message goes, not only when it was scheduled: a
+      // mailbox suspended, or an external block set, in between stops it here. A failed policy read
+      // throws into the catch below, which leaves the message unsent with the reason recorded.
+      const pol = await getMailPolicy(s.user_id);
+      if (!pol.ok) throw new Error(pol.error);
+      const outside = [...to, ...cc, ...bcc].filter((a) => !isInternalAddress(a));
+      if (!pol.policy.mailboxOn || (outside.length && !pol.policy.externalAllowed)) {
+        const why = !pol.policy.mailboxOn ? (pol.policy.mailboxNote || 'The mailbox is switched off.') : (pol.policy.externalNote || 'External sending is not allowed for this account.');
+        await markScheduled(s.id, 'failed', undefined, ('Not sent: ' + why).slice(0, 240))
+          .catch((me: any) => console.error('[scheduled-send] status not recorded for ' + s.id + ':', me?.cause?.message || me?.message));
+        failed++;
+        continue;
+      }
       const fromEmail = await getMailboxAddress(s.user_id);
       const uRows = await db.execute(sql`SELECT name FROM users WHERE id = ${s.user_id} LIMIT 1`);
       const u = (Array.isArray(uRows) ? uRows : ((uRows as any)?.rows || [])) as any[];
@@ -98,7 +112,7 @@ async function run() {
       if (result.external.length) {
         const cfg = await getMailConfig();
         const envFromAddr = cfg.fromAddress || cfg.smtpUser || fromEmail;
-        const envFrom = `${cfg.fromName || fromName} <${envFromAddr}>`;
+        const envFrom = outboundFrom(fromName, cfg.fromName || 'EduRankAI', envFromAddr);
         const pixel = `<img src="https://edurankai.in/api/mail/track/${result.messageId}.gif" width="1" height="1" alt="" style="display:none;border:0;" />`;
         const html = rewriteLinksForTracking(s.body_html || '', result.messageId) + pixel;
         const send = await sendExternal({
