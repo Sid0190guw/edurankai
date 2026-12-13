@@ -1,23 +1,30 @@
 ---
+// /hei - HEI, the Holistic Education Index, written for students choosing where to study.
+//
+// The layout study for HEI: its own header, "Choose where your future begins.", and three panels
+// (explore institutions, compare outcomes, student experience). Then what exists today, stated
+// plainly: a working directory of names and places, no assessment published yet, the first rankings
+// in July 2027. Where data is missing the page says so instead of drawing something in its place.
+import HeiShell from '@/components/hei/HeiShell.astro';
+import HeiFigures from '@/components/figures/HeiFigures.astro';
+import HeiFramework from '@/components/figures/HeiFramework.astro';
 import { db } from '@/lib/db';
-import { heiInstitutions, heiDimensions, heiSubmetrics, heiStories } from '@/lib/db/schema';
+import { heiInstitutions, heiStories } from '@/lib/db/schema';
 import { asc, eq, and, desc, ilike, sql } from 'drizzle-orm';
-import { marked } from 'marked';
 import { announcementBySlug, formatAnnouncementDate } from '@/lib/public-announcements';
+import { HEI_AREAS } from '@/lib/hei-framework';
 
-// Fetch all DB-driven content with safe fallbacks
 let publishedStories: any[] = [];
 let publishedInstitutions: any[] = [];
-let allDimensions: any[] = [];
-let allSubmetrics: any[] = [];
 // A failed read is not an empty list. It marks the render degraded, so the middleware does not let
 // the CDN keep a page that says "no institutions" because the database was briefly unreachable.
 let institutionsFailed = false;
+let storiesFailed = false;
 let readFailed = false;
 
 try {
   publishedStories = await db.select().from(heiStories).where(eq(heiStories.isPublished, true)).orderBy(desc(heiStories.publishedAt)).limit(6);
-} catch (e: any) { readFailed = true; console.error('[hei] stories fetch failed:', e?.cause?.message || e?.message); }
+} catch (e: any) { readFailed = true; storiesFailed = true; console.error('[hei] stories fetch failed:', e?.cause?.message || e?.message); }
 
 // THE DIRECTORY IS NOT A RANKING. The first HEI rankings are announced for July 2027
 // (/announcements/hei-inaugural-rankings-july-2027). Until then this page lists institutions in
@@ -53,352 +60,243 @@ if (!institutionsFailed && (searchQ || activeLetter)) {
       .orderBy(asc(heiInstitutions.name)).limit(DIRECTORY_PAGE);
   } catch (e: any) { readFailed = true; institutionsFailed = true; console.error('[hei] institutions fetch failed:', e?.cause?.message || e?.message); }
 }
+if (readFailed) Astro.response.headers.set('x-era-degraded', '1');
+
 const letterCount = directoryLetters.find((x) => x.l === activeLetter)?.n || 0;
 const directoryNote = searchQ
   ? (publishedInstitutions.length >= DIRECTORY_PAGE ? 'Showing the first ' + DIRECTORY_PAGE + ' names that match. Add more of the name to narrow the search.' : '')
   : (letterCount > publishedInstitutions.length ? 'Showing the first ' + publishedInstitutions.length + ' of ' + letterCount.toLocaleString('en-IN') + ' institutions under ' + activeLetter + '. Search by name to find one.' : '');
 
-try {
-  allDimensions = await db.select().from(heiDimensions).where(eq(heiDimensions.isPublished, true)).orderBy(asc(heiDimensions.sortOrder));
-} catch (e: any) { readFailed = true; console.error('[hei] dimensions fetch failed:', e?.cause?.message || e?.message); }
-
-try {
-  allSubmetrics = await db.select().from(heiSubmetrics).orderBy(asc(heiSubmetrics.dimensionId), asc(heiSubmetrics.sortOrder));
-} catch (e: any) { readFailed = true; console.error('[hei] submetrics fetch failed:', e?.cause?.message || e?.message); }
-if (readFailed) Astro.response.headers.set('x-era-degraded', '1');
-
-
-// Group submetrics by dimension
-const submetricsByDimension: Record<string, any[]> = {};
-for (const sm of allSubmetrics) {
-  if (!submetricsByDimension[sm.dimensionId]) submetricsByDimension[sm.dimensionId] = [];
-  submetricsByDimension[sm.dimensionId].push(sm);
-}
-
-const today = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
 const rankingsAnnouncement = announcementBySlug('hei-inaugural-rankings-july-2027');
-const totalWeight = allDimensions.reduce((sum, d) => sum + parseFloat(d.weightPercent || '0'), 0);
+const totalText = directoryTotal > 0 ? directoryTotal.toLocaleString('en-IN') : '';
+const noResults = searchQ && publishedInstitutions.length === 0;
+const showEmpty = !searchQ && publishedInstitutions.length === 0;
+const emptyText = institutionsFailed ? 'The directory could not be loaded just now. Please reload the page in a moment.' : 'No institutions are listed yet.';
 
 function fmtDate(d: any): string {
   if (!d) return '';
   return new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });
 }
+const CATEGORY = [
+  ['investigation', 'Investigation'], ['analysis', 'Analysis'], ['methodology', 'Methodology'],
+  ['institution_profile', 'Profile'], ['editorial', 'Editorial'], ['data_release', 'Data release'],
+];
+const categoryLabel = (c: string) => (CATEGORY.find((x) => x[0] === c) || [c, c])[1];
+const stories = publishedStories.map((s) => ({ href: '/hei/story/' + s.slug, headline: s.headline, deck: s.deck || '', meta: categoryLabel(s.category) + (s.publishedAt ? ' · ' + fmtDate(s.publishedAt) : '') }));
 
-function categoryLabel(c: string): string {
-  const m: Record<string, string> = {
-    investigation: 'Investigation',
-    analysis: 'Analysis',
-    methodology: 'Methodology',
-    institution_profile: 'Profile',
-    editorial: 'Editorial',
-    data_release: 'Data release'
-  };
-  return m[c] || c;
-}
+// The four areas of the v1.0 framework, in the words of the official record (ERA-PUB-2026-001).
+const AREAS = HEI_AREAS.map((a) => ({ k: a.name, w: a.weight, t: a.text }));
 ---
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Holistic Education Index (HEI) | EduRankAI</title>
-{searchQ && <meta name="robots" content="noindex,follow" />}
-<meta name="description" content="The Holistic Education Index assesses higher education institutions by what they do for their students. The first rankings will be published in July 2027. No institution can pay for its position." />
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,800&family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>
-  :root {
-    --ink: #0A0A0A; --ink-2: #1F1F1F;
-    --paper: #FAF8F3; --paper-2: #F2EFE7;
-    --rule: #E5DFD0; --rule-2: #C9C0A8;
-    --muted: #6B6457; --muted-2: #999185;
-    --accent: #B91C1C; --accent-2: #DC2626; --accent-soft: #FEE2E2;
-    --good: #15803D; --good-soft: #DCFCE7;
-    --warn: #B45309; --warn-soft: #FEF3C7;
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { background: var(--paper); color: var(--ink); font-family: 'Inter', sans-serif; font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
+<HeiShell
+  title="HEI: Holistic Education Index"
+  description="HEI, the Holistic Education Index, helps students choose where to study by what institutions do for the people who study there. The first rankings will be published in July 2027."
+  noindex={Boolean(searchQ)}>
 
-  .masthead { background: var(--paper); border-bottom: 2px solid var(--ink); padding: 20px 40px 14px; }
-  .masthead-top { display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);letter-spacing:0.05em;padding-bottom:12px;border-bottom:1px solid var(--rule);text-transform:uppercase;font-weight:500; }
-  .rank-notice { margin: 0 0 56px; padding: 22px 26px; border-left: 3px solid var(--accent); background: #fff; border-top: 1px solid var(--rule); border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
-  .rank-notice-k { font-family: 'JetBrains Mono', monospace; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 8px; }
-  .rank-notice-t { font-family: 'Fraunces', serif; font-size: 22px; line-height: 1.3; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
-  .rank-notice-b { font-size: 15px; line-height: 1.6; color: var(--ink-2); margin: 0; max-width: 760px; }
-  .rank-notice-a { display: inline-block; margin-top: 12px; font-weight: 600; font-size: 14px; color: var(--accent); }
-  .dir-tools { display: flex; flex-direction: column; gap: 14px; margin: 0 0 18px; }
-  .dir-search { display: flex; gap: 8px; max-width: 520px; }
-  .dir-search input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border: 1px solid var(--rule-2); border-radius: 2px; background: #fff; font: inherit; font-size: 15px; color: var(--ink); }
-  .dir-search button { height: 44px; padding: 0 18px; border: 1px solid var(--ink); border-radius: 2px; background: var(--ink); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
-  .dir-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .dir-letters { display: flex; flex-wrap: wrap; gap: 4px; }
-  .dir-letters a { min-width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--rule); border-radius: 2px; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; color: var(--ink-2); text-decoration: none; background: #fff; }
-  .dir-letters a:hover { border-color: var(--ink); }
-  .dir-letters a.on { background: var(--ink); color: #fff; border-color: var(--ink); }
-  .dir-status { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
-  .dir-status a { color: var(--accent); font-weight: 600; }
-  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
-  .brand-row { padding: 18px 0 6px; text-align: center; }
-  .brand { font-family:'Fraunces',serif;font-size:64px;font-weight:700;letter-spacing:-0.04em;line-height:0.95;color:var(--ink); }
-  .brand .dot { color: var(--accent); }
-  .tagline { font-family:'Fraunces',serif;font-style:italic;font-size:17px;color:var(--muted);margin-top:8px; }
-  .masthead-nav { display:flex;justify-content:center;gap:32px;padding:14px 0 4px;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;font-weight:600;color:var(--ink); }
-  .masthead-nav a { color: var(--ink); border-bottom: 2px solid transparent; padding-bottom: 4px; }
-  .masthead-nav a:hover { border-bottom-color: var(--accent); text-decoration: none; }
+<div class="hp">
+  <section class="hp-open ed-wrap" aria-labelledby="hpTitle">
+    <p class="ed-kicker">HEI, the Holistic Education Index</p>
+    <h1 class="ed-display hp-title" id="hpTitle">Choose where your future begins.</h1>
+    <p class="ed-dek hp-dek">Educational intelligence beyond rankings. HEI looks at institutions by what they do for the people who study there: how they teach, support, develop and look after their students. The first rankings will be published in July 2027.</p>
+    <div class="ed-cta hp-cta">
+      <a class="ed-btn" href="#ranking">Explore institutions</a>
+      <a class="ed-btn ghost" href="/hei/v1">How HEI will assess</a>
+    </div>
 
-  .hero-banner { padding: 40px;border-bottom: 1px solid var(--rule);background: var(--paper); }
-  .hero-content { max-width: 1320px; margin: 0 auto; display:grid;grid-template-columns:1.4fr 1fr;gap:48px;align-items:start; }
-  .hero-eyebrow { font-size:12px;color:var(--accent);letter-spacing:0.18em;text-transform:uppercase;font-weight:700;margin-bottom:12px; }
-  .hero-title { font-family:'Fraunces',serif;font-size:54px;font-weight:600;line-height:1.04;letter-spacing:-0.02em;color:var(--ink);margin-bottom:16px; }
-  .hero-title em { font-style:italic;color:var(--accent); }
-  .hero-sub { font-size:16px;color:var(--ink-2);max-width:600px;line-height:1.65; }
-  .hero-stat { background:var(--ink);color:var(--paper);padding:32px;border-radius:2px; }
-  .hero-stat-num { font-family:'Fraunces',serif;font-size:64px;font-weight:700;color:var(--accent-2);line-height:1; }
-  .hero-stat-label { font-size:14px;color:var(--paper);margin-top:14px;line-height:1.55; }
-  .hero-stat-source { font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.1em;color:var(--muted-2);margin-top:14px;text-transform:uppercase; }
-
-  .container { max-width: 1320px; margin: 0 auto; padding: 40px; }
-  .section-eyebrow { font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:var(--accent);font-weight:600;margin-bottom:8px; }
-  .section-title { font-family:'Fraunces',serif;font-size:38px;font-weight:600;color:var(--ink);line-height:1.1;margin-bottom:12px;letter-spacing:-0.015em; }
-  .section-lead { font-size:16px;color:var(--ink-2);max-width:780px;line-height:1.65;margin-bottom:32px; }
-
-  .stories-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:24px;margin-top:24px; }
-  .story-card { background:var(--paper);border:1px solid var(--rule);padding:24px;border-radius:2px;transition:border-color 0.2s; }
-  .story-card:hover { border-color: var(--ink); }
-  .story-meta { display:flex;justify-content:space-between;align-items:center;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.1em;color:var(--muted);text-transform:uppercase;margin-bottom:14px;font-weight:600; }
-  .story-headline { font-family:'Fraunces',serif;font-size:22px;line-height:1.2;color:var(--ink);margin-bottom:10px;font-weight:600;letter-spacing:-0.01em; }
-  .story-headline a { color: var(--ink); }
-  .story-deck { font-size:14px;color:var(--ink-2);line-height:1.55; }
-
-  .ranking-table { width:100%;border-collapse:collapse;font-size:14px;margin-top:16px;background:var(--paper); }
-  .ranking-table th { text-align:left;padding:12px 14px;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.12em;text-transform:uppercase;color:var(--muted);font-weight:600;background:var(--paper-2);border-bottom:2px solid var(--ink); }
-  .ranking-table td { padding:14px;border-bottom:1px solid var(--rule);color:var(--ink-2); }
-  .ranking-table tr:hover td { background:var(--paper-2); }
-  .ranking-table .rank { font-family:'Fraunces',serif;font-size:22px;font-weight:600;color:var(--ink);width:50px; }
-  .ranking-table .score { font-family:'JetBrains Mono',monospace;font-weight:600;color:var(--accent); }
-  .ranking-table .inst-name { font-weight:600;color:var(--ink); }
-  .ranking-table .external-rank { font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--muted-2); }
-
-  .dim-card { background:var(--paper);border:1px solid var(--rule);padding:24px;border-radius:2px;margin-bottom:16px; }
-  .dim-num { font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--accent);letter-spacing:0.15em;font-weight:700; }
-  .dim-title { font-family:'Fraunces',serif;font-size:24px;color:var(--ink);margin-top:6px;margin-bottom:6px;font-weight:600;letter-spacing:-0.01em; }
-  .dim-weight { display:inline-block;font-family:'JetBrains Mono',monospace;font-size:11px;background:var(--accent);color:var(--paper);padding:2px 8px;border-radius:2px;font-weight:600;margin-left:8px; }
-  .dim-blurb { font-size:14.5px;color:var(--ink-2);line-height:1.65;margin-top:10px; }
-  .dim-submetrics { margin-top:14px;padding-top:14px;border-top:1px solid var(--rule);display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px; }
-  .dim-sub { font-size:13px;color:var(--ink-2);padding:6px 0; }
-  .dim-sub::before { content:"-";color:var(--accent);margin-right:6px;font-weight:600; }
-
-  .empty-note { padding:40px;background:var(--paper-2);border:1px dashed var(--rule-2);border-radius:2px;text-align:center;color:var(--muted); }
-
-  .footer { background:var(--ink);color:var(--paper);padding:48px 40px;margin-top:64px; }
-  .footer-inner { max-width:1320px;margin:0 auto; }
-  .footer h4 { font-family:'Fraunces',serif;font-size:20px;font-weight:600;margin-bottom:12px; }
-  .footer p { color:var(--muted-2);font-size:13px;line-height:1.7; }
-  .footer a { color: var(--paper); }
-
-  @media (max-width: 900px) {
-    .hero-content { grid-template-columns: 1fr; }
-    .hero-title { font-size: 38px; }
-    .brand { font-size: 44px; }
-    .masthead-nav { gap: 18px; font-size: 11px; flex-wrap: wrap; }
-    .masthead, .container, .footer { padding: 24px 18px; }
-    .section-title { font-size: 28px; }
-  }
-</style>
-</head>
-<body>
-
-<header class="masthead">
-  <div class="masthead-top">
-    <div>{today} - Working directory</div>
-    <div>First rankings: July 2027</div>
-  </div>
-  <div class="brand-row">
-    <div class="brand">EduRank<span class="dot">.</span>AI</div>
-    <div class="tagline">The Truth Report on Universities</div>
-  </div>
-  <nav class="masthead-nav">
-    <a href="#stories">Investigations</a>
-    <a href="#ranking">Directory</a>
-    <a href="#methodology">Methodology</a>
-    <a href="/ecosystem/hei">About HEI</a>
-    <a href="/contact">Contact</a>
-  </nav>
-</header>
-
-<main class="container">
-
-  <section class="hero-banner" style="margin:0 -40px 48px; padding: 56px 40px;">
-    <div class="hero-content">
-      <div>
-        <div class="hero-eyebrow">The Holistic Education Index</div>
-        <h1 class="hero-title">Higher education institutions, assessed by what is <em>actually happening</em> - not what brochures say.</h1>
-        <p class="hero-sub">The Holistic Education Index assesses institutions by what they do for the people who study there. Every claim is sourced. Every institution has a right of reply. Every student has a voice. No institution can pay for its position.</p>
+    <div class="ed-panels hp-panels">
+      <div class="ed-panel">
+        <a class="ed-panel-art ed-tint-sage pad" href="#ranking" tabindex="-1" aria-hidden="true"><HeiFigures kind="letters" letters={directoryLetters} /></a>
+        <p class="ed-panel-k">{totalText ? totalText + ' institutions, A to Z' : 'The working directory'}</p>
+        <h2 class="ed-panel-h"><a href="#ranking">Explore institutions</a></h2>
+        <p class="ed-panel-p">Browse by letter or search by name. Listed alphabetically, so nothing here is a position.</p>
       </div>
-      <div class="hero-stat">
-        <div class="hero-stat-num">14,488</div>
-        <div class="hero-stat-label">Indian student deaths by suicide in 2024 alone. Up 89% from 2011. The rankings that exist today are not measuring this. We are.</div>
-        <div class="hero-stat-source">SOURCE - NCRB ADSI 2024</div>
+      <div class="ed-panel">
+        <a class="ed-panel-art ed-tint-sand pad" href="#compare" tabindex="-1" aria-hidden="true"><HeiFigures kind="compare" /></a>
+        <p class="ed-panel-k">Opens with the first publication, July 2027</p>
+        <h2 class="ed-panel-h"><a href="#compare">Compare outcomes</a></h2>
+        <p class="ed-panel-p">Side by side, on the four areas of the framework. No institution has been assessed yet, so nothing is compared before it is.</p>
+      </div>
+      <div class="ed-panel">
+        <div class="ed-panel-art ed-tint-mist pad" aria-hidden="true"><HeiFramework tone="sage" /></div>
+        <p class="ed-panel-k">Investigations and student reports</p>
+        <h2 class="ed-panel-h"><a href="#students">Student experience</a></h2>
+        <p class="ed-panel-p">What studying somewhere is actually like, sourced, with a right of reply for every institution named.</p>
       </div>
     </div>
   </section>
 
-  <aside class="rank-notice" aria-label="Announcement">
-    <div class="rank-notice-k">Announcement{rankingsAnnouncement ? ' - ' + formatAnnouncementDate(rankingsAnnouncement.published) : ''}</div>
-    <p class="rank-notice-t">The first HEI rankings will be published in July 2027.</p>
-    <p class="rank-notice-b">Until then, the institutions listed on this page are a working directory used to build and test the assessment. They are listed alphabetically. The list is not a ranking and should not be cited as one.</p>
-    {rankingsAnnouncement && <a class="rank-notice-a" href={'/announcements/' + rankingsAnnouncement.slug}>Read the announcement</a>}
-  </aside>
-
-  <section id="stories">
-    <div class="section-eyebrow">Investigations</div>
-    <h2 class="section-title">What rankings won't tell you</h2>
-    <p class="section-lead">Original journalism on what universities do and don't disclose, why student outcomes drift from the prestige cycle, and where public money goes vs where outcomes follow.</p>
-
-    {publishedStories.length === 0 ? (
-      <div class="empty-note">No stories published yet. Editorial team is preparing the first investigation series.</div>
-    ) : (
-      <div class="stories-grid">
-        {publishedStories.map((s) => (
-          <article class="story-card">
-            <div class="story-meta">
-              <span>{categoryLabel(s.category)}</span>
-              <span>{fmtDate(s.publishedAt)}</span>
-            </div>
-            <h3 class="story-headline"><a href={'/hei/story/' + s.slug}>{s.headline}</a></h3>
-            {s.deck && <p class="story-deck">{s.deck}</p>}
-          </article>
-        ))}
-      </div>
-    )}
-  </section>
-
-  <section id="ranking" style="margin-top: 64px;">
-    <div class="section-eyebrow">Working directory</div>
-    <h2 class="section-title">Institutions in the directory</h2>
-    <p class="section-lead">{directoryTotal > 0 ? directoryTotal.toLocaleString('en-IN') + ' institutions, listed alphabetically. ' : 'Listed alphabetically. '}This is not a ranking: the first HEI rankings will be published in July 2027.</p>
-
-    {directoryLetters.length > 0 && (
-      <div class="dir-tools">
-        <form class="dir-search" method="get" action="/hei#ranking" role="search">
-          <label for="dirQ" class="dir-sr">Search the directory by name</label>
-          <input id="dirQ" name="q" type="search" value={searchQ} placeholder="Search by name" maxlength="80" autocomplete="off" />
-          <button type="submit">Search</button>
-        </form>
-        <nav class="dir-letters" aria-label="Browse by initial letter">
-          {directoryLetters.map((x) => (
-            <a href={'/hei?letter=' + encodeURIComponent(x.l) + '#ranking'} class={x.l === activeLetter ? 'on' : ''} aria-current={x.l === activeLetter ? 'page' : undefined} title={x.n + ' institutions'}>{x.l}</a>
-          ))}
-        </nav>
-      </div>
-    )}
-    {searchQ && <p class="dir-status">{publishedInstitutions.length === 0 ? 'No institution in the directory matches' : 'Institutions matching'} "{searchQ}". <a href="/hei#ranking">Clear the search</a></p>}
-    {directoryNote && <p class="dir-status">{directoryNote}</p>}
-
-    {publishedInstitutions.length === 0 ? (
-      !searchQ && <div class="empty-note">{institutionsFailed ? 'The directory could not be loaded just now. Please reload the page in a moment.' : 'No institutions are listed yet.'}</div>
-    ) : (
-      <div style="overflow-x:auto;border:1px solid var(--rule);border-radius:2px;">
-        <table class="ranking-table">
-          <thead>
-            <tr>
-              <th>Institution</th>
-              <th>Type</th>
-              <th>Location</th>
-            </tr>
-          </thead>
-          <tbody>
-            {publishedInstitutions.map((i) => (
-              <tr>
-                <td class="inst-name">{i.name}</td>
-                <td>{i.type || '-'}</td>
-                <td>{i.city ? i.city + ', ' : ''}{i.country}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    )}
-  </section>
-
-  <section id="methodology" style="margin-top: 64px;">
-    <div class="section-eyebrow">How we measure</div>
-    <h2 class="section-title">The methodology, published in full.</h2>
-    <p class="section-lead">Every dimension, its weight and its sub-measures are published here. The methodology is under academic advisory review, and the first rankings will be published in July 2027.</p>
-
-    {allDimensions.length === 0 ? (
-      <div class="empty-note">The methodology's dimensions will be published here.</div>
-    ) : (
+  <!-- WHAT EXISTS TODAY -->
+  <section class="ed-section ed-band-white" aria-labelledby="hpNow">
+    <div class="ed-wrap ed-split">
       <div>
-        {allDimensions.map((d, idx) => (
-          <div class="dim-card">
-            <div class="dim-num">DIMENSION {String(idx + 1).padStart(2, '0')}</div>
-            <div>
-              <span class="dim-title">{d.title}</span>
-              <span class="dim-weight">{d.weightPercent}%</span>
-            </div>
-            {d.subtitle && <p style="font-family:'Fraunces',serif;font-style:italic;font-size:14px;color:var(--muted);margin-top:4px;">{d.subtitle}</p>}
-            <p class="dim-blurb">{d.blurb}</p>
-            {submetricsByDimension[d.id] && submetricsByDimension[d.id].length > 0 && (
-              <div class="dim-submetrics">
-                {submetricsByDimension[d.id].map((sm) => (
-                  <div class="dim-sub">{sm.title}</div>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-        <p style="font-size:13px;color:var(--muted);margin-top:12px;text-align:right;">Total weight: <strong style="color:var(--accent);">{totalWeight.toFixed(1)}%</strong></p>
+        <p class="ed-label">What exists today</p>
+        <h2 class="ed-h2" id="hpNow">What HEI has published, and what it has not.</h2>
+        {rankingsAnnouncement && (
+          <a class="hp-record" href={'/announcements/' + rankingsAnnouncement.slug}>
+            <span class="ed-mono">{rankingsAnnouncement.id} &middot; {formatAnnouncementDate(rankingsAnnouncement.published)}</span>
+            <span class="hp-record-t">{rankingsAnnouncement.title}</span>
+            <span class="ed-small">Read the official record</span>
+          </a>
+        )}
       </div>
-    )}
+      <dl class="ed-ledger">
+        <div><dt>Directory</dt><dd><span class="ed-status demonstrated">Published</span> {totalText ? totalText + ' institutions' : 'Institutions'} by name, type and location, in alphabetical order. It is not a ranking.</dd></div>
+        <div><dt>Framework</dt><dd><span class="ed-status demonstrated">Published</span> Version 1.0: four areas and how each is measured. <a href="/hei/v1">Read it</a>.</dd></div>
+        <div><dt>Assessments</dt><dd><span class="ed-status investigating">Being prepared</span> No institution has been assessed or scored yet. No outcome, wellbeing or experience data is published.</dd></div>
+        <div><dt>Rankings</dt><dd><span class="ed-status announced">Announced</span> The first rankings will be published in July 2027.</dd></div>
+        <div><dt>Investigations</dt><dd>{storiesFailed ? 'Could not be loaded just now.' : stories.length > 0 ? stories.length + (stories.length === 1 ? ' published.' : ' published.') : 'None published yet.'}</dd></div>
+      </dl>
+    </div>
   </section>
 
-
-    <!-- ===== FOR INSTITUTIONS CTA ===== -->
-    <section class="institutions-cta" style="margin-top:48px;padding:36px 28px;border-radius:18px;background:linear-gradient(135deg, rgba(255,79,0,0.04) 0%, rgba(255,79,0,0.01) 100%);border:1px solid rgba(255,79,0,0.18);">
-      <div style="max-width:760px;margin:0 auto;">
-        <p style="font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:0.12em;color:var(--accent);font-weight:700;text-transform:uppercase;margin-bottom:10px;">For Institutions</p>
-        <h2 style="font-family:'Fraunces',serif;font-size:30px;line-height:1.2;color:var(--ink);font-weight:600;letter-spacing:-0.01em;margin-bottom:14px;">Take part in the Holistic Education Index</h2>
-        <p style="font-size:15.5px;line-height:1.65;color:var(--text-2);max-width:680px;margin-bottom:24px;">If you represent a university, school, training institute, or other educational entity listed here, you can register, claim your institution, submit verified data with evidence URLs, and exercise right-of-reply on any findings — per Principle 1 of the HEI methodology.</p>
-
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px;">
-          <a href="/hei/register" style="display:block;padding:18px 20px;background:#FF4F00;color:#fff;border-radius:10px;text-decoration:none;transition:all 0.15s;border:1px solid #FF4F00;">
-            <div style="font-family:'Geist Mono',monospace;font-size:9.5px;letter-spacing:0.12em;text-transform:uppercase;opacity:0.85;margin-bottom:4px;font-weight:700;">New here</div>
-            <div style="font-family:'Fraunces',serif;font-size:18px;font-weight:600;margin-bottom:2px;">Register your institution</div>
-            <div style="font-size:13px;opacity:0.85;line-height:1.5;">Create an account, submit your institutional claim with letterhead, get verified within 5-10 business days.</div>
-            <div style="font-size:13px;font-weight:600;margin-top:10px;">Get started &rarr;</div>
-          </a>
-          <a href="/hei/login" style="display:block;padding:18px 20px;background:#fff;color:var(--ink);border-radius:10px;text-decoration:none;transition:all 0.15s;border:1px solid rgba(0,0,0,0.12);">
-            <div style="font-family:'Geist Mono',monospace;font-size:9.5px;letter-spacing:0.12em;text-transform:uppercase;color:var(--muted);margin-bottom:4px;font-weight:700;">Returning</div>
-            <div style="font-family:'Fraunces',serif;font-size:18px;font-weight:600;margin-bottom:2px;">Sign in to portal</div>
-            <div style="font-size:13px;color:var(--text-2);line-height:1.5;">Submit dimension scores, view editorial decisions, respond to any published findings.</div>
-            <div style="font-size:13px;font-weight:600;margin-top:10px;color:#FF4F00;">Sign in &rarr;</div>
-          </a>
+  <!-- DIRECTORY -->
+  <section class="ed-section" id="ranking" aria-labelledby="hpDir">
+    <div class="ed-wrap">
+      <div class="ed-head-row">
+        <div>
+          <p class="ed-label">Working directory</p>
+          <h2 class="ed-h2" id="hpDir">Explore institutions.</h2>
         </div>
-
-        <p style="font-size:12.5px;color:var(--muted);margin-top:22px;line-height:1.6;">
-          Under <strong style="color:var(--ink);">Principle 1</strong> of the HEI methodology, no published institutional score depends on data supplied directly by the institution being assessed. Self-submitted scores are <strong style="color:var(--ink);">candidate scores</strong> requiring independent cross-verification by the editorial team against your evidence URLs before publication.
-        </p>
       </div>
-    </section>
+      <p class="ed-p hp-dir-lead">{totalText ? totalText + ' institutions, listed alphabetically. ' : 'Listed alphabetically. '}This is not a ranking: the first HEI rankings will be published in July 2027, and until then nothing here is a position or a score.</p>
 
-  </main>
+      {directoryLetters.length > 0 && (
+        <div class="hp-tools">
+          <form class="hp-search" method="get" action="/hei#ranking" role="search">
+            <label for="dirQ" class="ed-sr">Search the directory by name</label>
+            <input id="dirQ" name="q" type="search" value={searchQ} placeholder="Search by name" maxlength="80" autocomplete="off" />
+            <button type="submit" class="ed-btn sm">Search</button>
+          </form>
+          <nav class="hp-letters" aria-label="Browse by initial letter">
+            {directoryLetters.map((x) => (
+              <a href={'/hei?letter=' + encodeURIComponent(x.l) + '#ranking'} class={x.l === activeLetter ? 'on' : ''} aria-current={x.l === activeLetter ? 'page' : undefined} title={x.n + ' institutions'}>{x.l}</a>
+            ))}
+          </nav>
+        </div>
+      )}
+      {searchQ && <p class="hp-status">{noResults ? 'No institution in the directory matches' : 'Institutions matching'} "{searchQ}". <a href="/hei#ranking">Clear the search</a></p>}
+      {directoryNote && <p class="hp-status">{directoryNote}</p>}
 
-<footer class="footer">
-  <div class="footer-inner">
-    <h4>EduRankAI <span style="color: var(--accent-2);">Truth Report</span></h4>
-    <p>Published by EduRankAI, a research and engineering organisation in India. The methodology is under academic advisory review. The first rankings will be published in July 2027.</p>
-    <p style="margin-top:14px;">
-      <a href="/ecosystem/hei">About HEI</a> -
-      <a href="/announcements">Announcements</a> -
-      <a href="/p/privacy">Privacy</a> -
-      <a href="/p/terms">Terms</a> -
-      <a href="/contact">Contact</a> -
-      <a href="mailto:hei@edurankai.in">hei@edurankai.in</a>
-    </p>
-  </div>
-</footer>
+      {showEmpty && <p class="hp-empty">{emptyText}</p>}
+      {publishedInstitutions.length > 0 && (
+        <div class="hp-table-wrap">
+          <table class="hp-table">
+            <thead><tr><th scope="col">Institution</th><th scope="col">Type</th><th scope="col">Location</th></tr></thead>
+            <tbody>
+              {publishedInstitutions.map((i) => (
+                <tr><td class="nm">{i.name}</td><td>{i.type || '-'}</td><td>{i.city ? i.city + ', ' : ''}{i.country}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  </section>
 
-</body>
-</html>
+  <!-- COMPARE -->
+  <section class="ed-section ed-band" id="compare" aria-labelledby="hpCompare">
+    <div class="ed-wrap ed-split">
+      <div>
+        <p class="ed-label">Compare outcomes</p>
+        <h2 class="ed-h2" id="hpCompare">What you will be able to compare, from July 2027.</h2>
+        <p class="ed-p">Comparison opens with the first publication. Until then there is nothing to compare, and the page will not show you a table that implies there is.</p>
+      </div>
+      <ol class="ed-qlist" id="methodology">
+        {AREAS.map((a) => <li><span class="q-area">{a.k}<span class="hp-w">{a.w}%</span></span><p class="q-note">{a.t}</p></li>)}
+      </ol>
+    </div>
+  </section>
+
+  <!-- STUDENT EXPERIENCE -->
+  <section class="ed-section" id="students" aria-labelledby="hpStories">
+    <div class="ed-wrap">
+      <div class="ed-head-row">
+        <div>
+          <p class="ed-label">Student experience</p>
+          <h2 class="ed-h2" id="hpStories">What rankings do not tell you.</h2>
+        </div>
+      </div>
+      <p class="ed-p">Reporting on what institutions disclose and what they do not, and on how students actually fare. Every claim is sourced, and every institution named has a right of reply.</p>
+      {storiesFailed && <p class="hp-empty">The investigations could not be loaded just now. Please reload the page in a moment.</p>}
+      {!storiesFailed && stories.length === 0 && <p class="hp-empty">No investigation has been published yet.</p>}
+      {stories.length > 0 && (
+        <ul class="hp-stories">
+          {stories.map((s) => (
+            <li>
+              <a href={s.href}>
+                <span class="ed-meta">{s.meta}</span>
+                <span class="hp-story-h">{s.headline}</span>
+                {s.deck && <span class="ed-small">{s.deck}</span>}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  </section>
+
+  <!-- INSTITUTIONS -->
+  <section class="ed-section ed-band-white" aria-labelledby="hpInst">
+    <div class="ed-wrap ed-split">
+      <div>
+        <p class="ed-label">For institutions</p>
+        <h2 class="ed-h2" id="hpInst">Take part in the index.</h2>
+      </div>
+      <div>
+        <p class="ed-p">An institution in the directory can register, verify its listing with an authorised representative, submit information and reply to anything published about it. Under the first principle of the methodology, no published score depends on data supplied only by the institution being assessed.</p>
+        <div class="ed-cta">
+          <a class="ed-btn" href="/hei/register">Register an institution</a>
+          <a class="ed-btn ghost" href="/hei/login">Institution sign in</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</HeiShell>
+
+<style>
+  .hp-open { padding-top: clamp(40px, 6vw, 92px); padding-bottom: clamp(48px, 6vw, 96px); }
+  .hp-title { max-width: 15ch; margin-bottom: 20px; }
+  .hp-dek { max-width: 48rem; }
+  .hp-cta { margin-top: 28px; }
+  .hp-w { display: block; font-family: var(--ed-mono); font-size: 0.8125rem; font-weight: 400; color: var(--ed-mute); margin-top: 4px; }
+  .hp-panels { margin-top: clamp(44px, 6vw, 80px); }
+  .hp-panels :global(.hf) { width: 100%; }
+
+  .hp-record { display: grid; gap: 6px; margin-top: 24px; padding: 18px 20px; background: #e0e7ee; text-decoration: none; color: var(--ed-ink); max-width: 30rem; }
+  .hp-record:hover .hp-record-t { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  .hp-record .ed-mono { color: #27506f; }
+  .hp-record-t { font-family: var(--ed-serif); font-size: 1.2rem; line-height: 1.3; }
+  .ed-ledger .ed-status { margin-right: 6px; }
+  .ed-ledger dd a { color: var(--ed-ink); }
+
+  .hp-dir-lead { margin-bottom: 22px; max-width: 48rem; }
+  .hp-tools { display: grid; gap: 14px; margin: 0 0 18px; }
+  .hp-search { display: flex; gap: 8px; max-width: 560px; }
+  .hp-search input { flex: 1; min-width: 0; height: 46px; padding: 0 16px; border: 1px solid var(--ed-line2); border-radius: 999px; background: #fff; font: inherit; font-size: 1rem; color: var(--ed-ink); }
+  .hp-search input:focus { outline: 2px solid var(--ed-ink); outline-offset: 1px; }
+  .hp-search .ed-btn { min-height: 46px; }
+  .hp-letters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hp-letters a { min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--ed-line2); border-radius: 999px; font-family: var(--ed-mono); font-size: 0.85rem; color: var(--ed-ink); text-decoration: none; }
+  .hp-letters a:hover { border-color: var(--ed-ink); }
+  .hp-letters a.on { background: var(--ed-ink); color: #fff; border-color: var(--ed-ink); }
+  .hp-status { font-size: 0.94rem; color: var(--ed-soft); margin: 0 0 14px; }
+  .hp-status a { color: var(--ed-ink); font-weight: 600; }
+  .hp-empty { padding: 28px; background: var(--ed-paper2); color: var(--ed-soft); font-size: 0.96rem; margin: 0; }
+  .hp-table-wrap { overflow-x: auto; }
+  .hp-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; border-top: 1px solid var(--ed-ink); }
+  .hp-table th { text-align: left; font-size: 0.8125rem; font-weight: 500; color: var(--ed-mute); padding: 12px 16px 12px 0; border-bottom: 1px solid var(--ed-line); }
+  .hp-table td { padding: 13px 16px 13px 0; border-bottom: 1px solid var(--ed-line); color: var(--ed-ink2); vertical-align: top; }
+  .hp-table td.nm { color: var(--ed-ink); font-weight: 500; }
+
+  .hp-stories { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: 1fr; border-top: 1px solid var(--ed-ink); }
+  @media (min-width: 900px) { .hp-stories { grid-template-columns: 1fr 1fr; column-gap: clamp(28px, 4vw, 64px); } }
+  .hp-stories li { border-bottom: 1px solid var(--ed-line); }
+  .hp-stories a { display: grid; gap: 6px; padding: 20px 0; text-decoration: none; color: var(--ed-ink); }
+  .hp-story-h { font-family: var(--ed-serif); font-size: 1.3rem; line-height: 1.25; letter-spacing: -0.01em; }
+  .hp-stories a:hover .hp-story-h { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+
+  #compare .ed-qlist > li { grid-template-columns: 1fr; gap: 4px; }
+  @media (min-width: 640px) { #compare .ed-qlist > li { grid-template-columns: 220px 1fr; gap: 18px; } }
+  #compare .q-area { font-size: 1rem; color: var(--ed-ink); }
+  #compare .q-note { margin: 0; }
+</style>
