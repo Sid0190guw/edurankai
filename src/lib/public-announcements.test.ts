@@ -212,6 +212,15 @@ describe('the HEI pages agree with the July 2027 announcement', () => {
     expect(hei).toMatch(/not a ranking/);
   });
 
+  it('the directory is browsed by letter or searched, never cut at a fixed length', () => {
+    // A single list cut at 50 names showed only institutions beginning with "A".
+    expect(hei).not.toMatch(/orderBy\(asc\(heiInstitutions\.name\)\)\.limit\(50\)/);
+    expect(hei).toMatch(/searchParams\.get\('letter'\)/);
+    expect(hei).toMatch(/searchParams\.get\('q'\)/);
+    // A truncated letter says so, rather than presenting part of the list as all of it.
+    expect(hei).toMatch(/Showing the first/);
+  });
+
   it('no other ranking is named on the methodology page', () => {
     expect(eco).not.toMatch(/>QS<|Times Higher|ARWU|U-Multirank|\bNIRF\b/);
   });
