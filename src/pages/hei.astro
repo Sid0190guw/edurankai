@@ -1,7 +1,7 @@
 ---
 import { db } from '@/lib/db';
 import { heiInstitutions, heiDimensions, heiSubmetrics, heiStories } from '@/lib/db/schema';
-import { asc, eq, and, desc } from 'drizzle-orm';
+import { asc, eq, and, desc, ilike, sql } from 'drizzle-orm';
 import { marked } from 'marked';
 import { announcementBySlug, formatAnnouncementDate } from '@/lib/public-announcements';
 
@@ -23,9 +23,40 @@ try {
 // (/announcements/hei-inaugural-rankings-july-2027). Until then this page lists institutions in
 // alphabetical order, with no position, no score and no comparison with any other ranking, so
 // nothing on it can be read or cited as a rank.
+//
+// It is browsed one initial letter at a time (?letter=B), or searched by name (?q=). A single
+// alphabetical list cut at a fixed length showed only the institutions beginning with "A". Only
+// letters that have institutions are offered, so no letter leads to an empty list. The queries run
+// one after another and share no sql fragment.
+const DIRECTORY_PAGE = 300;
+const askedLetter = String(Astro.url.searchParams.get('letter') || '').trim().toUpperCase().slice(0, 1);
+const searchQ = String(Astro.url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+let directoryLetters: { l: string; n: number }[] = [];
+let directoryTotal = 0;
+let activeLetter = '';
 try {
-  publishedInstitutions = await db.select().from(heiInstitutions).where(eq(heiInstitutions.isPublished, true)).orderBy(asc(heiInstitutions.name)).limit(50);
-} catch (e: any) { readFailed = true; institutionsFailed = true; console.error('[hei] institutions fetch failed:', e?.cause?.message || e?.message); }
+  const r: any = await db.select({ l: sql<string>`upper(left(${heiInstitutions.name}, 1))`, n: sql<number>`count(*)::int` })
+    .from(heiInstitutions).where(eq(heiInstitutions.isPublished, true))
+    .groupBy(sql`upper(left(${heiInstitutions.name}, 1))`).orderBy(sql`upper(left(${heiInstitutions.name}, 1))`);
+  const rows = Array.isArray(r) ? r : (r?.rows || []);
+  directoryLetters = rows.filter((x: any) => x && x.l).map((x: any) => ({ l: String(x.l), n: Number(x.n) || 0 }));
+  directoryTotal = directoryLetters.reduce((t, x) => t + x.n, 0);
+  if (!searchQ) activeLetter = directoryLetters.some((x) => x.l === askedLetter) ? askedLetter : (directoryLetters[0]?.l || '');
+} catch (e: any) { readFailed = true; institutionsFailed = true; console.error('[hei] directory letters failed:', e?.cause?.message || e?.message); }
+if (!institutionsFailed && (searchQ || activeLetter)) {
+  try {
+    const match = searchQ
+      ? ilike(heiInstitutions.name, '%' + searchQ.replace(/[\\%_]/g, (c) => '\\' + c) + '%')
+      : sql`upper(left(${heiInstitutions.name}, 1)) = ${activeLetter}`;
+    publishedInstitutions = await db.select({ name: heiInstitutions.name, type: heiInstitutions.type, city: heiInstitutions.city, country: heiInstitutions.country })
+      .from(heiInstitutions).where(and(eq(heiInstitutions.isPublished, true), match))
+      .orderBy(asc(heiInstitutions.name)).limit(DIRECTORY_PAGE);
+  } catch (e: any) { readFailed = true; institutionsFailed = true; console.error('[hei] institutions fetch failed:', e?.cause?.message || e?.message); }
+}
+const letterCount = directoryLetters.find((x) => x.l === activeLetter)?.n || 0;
+const directoryNote = searchQ
+  ? (publishedInstitutions.length >= DIRECTORY_PAGE ? 'Showing the first ' + DIRECTORY_PAGE + ' names that match. Add more of the name to narrow the search.' : '')
+  : (letterCount > publishedInstitutions.length ? 'Showing the first ' + publishedInstitutions.length + ' of ' + letterCount.toLocaleString('en-IN') + ' institutions under ' + activeLetter + '. Search by name to find one.' : '');
 
 try {
   allDimensions = await db.select().from(heiDimensions).where(eq(heiDimensions.isPublished, true)).orderBy(asc(heiDimensions.sortOrder));
@@ -71,6 +102,7 @@ function categoryLabel(c: string): string {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Holistic Education Index (HEI) | EduRankAI</title>
+{searchQ && <meta name="robots" content="noindex,follow" />}
 <meta name="description" content="The Holistic Education Index assesses higher education institutions by what they do for their students. The first rankings will be published in July 2027. No institution can pay for its position." />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,800&family=JetBrains+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -95,6 +127,17 @@ function categoryLabel(c: string): string {
   .rank-notice-t { font-family: 'Fraunces', serif; font-size: 22px; line-height: 1.3; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
   .rank-notice-b { font-size: 15px; line-height: 1.6; color: var(--ink-2); margin: 0; max-width: 760px; }
   .rank-notice-a { display: inline-block; margin-top: 12px; font-weight: 600; font-size: 14px; color: var(--accent); }
+  .dir-tools { display: flex; flex-direction: column; gap: 14px; margin: 0 0 18px; }
+  .dir-search { display: flex; gap: 8px; max-width: 520px; }
+  .dir-search input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border: 1px solid var(--rule-2); border-radius: 2px; background: #fff; font: inherit; font-size: 15px; color: var(--ink); }
+  .dir-search button { height: 44px; padding: 0 18px; border: 1px solid var(--ink); border-radius: 2px; background: var(--ink); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .dir-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .dir-letters { display: flex; flex-wrap: wrap; gap: 4px; }
+  .dir-letters a { min-width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--rule); border-radius: 2px; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; color: var(--ink-2); text-decoration: none; background: #fff; }
+  .dir-letters a:hover { border-color: var(--ink); }
+  .dir-letters a.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .dir-status { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
+  .dir-status a { color: var(--accent); font-weight: 600; }
   @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
   .brand-row { padding: 18px 0 6px; text-align: center; }
   .brand { font-family:'Fraunces',serif;font-size:64px;font-weight:700;letter-spacing:-0.04em;line-height:0.95;color:var(--ink); }
@@ -234,10 +277,27 @@ function categoryLabel(c: string): string {
   <section id="ranking" style="margin-top: 64px;">
     <div class="section-eyebrow">Working directory</div>
     <h2 class="section-title">Institutions in the directory</h2>
-    <p class="section-lead">Listed alphabetically. This is not a ranking: the first HEI rankings will be published in July 2027.</p>
+    <p class="section-lead">{directoryTotal > 0 ? directoryTotal.toLocaleString('en-IN') + ' institutions, listed alphabetically. ' : 'Listed alphabetically. '}This is not a ranking: the first HEI rankings will be published in July 2027.</p>
+
+    {directoryLetters.length > 0 && (
+      <div class="dir-tools">
+        <form class="dir-search" method="get" action="/hei#ranking" role="search">
+          <label for="dirQ" class="dir-sr">Search the directory by name</label>
+          <input id="dirQ" name="q" type="search" value={searchQ} placeholder="Search by name" maxlength="80" autocomplete="off" />
+          <button type="submit">Search</button>
+        </form>
+        <nav class="dir-letters" aria-label="Browse by initial letter">
+          {directoryLetters.map((x) => (
+            <a href={'/hei?letter=' + encodeURIComponent(x.l) + '#ranking'} class={x.l === activeLetter ? 'on' : ''} aria-current={x.l === activeLetter ? 'page' : undefined} title={x.n + ' institutions'}>{x.l}</a>
+          ))}
+        </nav>
+      </div>
+    )}
+    {searchQ && <p class="dir-status">{publishedInstitutions.length === 0 ? 'No institution in the directory matches' : 'Institutions matching'} "{searchQ}". <a href="/hei#ranking">Clear the search</a></p>}
+    {directoryNote && <p class="dir-status">{directoryNote}</p>}
 
     {publishedInstitutions.length === 0 ? (
-      <div class="empty-note">{institutionsFailed ? 'The directory could not be loaded just now. Please reload the page in a moment.' : 'No institutions are listed yet.'}</div>
+      !searchQ && <div class="empty-note">{institutionsFailed ? 'The directory could not be loaded just now. Please reload the page in a moment.' : 'No institutions are listed yet.'}</div>
     ) : (
       <div style="overflow-x:auto;border:1px solid var(--rule);border-radius:2px;">
         <table class="ranking-table">
