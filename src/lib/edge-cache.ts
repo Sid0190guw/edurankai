@@ -38,6 +38,7 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // Public announcements and the photograph credits. Both are rendered from static modules
   // (src/lib/public-announcements.ts, src/data/editorial-images.ts): no database read, no form.
   '/announcements', '/image-credits',
+  '/research/ananta', '/research/evs',
 ]);
 
 // Pages that match a pattern below but render differently for a signed-in visitor. /resume was in
@@ -67,5 +68,7 @@ export function isPublicCacheable(path: string): boolean {
   if (/^\/samarth\/for\/[a-z-]+$/.test(path)) return true;
   // One announcement, rendered from the static list in src/lib/public-announcements.ts.
   if (/^\/announcements\/[a-z0-9-]+$/.test(path)) return true;
+  // The machine-readable forms of a record and its archived versions: static, identical for everyone.
+  if (/^\/announcements\/[a-z0-9-]+\/(?:record-v[1-9][0-9]{0,3}\.txt|record\.json|cite\.bib|v\/[1-9][0-9]{0,3})$/.test(path)) return true;
   return false;
 }

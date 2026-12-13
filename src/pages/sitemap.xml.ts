@@ -4,12 +4,14 @@ import { db } from '@/lib/db';
 import { roles } from '@/lib/db/schema';
 import { eq, desc } from 'drizzle-orm';
 import { samarthPublicPages } from '@/lib/samarth/public-pages';
-import { publishedAnnouncements } from '@/lib/public-announcements';
+import { publishedAnnouncements, lastUpdated } from '@/lib/public-announcements';
 
 const STATIC_ROUTES: Array<{ path: string; changefreq: string; priority: string }> = [
   { path: '/', changefreq: 'weekly', priority: '1.0' },
   { path: '/hei', changefreq: 'monthly', priority: '0.9' },
   { path: '/research', changefreq: 'monthly', priority: '0.9' },
+  { path: '/research/ananta', changefreq: 'monthly', priority: '0.9' },
+  { path: '/research/evs', changefreq: 'monthly', priority: '0.8' },
   { path: '/ecosystem', changefreq: 'monthly', priority: '0.8' },
   { path: '/careers', changefreq: 'daily', priority: '0.9' },
   // The department directory and the research search. Both are category pages in the sense the
@@ -173,13 +175,13 @@ export const GET: APIRoute = async () => {
       .concat(insightRows.map((a) => '  <url><loc>' + SITE.url + '/samarth/insights/' + a.slug + '</loc><lastmod>' + (a.updated_at ? new Date(a.updated_at).toISOString().split('T')[0] : today) + '</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>'))
     : [];
 
-  // Published announcements: their own date as lastmod (the date of the last correction, if any),
+  // Published announcements: the date of their current version as lastmod,
   // never "today", so a crawler sees when each one actually changed. Scheduled entries are absent
   // until their date, exactly as they are absent from /announcements.
   const announcementUrls = publishedAnnouncements().map((a) =>
     '  <url>'
     + '<loc>' + SITE.url + '/announcements/' + a.slug + '</loc>'
-    + '<lastmod>' + (a.updated || a.published) + '</lastmod>'
+    + '<lastmod>' + lastUpdated(a) + '</lastmod>'
     + '<changefreq>monthly</changefreq>'
     + '<priority>0.8</priority>'
     + '</url>');

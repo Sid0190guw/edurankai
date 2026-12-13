@@ -1,67 +1,94 @@
 ---
-// /announcements/<slug> - one announcement, at its permanent address.
+// /announcements/<slug>: one official record at its permanent address.
+//
+// The page prints everything needed to cite and check the record: its identifier, issuer, every
+// released version with the SHA-256 of that version's text, the text itself as a download
+// (/announcements/<slug>/record-v<n>.txt, byte for byte what was hashed), machine-readable
+// metadata (record.json) and a citation (cite.bib). Earlier versions stay readable at /v/<n>.
+// A withdrawn record stays here with a notice; nothing is deleted.
+//
 // Static content from src/lib/public-announcements.ts, edge-cached. A scheduled (future-dated) or
 // unknown slug is a 404 with a way back, never an empty page.
 import BaseLayout from '@/layouts/BaseLayout.astro';
-import Photo from '@/components/editorial/Photo.astro';
 import '@/styles/editorial.css';
-import { announcementBySlug, otherAnnouncements, categoryLabel, formatAnnouncementDate } from '@/lib/public-announcements';
-import { EDITORIAL_IMAGES, creditLine } from '@/data/editorial-images';
-import { SITE } from '@/lib/site';
+import RecordCover from '@/components/figures/RecordCover.astro';
+import {
+  announcementBySlug, otherAnnouncements, categoryLabel, formatAnnouncementDate, currentVersion,
+  citationText, citationBibtex, RECORD_BASE,
+} from '@/lib/public-announcements';
+import { coverCaption, recordOgImage } from '@/lib/publication-records';
 
 const a = announcementBySlug(Astro.params.slug);
 if (!a) Astro.response.status = 404;
+const v = a ? currentVersion(a) : null;
 const others = a ? otherAnnouncements(a, 3) : [];
-const base = SITE.url.replace(/\/+$/, '');
-const url = a ? base + '/announcements/' + a.slug : base + '/announcements';
-const ogImage = a ? base + '/images/editorial/og/' + a.image + '.jpg' : undefined;
-const ld = a ? {
+const url = a ? RECORD_BASE + '/announcements/' + a.slug : RECORD_BASE + '/announcements';
+const here = a ? '/announcements/' + a.slug : '/announcements';
+const og = a ? recordOgImage(a) : null;
+const ld = a && v ? {
   '@context': 'https://schema.org', '@type': 'NewsArticle',
-  headline: a.title, description: a.dek, datePublished: a.published, dateModified: a.updated || a.published,
-  image: [base + '/images/editorial/' + a.image + '-1800.webp'],
+  headline: a.title, description: a.dek, identifier: a.id, version: String(v.version),
+  datePublished: a.published, dateModified: v.date,
+  ...(og ? { image: [RECORD_BASE + og] } : {}),
   mainEntityOfPage: url, articleSection: categoryLabel(a.category),
-  author: { '@type': 'Organization', name: SITE.name, url: base },
-  publisher: { '@type': 'Organization', name: SITE.name, url: base },
+  author: { '@type': 'Organization', name: 'EduRankAI', url: RECORD_BASE },
+  publisher: { '@type': 'Organization', name: 'EduRankAI', url: RECORD_BASE },
+  encoding: a.versions.map((x) => ({
+    '@type': 'MediaObject', encodingFormat: 'text/plain', sha256: x.sha256,
+    contentUrl: RECORD_BASE + '/announcements/' + a.slug + '/record-v' + x.version + '.txt',
+    name: a.id + ' version ' + x.version,
+  })),
 } : null;
-// Always emitted (a <script> inside a JSX conditional breaks .astro parsing); {} when there is no article.
+// Always emitted (a <script> inside a JSX conditional breaks .astro parsing); {} when there is no record.
 const ldJson = ld ? JSON.stringify(ld) : '{}';
-const pageTitle = a ? a.title + ' | EduRankAI' : 'Announcement not found | EduRankAI';
 // A list item written as "Term: explanation" prints its term in bold.
 const splitTerm = (li: string) => {
   const i = li.indexOf(': ');
   return i > 0 && i <= 40 ? { term: li.slice(0, i), rest: li.slice(i + 2) } : { term: '', rest: li };
 };
+const caption = a ? coverCaption(a) : '';
+const versionsNewestFirst = a ? a.versions.slice().reverse() : [];
+const currentN = v ? v.version : 0;
+const recordTxt = (n: number) => here + '/record-v' + n + '.txt';
+// The name the record text downloads under (Content-Disposition in [file].ts).
+const fileName = a && v ? a.id + '-v' + v.version + '.txt' : '';
 ---
-<BaseLayout title={pageTitle} description={a ? a.dek : 'This announcement does not exist.'} ogImage={ogImage} noindex={!a}>
+<BaseLayout title={a ? a.title : 'Announcement not found'} description={a ? a.dek : 'This announcement does not exist.'} ogImage={og ? RECORD_BASE + og : undefined} noindex={!a}>
   <script is:inline type="application/ld+json" set:html={ldJson} />
   <div class="ed ar">
     {!a && (
       <div class="ed-narrow ar-missing">
+        <p class="ed-label">Announcements</p>
         <h1 class="ed-h1">This announcement does not exist</h1>
-        <p class="ed-p">The address may be mistyped. Every published announcement is listed on the announcements page.</p>
+        <p class="ed-p">The address may be mistyped. Every published record is listed on the announcements page.</p>
         <a class="ed-btn" href="/announcements">All announcements</a>
       </div>
     )}
-    {a && (
+    {a && v && (
       <article>
-        <header class="ed-narrow ar-head">
-          <ol class="ed-crumbs" aria-label="Breadcrumb"><li><a href="/">EduRankAI</a></li><li><a href="/announcements">Announcements</a></li><li><span aria-current="page">{categoryLabel(a.category)}</span></li></ol>
-          <p class="ed-kicker">{a.kicker}</p>
+        <header class="ed-wrap ar-head">
+          <ol class="ed-crumbs" aria-label="Breadcrumb"><li><a href="/">EduRankAI</a></li><li><a href="/announcements">Announcements</a></li><li><span aria-current="page">{a.id}</span></li></ol>
+          <p class="ar-recline"><span class="ed-mono">{a.id}</span><span>{categoryLabel(a.category)}</span><span>Version {v.version}</span><span><time datetime={v.date}>{formatAnnouncementDate(v.date)}</time></span></p>
+          {a.withdrawn && (
+            <div class="ar-withdrawn" role="note">
+              <b>Withdrawn on {formatAnnouncementDate(a.withdrawn.date)}.</b> {a.withdrawn.reason} The record stays at this address as it was published.
+            </div>
+          )}
           <h1 class="ed-h1 ar-title">{a.title}</h1>
-          <p class="ed-dek">{a.dek}</p>
-          <p class="ar-date"><b>{categoryLabel(a.category)}</b> &middot; Published <time datetime={a.published}>{formatAnnouncementDate(a.published)}</time>{a.updated && <span> &middot; Updated <time datetime={a.updated}>{formatAnnouncementDate(a.updated)}</time></span>}</p>
+          <p class="ed-dek ar-dek">{a.dek}</p>
         </header>
 
-        <div class="ed-wrap ar-photo">
-          <Photo image={a.image} eager frame="16/9" sizes="(min-width: 1240px) 1128px, 100vw" />
-        </div>
+        <figure class="ed-wrap ar-cover">
+          <RecordCover record={a} aspect={2.4} />
+          {caption && <figcaption>{caption}</figcaption>}
+        </figure>
 
         <div class="ed-wrap ar-grid">
-          <aside class="ar-facts" aria-label="Key facts">
-            <p class="ar-facts-t">Key facts</p>
-            <dl>
-              {a.facts.map((f) => <div><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
-            </dl>
+          <aside class="ar-box ar-facts-box" aria-label="Key facts">
+              <h2 class="ar-side-t">Key facts</h2>
+              <dl class="ar-dl">
+                {a.facts.map((f) => <div><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
+              </dl>
           </aside>
           <div class="ar-text">
             {a.sections.map((s) => (
@@ -72,16 +99,49 @@ const splitTerm = (li: string) => {
               </section>
             ))}
 
-            {a.corrections.length > 0 && (
-              <section class="ar-corrections">
-                <h2 class="ar-h2">Corrections</h2>
-                <ul class="ar-list">{a.corrections.map((c) => <li><b>{formatAnnouncementDate(c.date)}.</b> {c.note}</li>)}</ul>
-              </section>
-            )}
+            <section class="ar-versions" id="versions" aria-labelledby="arVersions">
+              <h2 class="ar-h2" id="arVersions">Versions</h2>
+              <p class="ed-small">Every released version is kept. A correction or revision is a new version with a note; the earlier text stays readable at its own address.</p>
+              <ol class="ar-vlist">
+                {versionsNewestFirst.map((x) => (
+                  <li>
+                    <p class="ar-vhead">
+                      <b>Version {x.version}</b>
+                      <time datetime={x.date}>{formatAnnouncementDate(x.date)}</time>
+                      {x.version === currentN ? <span class="ar-current">Current</span> : <a href={here + '/v/' + x.version}>Read version {x.version}</a>}
+                      <a href={recordTxt(x.version)} download>Record text</a>
+                    </p>
+                    <p class="ar-vnote">{x.note}</p>
+                    <p class="ar-vhash"><span>SHA-256</span>{x.sha256}</p>
+                  </li>
+                ))}
+              </ol>
+            </section>
+
+            <section class="ar-cite" id="cite" aria-labelledby="arCite">
+              <h2 class="ar-h2" id="arCite">Cite this record</h2>
+              <p class="ar-cite-text" id="arCiteText">{citationText(a)}</p>
+              <div class="ar-cite-actions">
+                <button type="button" class="ed-btn sm ghost" data-copy="arCiteText" hidden>Copy citation</button>
+                <a class="ed-link" href={here + '/cite.bib'} download>BibTeX</a>
+              </div>
+              <details class="ar-bib"><summary>Show BibTeX</summary><pre>{citationBibtex(a)}</pre></details>
+            </section>
+
+            <section class="ar-verify" id="verify" aria-labelledby="arVerify">
+              <h2 class="ar-h2" id="arVerify">Check a copy</h2>
+              <p class="ed-p">Each version's SHA-256 is computed over the UTF-8 bytes of its record text. To check a copy, download the record text (it saves as {fileName}) and compute its SHA-256; it should equal the value printed for that version.</p>
+              <ul class="ar-cmds">
+                <li><span>Linux</span><code>sha256sum {fileName}</code></li>
+                <li><span>macOS</span><code>shasum -a 256 {fileName}</code></li>
+                <li><span>Windows</span><code>Get-FileHash {fileName} -Algorithm SHA256</code></li>
+              </ul>
+              <p class="ed-small">A matching hash shows that a copy is the text EduRankAI released as that version. It is not evidence that a statement in the text is correct, and it is not a digital signature.</p>
+            </section>
 
             {a.related.length > 0 && (
-              <section class="ar-related">
-                <h2 class="ar-h2">Related</h2>
+              <section class="ar-related" aria-labelledby="arRelated">
+                <h2 class="ar-h2" id="arRelated">Related</h2>
                 <ul>
                   {a.related.map((r) => (
                     <li><a href={r.href}><b>{r.label}</b><span>{r.note}</span></a></li>
@@ -90,19 +150,33 @@ const splitTerm = (li: string) => {
               </section>
             )}
           </div>
+          <aside class="ar-box ar-record-box" aria-label="This record">
+              <h2 class="ar-side-t">This record</h2>
+              <dl class="ar-dl">
+                <div><dt>Identifier</dt><dd class="ed-mono">{a.id}</dd></div>
+                <div><dt>Issued by</dt><dd>{a.issuedBy}</dd></div>
+                <div><dt>First published</dt><dd><time datetime={a.published}>{formatAnnouncementDate(a.published)}</time></dd></div>
+                <div><dt>Current version</dt><dd>Version {v.version}, <time datetime={v.date}>{formatAnnouncementDate(v.date)}</time></dd></div>
+                <div><dt>SHA-256 of version {v.version}</dt><dd class="ar-hash">{v.sha256}</dd></div>
+              </dl>
+              <ul class="ar-files">
+                <li><a href={recordTxt(v.version)} download>Record text, version {v.version}<span>.txt</span></a></li>
+                <li><a href={here + '/record.json'}>Metadata, every version<span>.json</span></a></li>
+                <li><a href={here + '/cite.bib'} download>Citation<span>.bib</span></a></li>
+              </ul>
+          </aside>
         </div>
 
         {others.length > 0 && (
           <section class="ar-more" aria-labelledby="arMore">
             <div class="ed-wrap">
-              <h2 class="ed-h2" id="arMore">More announcements</h2>
+              <h2 class="ed-h3" id="arMore">Other records</h2>
               <ul class="ar-more-list">
                 {others.map((o) => (
                   <li>
-                    <a class="ar-more-img" href={'/announcements/' + o.slug} tabindex="-1" aria-hidden="true"><Photo image={o.image} caption={false} frame="3/2" sizes="(min-width: 900px) 30vw, 100vw" /></a>
-                    <p class="an-credit"><a href={'/image-credits#' + o.image}>{creditLine(EDITORIAL_IMAGES[o.image])}</a></p>
-                    <p class="ed-meta"><b>{categoryLabel(o.category)}</b> &middot; {formatAnnouncementDate(o.published)}</p>
-                    <h3 class="ed-h3"><a href={'/announcements/' + o.slug}>{o.title}</a></h3>
+                    <RecordCover record={o} aspect={16 / 9} href={'/announcements/' + o.slug} />
+                    <p class="ed-meta"><b>{categoryLabel(o.category)}</b> &middot; {formatAnnouncementDate(o.published)} &middot; <span class="ed-mono">{o.id}</span></p>
+                    <h3 class="ar-more-h"><a href={'/announcements/' + o.slug}>{o.title}</a></h3>
                   </li>
                 ))}
               </ul>
@@ -114,37 +188,96 @@ const splitTerm = (li: string) => {
   </div>
 </BaseLayout>
 
+<script is:inline>
+  // Copy buttons stay hidden without a clipboard; the citation is plain text either way.
+  (function () {
+    if (!navigator.clipboard) return;
+    document.querySelectorAll('[data-copy]').forEach(function (b) {
+      var src = document.getElementById(b.getAttribute('data-copy'));
+      if (!src) return;
+      b.hidden = false;
+      b.addEventListener('click', function () {
+        navigator.clipboard.writeText(src.textContent.trim()).then(function () {
+          var t = b.textContent; b.textContent = 'Copied'; setTimeout(function () { b.textContent = t; }, 1600);
+        });
+      });
+    });
+  })();
+</script>
+
 <style>
   .ar-missing { padding: 80px 20px 120px; }
-  .ar-head { padding-top: clamp(32px, 5vw, 64px); padding-bottom: 32px; }
-  .ar-title { font-size: clamp(2rem, 4.2vw, 3.4rem); }
-  .ar-date { margin: 22px 0 0; font-size: 0.86rem; color: var(--ed-mute); }
-  .ar-date b { color: var(--ed-ink2); font-weight: 600; }
-  .ar-photo { margin-bottom: clamp(36px, 5vw, 60px); }
-  .ar-grid { display: grid; grid-template-columns: 1fr; gap: 36px; padding-bottom: clamp(56px, 8vw, 96px); }
-  @media (min-width: 1000px) { .ar-grid { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 64px; align-items: start; } .ar-facts { position: sticky; top: 88px; } }
-  .ar-facts { border-top: 2px solid var(--ed-ink); padding-top: 14px; }
-  .ar-facts-t { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 0.7rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--ed-mute); margin: 0 0 8px; }
-  .ar-facts dl { margin: 0; }
-  .ar-facts dl div { padding: 12px 0; border-bottom: 1px solid var(--ed-line); }
-  .ar-facts dt { font-size: 0.78rem; color: var(--ed-mute); margin: 0 0 3px; }
-  .ar-facts dd { margin: 0; font-size: 0.98rem; line-height: 1.45; color: var(--ed-ink); font-weight: 500; }
+  .ar-head { padding-top: clamp(28px, 4.5vw, 56px); padding-bottom: clamp(26px, 3.5vw, 40px); }
+  .ar-recline { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 22px 0 18px; font-size: 0.86rem; color: var(--ed-mute); }
+  .ar-recline span:first-child { color: var(--ed-ink); }
+  .ar-title { font-size: clamp(2rem, 4.4vw, 3.6rem); max-width: 22ch; }
+  .ar-dek { max-width: 46rem; margin-top: 18px; }
+  .ar-withdrawn { margin: 0 0 20px; padding: 14px 18px; background: #fbeee6; border-left: 3px solid var(--ed-signal-text); font-size: 0.95rem; line-height: 1.55; color: var(--ed-ink); max-width: 46rem; }
+
+  .ar-cover { margin: 0 auto clamp(36px, 5vw, 64px); }
+  .ar-cover figcaption { margin-top: 10px; font-size: 0.8125rem; line-height: 1.5; color: var(--ed-mute); max-width: 52rem; }
+
+  .ar-grid { display: grid; grid-template-columns: 1fr; gap: 40px; padding-bottom: clamp(56px, 8vw, 96px); }
+  /* Phones read the facts, then the text, then the record details; wide screens keep both boxes
+     in the left column beside the text. */
+  @media (min-width: 1000px) {
+    .ar-grid { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); grid-template-rows: auto 1fr; column-gap: clamp(48px, 5vw, 80px); row-gap: 28px; align-items: start; }
+    .ar-facts-box { grid-column: 1; grid-row: 1; }
+    .ar-record-box { grid-column: 1; grid-row: 2; }
+    .ar-text { grid-column: 2; grid-row: 1 / span 2; }
+  }
+  .ar-box { border-top: 1px solid var(--ed-ink); padding-top: 12px; }
+  .ar-side-t { font-family: var(--ed-sans); font-size: 0.875rem; font-weight: 600; margin: 0 0 4px; color: var(--ed-ink); }
+  .ar-dl { margin: 0; }
+  .ar-dl div { padding: 11px 0; border-bottom: 1px solid var(--ed-line); }
+  .ar-dl dt { font-size: 0.78rem; color: var(--ed-mute); margin: 0 0 3px; }
+  .ar-dl dd { margin: 0; font-size: 0.95rem; line-height: 1.45; color: var(--ed-ink); }
+  .ar-hash { font-family: var(--ed-mono); font-size: 0.78rem !important; line-height: 1.6 !important; word-break: break-all; color: var(--ed-ink2) !important; }
+  .ar-files { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 2px; }
+  .ar-files a { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; font-size: 0.9rem; font-weight: 500; color: var(--ed-ink); text-decoration: none; border-bottom: 1px solid var(--ed-line); }
+  .ar-files a span { font-family: var(--ed-mono); font-size: 0.78rem; color: var(--ed-mute); font-weight: 400; }
+  .ar-files a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
   .ar-text { max-width: 44rem; }
-  .ar-text section + section { margin-top: 34px; }
-  .ar-h2 { font-family: 'Fraunces', Georgia, serif; font-weight: 500; font-size: clamp(1.35rem, 2.2vw, 1.75rem); letter-spacing: -0.01em; line-height: 1.2; margin: 0 0 14px; }
+  .ar-text > section + section { margin-top: clamp(34px, 4vw, 48px); }
+  .ar-h2 { font-family: var(--ed-serif); font-weight: 400; font-size: clamp(1.4rem, 2.2vw, 1.8rem); letter-spacing: -0.012em; line-height: 1.2; margin: 0 0 14px; font-variation-settings: 'opsz' 96; }
   .ar-list { margin: 0 0 18px; padding-left: 1.2em; }
   .ar-list li { font-size: 1.02rem; line-height: 1.7; color: var(--ed-ink2); margin-bottom: 10px; }
+
+  .ar-versions, .ar-cite, .ar-verify { border-top: 1px solid var(--ed-line); padding-top: clamp(28px, 3.5vw, 40px); }
+  .ar-vlist { list-style: none; margin: 18px 0 0; padding: 0; border-top: 1px solid var(--ed-line); }
+  .ar-vlist li { padding: 16px 0; border-bottom: 1px solid var(--ed-line); }
+  .ar-vhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin: 0 0 6px; font-size: 0.92rem; color: var(--ed-mute); }
+  .ar-vhead b { color: var(--ed-ink); font-weight: 600; }
+  .ar-vhead a { color: var(--ed-ink); font-weight: 500; }
+  .ar-current { font-size: 0.78rem; font-weight: 600; color: #2c5a4d; background: #e2eae5; padding: 2px 9px; border-radius: 999px; }
+  .ar-vnote { margin: 0 0 6px; font-size: 0.95rem; line-height: 1.6; color: var(--ed-soft); }
+  .ar-vhash { margin: 0; font-family: var(--ed-mono); font-size: 0.75rem; line-height: 1.6; color: var(--ed-mute); word-break: break-all; }
+  .ar-vhash span { margin-right: 10px; color: var(--ed-ink2); }
+
+  .ar-cite-text { font-size: 0.98rem; line-height: 1.65; padding: 16px 18px; background: #fff; border: 1px solid var(--ed-line); margin: 0 0 14px; overflow-wrap: anywhere; }
+  .ar-cite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+  .ar-bib { margin-top: 14px; }
+  .ar-bib summary { cursor: pointer; font-size: 0.9rem; color: var(--ed-soft); }
+  .ar-bib pre, .ar-cmds code { font-family: var(--ed-mono); font-size: 0.8rem; }
+  .ar-bib pre { margin: 10px 0 0; padding: 14px 16px; background: #fff; border: 1px solid var(--ed-line); overflow-x: auto; line-height: 1.55; }
+  .ar-cmds { list-style: none; margin: 4px 0 16px; padding: 0; display: grid; gap: 8px; }
+  .ar-cmds li { display: grid; grid-template-columns: 84px 1fr; gap: 12px; align-items: baseline; font-size: 0.88rem; color: var(--ed-mute); }
+  .ar-cmds code { padding: 6px 10px; background: #fff; border: 1px solid var(--ed-line); color: var(--ed-ink); overflow-x: auto; white-space: nowrap; }
+
+  .ar-related { border-top: 1px solid var(--ed-line); padding-top: clamp(28px, 3.5vw, 40px); }
   .ar-related ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--ed-line); }
   .ar-related a { display: grid; gap: 3px; padding: 14px 0; border-bottom: 1px solid var(--ed-line); text-decoration: none; }
-  .ar-related b { font-family: 'Fraunces', Georgia, serif; font-weight: 500; font-size: 1.1rem; }
+  .ar-related b { font-family: var(--ed-serif); font-weight: 400; font-size: 1.15rem; }
   .ar-related span { font-size: 0.9rem; color: var(--ed-mute); }
-  .ar-related a:hover b { color: var(--ed-accent); }
-  .ar-more { background: var(--ed-paper2); padding: clamp(56px, 8vw, 96px) 0; border-top: 1px solid var(--ed-line); }
+  .ar-related a:hover b { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+
+  .ar-more { background: var(--ed-paper2); padding: clamp(48px, 7vw, 88px) 0; border-top: 1px solid var(--ed-line); }
   .ar-more-list { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 36px; }
-  @media (min-width: 900px) { .ar-more-list { grid-template-columns: repeat(3, 1fr); } }
-  .ar-more-img { display: block; overflow: hidden; }
-  .ar-more-list h3 a { text-decoration: none; }
-  .ar-more-list h3 a:hover { text-decoration: underline; }
-  .an-credit { margin: 8px 0 10px; font-size: 0.72rem; }
-  .an-credit a { color: var(--ed-mute); text-decoration: none; }
+  @media (min-width: 760px) { .ar-more-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (min-width: 1100px) { .ar-more-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .ar-more-list .ed-meta { margin-top: 14px; }
+  .ar-more-h { font-family: var(--ed-serif); font-weight: 400; font-size: 1.25rem; line-height: 1.25; letter-spacing: -0.01em; margin: 6px 0 0; }
+  .ar-more-h a { text-decoration: none; }
+  .ar-more-h a:hover { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
 </style>
