@@ -6,6 +6,7 @@ import * as schema from './schema';
 import { ddlPermitted, isDdlStatement, noteSuppressedDdl } from '@/lib/schema-bootstrap';
 import { DbCircuitOpenError, dbCircuitOpen, registerAbortedTransactionHealer, registerPoolResetter } from '@/lib/db-timeout';
 import { currentDbScope, scopeRefusesQuery } from '@/lib/db-scope';
+import { transactionPoolerUrl } from './pooler-url';
 
 // Try .env on local dev
 try {
@@ -69,12 +70,18 @@ export const POOL_MAX = 5;
 
 function connect(): any {
   if (_real) return _real;
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
+  const configured = process.env.DATABASE_URL;
+  if (!configured) {
     _client = offlineSqlClient();
     _real = offlineDb();
     return _real;
   }
+  // A Supabase pooler address on the session port (5432) is moved to the transaction port (6543):
+  // session mode runs out of connections under a serverless fleet and refuses every new one, which
+  // is what took sign-in down. See src/lib/db/pooler-url.ts.
+  const pooled = transactionPoolerUrl(configured, process.env.DATABASE_KEEP_SESSION_MODE === '1');
+  if (pooled.switched) console.warn('[db] DATABASE_URL points at the session pooler (5432); connecting through the transaction pooler (6543) instead.');
+  const connectionString = pooled.url;
   // Serverless pool sizing. Every warm Vercel instance builds its own client, and postgres-js
   // defaults to max:10 with idle_timeout:0 — ten connections per instance, held open for the life
   // of the instance and never returned while it idles. Multiplied across warm instances and the
