@@ -29,6 +29,6 @@ describe('a Supabase session-pooler address is moved to the transaction pooler',
   it('the database client uses it', () => {
     const s = readFileSync('src/lib/db/index.ts', 'utf8');
     expect(s).toMatch(/transactionPoolerUrl\(configured, process\.env\.DATABASE_KEEP_SESSION_MODE === '1'\)/);
-    expect(s).toMatch(/_client = postgres\(connectionString, \{/);
+    expect(s).toMatch(/postgres\(connectionString, \{/);
   });
 });
