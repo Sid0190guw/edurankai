@@ -7,6 +7,7 @@ import { ddlPermitted, isDdlStatement, noteSuppressedDdl } from '@/lib/schema-bo
 import { DbCircuitOpenError, dbCircuitOpen, registerAbortedTransactionHealer, registerPoolResetter } from '@/lib/db-timeout';
 import { currentDbScope, scopeRefusesQuery } from '@/lib/db-scope';
 import { transactionPoolerUrl } from './pooler-url';
+import { oneQueryPerConnection } from './one-at-a-time';
 
 // Try .env on local dev
 try {
@@ -240,23 +241,33 @@ function connect(): any {
   // number is the same for every setting here. Read `database.latencyMs` out of /api/health across a
   // burst and count how many are in the ~950ms population: that is how many connections were opened,
   // and it is the only quantity in this file that anything above actually moves.
-  _client = postgres(connectionString, {
+  // A bare number is milliseconds to Postgres, which is what both of these want.
+  const statementTimeoutMs = Number(process.env.PG_STATEMENT_TIMEOUT_MS) > 0
+    ? Number(process.env.PG_STATEMENT_TIMEOUT_MS) : 30000;
+  // EVERY STALL DESCRIBED ABOVE HAD ONE CAUSE, FOUND 2026-12-20: PIPELINING. The driver was putting a
+  // second query on a busy connection, and the transaction pooler drops that query's answer. The
+  // "one in four", the wedged instances and the pool sizes that never helped are all that. See
+  // src/lib/db/one-at-a-time.ts, which stops it and bounds any answer that is lost some other way.
+  const client = oneQueryPerConnection(postgres(connectionString, {
     prepare: false,
     max: POOL_MAX,
     idle_timeout: 300,
     max_lifetime: 60 * 30,
     connect_timeout: 10,
     connection: {
-      // A bare number is milliseconds to Postgres, which is what both of these want. postgres-js
-      // types them as numbers and stringifies them into the startup packet itself.
-      statement_timeout: Number(process.env.PG_STATEMENT_TIMEOUT_MS) > 0
-        ? Number(process.env.PG_STATEMENT_TIMEOUT_MS) : 30000,
+      // postgres-js types these as numbers and stringifies them into the startup packet itself.
+      statement_timeout: statementTimeoutMs,
       // A transaction left open by a crashed handler holds its locks AND its slot. Bounded for the
       // same reason: this deployment cannot afford either.
       idle_in_transaction_session_timeout: Number(process.env.PG_IDLE_TXN_TIMEOUT_MS) > 0
         ? Number(process.env.PG_IDLE_TXN_TIMEOUT_MS) : 15000,
     },
+  }), {
+    ms: statementTimeoutMs + 10_000,
+    // Only the pool the lost answer belonged to. A late report must not throw away its replacement.
+    onStuck: (what) => { if (_client === client) resetDbPool('a ' + what + ' was never answered'); },
   });
+  _client = client;
   _real = drizzle(_client, { schema });
   return _real;
 }
