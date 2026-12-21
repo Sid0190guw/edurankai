@@ -56,6 +56,8 @@ import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
 import EmptyState from '@/components/workforce/EmptyState.astro';
 import { requireEmployee } from '@/lib/auth/workspace-access';
 import { composeWorkspace } from '@/lib/workforce/composer';
+import { readTogether } from '@/lib/page-reads';
+import { DB_TIMEOUT_MS } from '@/lib/db-timeout';
 // THE DOCUMENT, ONCE. This page used to write its own doctype, head, favicon, title and header,
 // in a second page design that thirteen other pages also carried a copy of. EmployeeShell owns
 // all of it now, for every page in the portal — one bar, one tab style, one palette. The page
@@ -64,7 +66,7 @@ import { composeWorkspace } from '@/lib/workforce/composer';
 import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
 import {
   punch,
-  punchesOn,
+  punchesOnRead,
   punchLog,
   computeDay,
   allowedPunches,
@@ -248,6 +250,9 @@ const weekParam = String(params.get('week') || '').trim();
 const anchor = /^\d{4}-\d{2}-\d{2}$/.test(weekParam) ? weekParam : (now || '');
 
 let totals: DayTotals | null = null;
+// Today's punches could not be read. Not the same as a day with none: said as such below, and no
+// button is offered, because which one to offer depends on the day so far.
+let dayUnread = false;
 let options: PunchKind[] = [];
 let log: any[] = [];
 let sheet: Timesheet | null = null;
@@ -265,19 +270,32 @@ let overtimeMinutes = 0;
 let faceEnrolled = false;
 
 if (employeeId && now) {
-  const events = await punchesOn(employeeId, now);
-  totals = computeDay(events);
-  options = allowedPunches(totals);
-  log = await punchLog(employeeId, now);
-  todayShift = await shiftOn(employeeId, now);
-  sheet = await weeklyTimesheet(employeeId, anchor || now);
-  upcomingHolidays = await listHolidays(now, shiftDateIso(now, 45), workspace?.department?.id || null);
-  breaks = breakSegments(events);
-  const punct = punctuality(todayShift, totals);
-  punctualityNote = punct.sentence || '';
-  const against = await dayAgainstShift(employeeId, now);
-  overtimeMinutes = against ? against.overtimeMinutes : 0;
-  faceEnrolled = await hasFaceEnrolment(String(user.id));
+  // SENT TOGETHER. One after another these were seven waits on a database in another country, and this
+  // is the page everybody opens at the same minute of the morning.
+  const read = await readTogether('portal/attendance', {
+    day: () => punchesOnRead(employeeId, now),
+    log: () => punchLog(employeeId, now),
+    shift: () => shiftOn(employeeId, now),
+    sheet: () => weeklyTimesheet(employeeId, anchor || now),
+    holidays: () => listHolidays(now, shiftDateIso(now, 45), workspace?.department?.id || null),
+    against: () => dayAgainstShift(employeeId, now),
+    face: () => hasFaceEnrolment(String(user.id)),
+  }, DB_TIMEOUT_MS);
+  log = read.log.ok ? read.log.value : [];
+  todayShift = read.shift.ok ? read.shift.value : null;
+  sheet = read.sheet.ok ? read.sheet.value : null;
+  upcomingHolidays = read.holidays.ok ? read.holidays.value : [];
+  overtimeMinutes = read.against.ok && read.against.value ? read.against.value.overtimeMinutes : 0;
+  faceEnrolled = read.face.ok && read.face.value === true;
+  if (read.day.ok && read.day.value.ok) {
+    const events = read.day.value.punches;
+    totals = computeDay(events);
+    options = allowedPunches(totals);
+    breaks = breakSegments(events);
+    punctualityNote = punctuality(todayShift, totals).sentence || '';
+  } else {
+    dayUnread = true;
+  }
 }
 
 const prevWeek = sheet ? shiftDateIso(sheet.weekStart, -7) : '';
@@ -399,6 +417,22 @@ try {
         </p>
       </section>
 
+
+    {/* A POST, like the refresh the script asks for: an older copy of public/sw.js on somebody's
+        phone answers a slow GET of this page with the copy it saved last time. */}
+    {gate.ok && now && dayUnread && (
+      <section class="card">
+        <h2>Today</h2>
+        <p role="alert">
+          <b>Today's punches could not be read just now.</b> Anything you have already recorded is
+          safe. You can check in or out as soon as this page can read the day.
+        </p>
+        <form method="POST" action={PATH}>
+          <input type="hidden" name="action" value="refresh" />
+          <div class="punches"><button class="punch" type="submit">Try again</button></div>
+        </form>
+      </section>
+    )}
 
     {gate.ok && now && totals && (
       <section class="card">

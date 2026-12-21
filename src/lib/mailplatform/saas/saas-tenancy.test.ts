@@ -264,6 +264,15 @@ describe('membership rules through the service', () => {
     expect((await inviteMember(org.id, null, 'u5', 'member', { asOperator: true })).ok).toBe(false);
   });
 
+  it('will not demote the only owner by adding them again', async () => {
+    const org = await makeOrg('Twice', ALICE, 'business');
+    const again = await inviteMember(org.id, ALICE, ALICE, 'member');
+    expect(again.ok).toBe(false);
+    expect(again.message).toMatch(/already on this team as owner/i);
+    expect((await inviteMember(org.id, MALLORY, ALICE, 'member', { asOperator: true })).ok).toBe(false);
+    expect((await getSaasStore().getMembership(org.id, ALICE))?.teamRole).toBe('owner');
+  });
+
   it('lets an owner step back once a second owner exists', async () => {
     const org = await makeOrg('Acme', ALICE, 'business');
     await inviteMember(org.id, ALICE, BOB, 'owner');

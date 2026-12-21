@@ -1,38 +1,49 @@
-// EduRankAI service worker
-// Cache name bumped on each material change so devices pick up the new SW
-// (browsers consider the SW updated if the file bytes differ).
-// v4: forced invalidation to clear black-screen state caused by a stale
-// pre-Astro-build worker that was still installed on some devices.
-// v7: offline support + portal pages cached so employees can work offline.
-// v8: wider precache (careers, ecosystem) so the installed app opens more
-//     surfaces offline and repeat visits skip the server (lower DB compute).
-// v9: pages were stale-while-revalidate.
-// v10: navigations are network-first with a 3.5s timeout. Serving stale HTML
-//      first (v9) broke pages right after a deploy: the old HTML referenced
-//      hashed CSS/JS that no longer existed, so the site rendered unstyled.
-//      Now fresh HTML wins whenever the network answers; the cache (and the
-//      precached home as a last resort) only serves when the network is dead
-//      or slower than 3.5s — which is exactly offline / flaky-network time.
-// v11: precache the aerospace labs so the engineering tools work fully
-//      offline (they are self-contained pages with zero runtime API calls).
-// v20: /invite, /apply and /onboarding are never cached - see the fetch handler.
-//      The bump also EVICTS the stale pre-deploy copies already sitting in
-//      edurankai-pages-v19 on candidates' devices; activate() deletes every
-//      cache not in `keep`, which is the only thing that clears them.
-// v21: /push-subscribe.js now replaces a push subscription made with an older key.
-//      Scripts are cache-first, so without a bump installed devices would keep
-//      the old copy and never repair themselves.
+// EduRankAI service worker: notifications, faster files, and the few pages that work without a connection.
+//
+// WHEN A SAVED PAGE MAY BE SHOWN
+//
+// Only when there is no connection. Until v21 a saved page also stood in for one that was SLOW: after
+// 3.5 seconds the visitor got the copy from their last visit, or the homepage when there was none. In
+// December 2026 the database was slow for days, so people who opened attendance were shown an earlier
+// day, people who opened mail were shown the homepage, and some could not reach the sign-in form.
+// Slow now means the browser waits, which is what it does everywhere else.
+//
+// The exception is the pages built to be used without a connection: the work log, which keeps its
+// entries on the device, and the labs, which run entirely in the browser. What they show does not
+// depend on when they were saved.
+//
+// WHICH PAGES ARE SAVED
+//
+// Only the ones named below, and none of them holds anything about a person. Every portal page a
+// person opened used to be kept on the device, payslips and mail included, and stayed there after
+// signing out. Activating this version deletes those copies.
+//
+// Change the version on all three names whenever a saved file has to be replaced: activate() deletes
+// every cache whose name is not listed there.
 const CACHE = 'edurankai-v21';
 const STATIC_CACHE = 'edurankai-static-v21';
 const PAGE_CACHE = 'edurankai-pages-v21';
-// Pre-cache a couple of useful pages so the very first offline launch works.
-const PRECACHE = ['/', '/resume', '/portal/worklog', '/careers', '/ecosystem',
+
+const WORK_LOG = '/portal/worklog';
+const LABS = '/aquintutor/labs';
+// Fetched when the worker is installed, so they open without a connection from the first day.
+const PRECACHE = ['/', '/resume', WORK_LOG, '/careers', '/ecosystem',
   '/aquintutor/labs', '/aquintutor/labs/flight-sim', '/aquintutor/labs/cad-bench', '/aquintutor/labs/vesper-bench',
   '/aquintutor/labs/cad-studio', '/aquintutor/labs/cad-assembly', '/aquintutor/labs/cad-fea', '/aquintutor/labs/nn-playground', '/aquintutor/labs/exploit-sandbox', '/aquintutor/labs/mcu-emulator', '/aquintutor/labs/quantum-lab', '/aquintutor/labs/dsp-lab'];
+// How long one of the offline pages is waited for before its saved copy is used.
+const OFFLINE_PAGE_WAIT_MS = 3500;
+
+const worksOffline = (path) => path === WORK_LOG || path === LABS || path.startsWith(LABS + '/');
+const maySave = (path) => worksOffline(path) || PRECACHE.indexOf(path) >= 0;
+// A redirect is somebody else's page: the sign-in form, for the work log. A browser refuses a saved one.
+const isPage = (resp) => !!resp && resp.ok && resp.type === 'basic' && !resp.redirected;
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(PAGE_CACHE).then((c) => c.addAll(PRECACHE).catch(() => {})));
+  // One at a time, not addAll(): that saves nothing at all when a single page fails.
+  e.waitUntil(caches.open(PAGE_CACHE).then((c) => Promise.all(PRECACHE.map((path) =>
+    fetch(path).then((resp) => (isPage(resp) ? c.put(path, resp) : undefined)).catch(() => {})
+  ))).catch(() => {}));
 });
 
 self.addEventListener('activate', (e) => {
@@ -45,16 +56,83 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// Offline strategy:
-//   - /api, /admin               -> network only (dynamic / admin-private)
-//   - cross-origin (CDN, fonts)  -> passthrough, no caching
-//   - static (/era, /_astro, assets) -> cache-first
-//   - pages (incl. /portal)      -> STALE-WHILE-REVALIDATE: a cached copy is
-//     served INSTANTLY and refreshed in the background. Repeat visits render
-//     immediately even on slow networks, offline "just works" for any page
-//     seen before, and background refreshes are absorbed by the CDN edge
-//     cache instead of waking the database. The cache is per-device (the
-//     user's own last view), so nobody ever sees anyone else's data.
+// Pages this worker never touches. They are not documents: what they answer depends on a cookie, and
+// the HTML is only half of what the server sends.
+//
+//   /invite/<token>   signs the gate pass in a Set-Cookie header. A saved copy has no header, so
+//                     Continue bounced the invited person back to the gate.
+//   /apply            redirects anyone who already holds a pass or a draft.
+//   /onboarding       spends a single-use code.
+//   signing in and out, on every surface: /portal, /aquintutor, /hei, /founder.
+const HANDS_OFF = ['/invite', '/apply', '/onboarding'];
+const SIGN_IN_PAGE = /\/(login|signup|activate|logout|sign-out|forgot|forgot-password|reset-password|verify-by-questions|enroll-face|face-setup|totp-setup)(\/|$)/;
+
+function noConnectionPage(path) {
+  const portal = path.indexOf('/portal') === 0;
+  return new Response(
+    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>No connection - EduRankAI</title>' +
+    '<style>body{margin:0;background:#f7f6f2;color:#17150f;font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}' +
+    'main{max-width:34rem;margin:0 auto;padding:18vh 24px 48px}h1{font-size:1.75rem;line-height:1.2;font-weight:600;margin:0 0 12px}' +
+    'p{margin:0 0 24px;color:#4a463c}button,a{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;margin:0 8px 8px 0;' +
+    'border-radius:6px;font-family:inherit;font-size:15px;font-weight:600;line-height:1;text-decoration:none;cursor:pointer;box-sizing:border-box}' +
+    'button{background:#17150f;color:#fff;border:1px solid #17150f}a{color:#17150f;border:1px solid #8b8577}' +
+    'button:focus-visible,a:focus-visible{outline:3px solid #a63d12;outline-offset:2px}</style>' +
+    '<main><h1>This page could not be reached</h1>' +
+    '<p>Your device could not connect to EduRankAI, so nothing on this page was loaded or changed. Check your connection, then try again.</p>' +
+    '<button type="button" onclick="location.reload()">Try again</button>' +
+    (portal ? '<a href="' + WORK_LOG + '">Open the work log, which works offline</a>' : '<a href="/">Go to the homepage</a>') +
+    '</main></html>',
+    { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+  );
+}
+
+async function answerPage(event, req, path) {
+  const saved = () => caches.open(PAGE_CACHE).then((c) => c.match(path)).catch(() => undefined);
+  const live = fetch(req).then((resp) => {
+    // Saved under the address alone, and only from the address alone: a copy of a filtered list must
+    // not stand in for the whole one.
+    if (maySave(path) && isPage(resp) && !new URL(req.url).search) {
+      const copy = resp.clone();
+      event.waitUntil(caches.open(PAGE_CACHE).then((c) => c.put(path, copy)).catch(() => {}));
+    }
+    return resp;
+  });
+
+  if (worksOffline(path)) {
+    // Kept alive after the saved copy has been shown, so a late answer still replaces it for next time.
+    event.waitUntil(live.catch(() => {}));
+    const hit = await saved();
+    if (hit) {
+      const enough = new Promise((resolve) => setTimeout(() => resolve(hit), OFFLINE_PAGE_WAIT_MS));
+      return Promise.race([live, enough]).catch(() => hit);
+    }
+  }
+  try {
+    return await live;
+  } catch (_) {
+    return (await saved()) || noConnectionPage(path);
+  }
+}
+
+// Files with a content hash in their name never change, so the saved one is always right. Any other
+// file is answered from the saved copy and fetched again for next time: these used to be saved for
+// good, so a corrected script or stylesheet reached an installed device only with a new version above.
+function answerFile(event, req, hashed) {
+  return caches.open(STATIC_CACHE).then((c) => c.match(req).then((hit) => {
+    const live = () => fetch(req).then((resp) => {
+      if (resp && resp.ok) {
+        const copy = resp.clone();
+        event.waitUntil(c.put(req, copy).catch(() => {}));
+      }
+      return resp;
+    });
+    if (!hit) return live();
+    if (!hashed) event.waitUntil(live().catch(() => {}));
+    return hit;
+  }));
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -63,74 +141,17 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   const path = url.pathname;
 
-  // API and the admin panel stay online-only (admin data must never be served
-  // from a stale cache). Portal pages are cached for offline employee work.
+  // The API and the admin panel are always live: administration data must never come from a saved copy.
   if (path.startsWith('/api/') || path.startsWith('/admin')) return;
+  if (HANDS_OFF.some((p) => path === p || path.startsWith(p + '/')) || SIGN_IN_PAGE.test(path)) return;
 
-  // AND SO DOES THE HIRING FRONT DOOR. /invite, /apply and /onboarding are not
-  // documents. They are a credential flow whose answer depends on a cookie, and
-  // whose HTML is only half of what the server sends:
-  //
-  //   * /invite/<token> SIGNS THE GATE PASS IN A Set-Cookie HEADER. Replaying a
-  //     cached copy gives the page without the header, so Continue bounces the
-  //     invited person to the gate - the exact failure this flow was just fixed
-  //     for, re-created by our own cache.
-  //   * /apply/gateway redirects anyone already holding a pass; a cached copy
-  //     shows somebody a door they have already walked through.
-  //   * /onboarding spends a single-use code.
-  //
-  // It is also how a candidate kept seeing the PRE-DEPLOY gate. Page fetches fall
-  // back to the cache after 3.5s, and the caches.match() below passes
-  // ignoreSearch, so on a slow connection the stale copy won and no query string
-  // could bust it. A video call in another tab is enough to cross 3.5s.
-  if (path === '/invite' || path.startsWith('/invite/') ||
-      path === '/apply' || path.startsWith('/apply/') ||
-      path === '/onboarding' || path.startsWith('/onboarding/')) return;
-
-  const isStatic = path.startsWith('/era/') || path.startsWith('/_astro/') ||
-    /\.(css|js|svg|woff2?|png|jpg|jpeg|gif|webp|ico|json|txt)$/i.test(path);
-
-  if (isStatic) {
-    event.respondWith(
-      caches.match(req).then((hit) => hit || fetch(req).then((resp) => {
-        if (resp && resp.ok) { const copy = resp.clone(); caches.open(STATIC_CACHE).then((c) => c.put(req, copy)); }
-        return resp;
-      }).catch(() => hit))
-    );
+  if (path.startsWith('/_astro/')) { event.respondWith(answerFile(event, req, true)); return; }
+  if (path.startsWith('/era/') || /\.(css|js|svg|woff2?|png|jpg|jpeg|gif|webp|ico|json|txt)$/i.test(path)) {
+    event.respondWith(answerFile(event, req, false));
     return;
   }
-
-  event.respondWith((async () => {
-    const refresh = fetch(req).then((resp) => {
-      if (resp && resp.ok && resp.type === 'basic') {
-        const copy = resp.clone();
-        caches.open(PAGE_CACHE).then((c) => c.put(req, copy));
-      }
-      return resp;
-    });
-    try {
-      // Fresh HTML wins whenever the network answers in time; the cache only
-      // takes over when the connection is dead or slower than 3.5 seconds.
-      return await Promise.race([
-        refresh,
-        new Promise((_, rej) => setTimeout(() => rej(new Error('sw-timeout')), 3500)),
-      ]);
-    } catch (_) {
-      refresh.catch(() => {}); // let the background fetch settle silently
-      const hit = await caches.match(req, { ignoreSearch: true });
-      if (hit) return hit;
-      // An installed app must always open: fall back to the precached home
-      // for any navigation we have no exact cache for.
-      if (req.mode === 'navigate') {
-        const home = await caches.match('/', { ignoreSearch: true });
-        if (home) return home;
-      }
-      return new Response(
-        '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Offline — EduRankAI</title><body style="font-family:system-ui,sans-serif;text-align:center;padding:48px 24px;background:#faf8f3;color:#1a1a1a;"><h1 style="font-weight:700;">You are offline</h1><p style="color:#6b6b6b;">This page is not saved for offline use yet. Reconnect and try again.</p><a href="/" style="color:#FF4F00;font-weight:600;">Go to homepage</a></body>',
-        { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-      );
-    }
-  })());
+  // Anything else a script asks for goes to the network untouched.
+  if (req.mode === 'navigate') event.respondWith(answerPage(event, req, path));
 });
 
 // Push: render a RICH notification from the server payload — banner image,

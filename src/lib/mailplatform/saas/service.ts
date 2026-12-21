@@ -631,6 +631,16 @@ export async function inviteMember(
   const actor = opts.asOperator ? operatorActor(orgId, actorUserId) : await actorFor(orgId, actorUserId);
   if (!actor.role) return { ok: false, message: 'You are not a member of this organization.' };
 
+  // Somebody already on the team is changed with setMemberRole, which keeps an organization from
+  // losing its last owner. Adding them again used to overwrite the role they had.
+  const already = await s.getMembership(orgId, targetUserId);
+  if (already) {
+    return {
+      ok: false,
+      message: 'That person is already on this team as ' + already.teamRole + '. Change their role in the list of members instead.',
+    };
+  }
+
   const seat = await checkCapability(orgId, actorUserId, 'team.invite', { amount: 1, asOperator: opts.asOperator });
   if (!seat.allowed) return { ok: false, message: seat.message || 'Cannot add another member.' };
 

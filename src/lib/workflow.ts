@@ -2278,16 +2278,57 @@ export async function startWorkflow(input: StartWorkflowInput): Promise<Workflow
     // taking the tables with it. The untargeted form covers whatever unique indexes actually exist
     // and degrades to an ordinary insert where none do, which is the documented weaker guarantee
     // rather than a 500 on somebody's screen.
+    //
+    // THE REQUEST AND THE PEOPLE WHO MUST DECIDE IT ARE ONE STATEMENT. They were two, and a database
+    // fault between them left a request that said "pending" with nobody to decide it: the approver
+    // had nothing in their queue, the person who asked saw "waiting for approval", and a second press
+    // was answered "already sent". Postgres keeps all of one statement or none of it, so now either
+    // the approver has it or it was not started and can be sent again.
+    //
+    // jsonb_to_recordset rather than a VALUES list built from N placeholders: one parameter whatever
+    // the chain length, and one round trip whatever the number of approvers. A halted plan has no
+    // approvers, so the same statement writes the request alone.
+    const steps = !plan.ok ? [] : [
+      ...plan.approvers.map((a) => ({
+        step_no: a.step,
+        mode: a.mode as string,
+        via: a.via,
+        approver_employee_id: a.employeeId,
+        approver_user_id: a.userId,
+      })),
+      // THE DESK STEP. One row, no approver ids, and only for a subject-optional domain whose
+      // approval owner is unrecorded (see resolveDeskRoute). mayAct() cannot admit anybody through
+      // arms 1 or 2 against a step with no approver, so the ONLY way this is decided is the domain's
+      // standing capability — which is precisely what "the desk decides it" has to mean if it is not
+      // to become "anybody decides it".
+      ...(plan.desk
+        ? [{ step_no: plan.desk.step, mode: 'sequential', via: plan.desk.via, approver_employee_id: null, approver_user_id: null }]
+        : []),
+    ];
     const ins = rows(await db.execute(sql`
-      INSERT INTO workflow_instances
-        (domain, record_id, subject_employee_id, requested_by_user_id, state, current_step,
-         halt_reason, summary, amount, currency, created_by)
-      VALUES
-        (${domain}, ${recordId}, ${subject}::uuid, ${requestedBy}::uuid, ${state},
-         ${firstStep}, ${plan.haltReason}::text, ${summary}::text,
-         ${amount}::numeric, ${currency}::text, ${createdBy}::uuid)
-      ON CONFLICT DO NOTHING
-      RETURNING id`));
+      WITH opened AS (
+        INSERT INTO workflow_instances
+          (domain, record_id, subject_employee_id, requested_by_user_id, state, current_step,
+           halt_reason, summary, amount, currency, created_by)
+        VALUES
+          (${domain}, ${recordId}, ${subject}::uuid, ${requestedBy}::uuid, ${state},
+           ${firstStep}, ${plan.haltReason}::text, ${summary}::text,
+           ${amount}::numeric, ${currency}::text, ${createdBy}::uuid)
+        ON CONFLICT DO NOTHING
+        RETURNING id
+      ), asked AS (
+        INSERT INTO workflow_steps
+          (instance_id, step_no, mode, via, approver_employee_id, approver_user_id, decision, due_at)
+        SELECT opened.id, x.step_no, x.mode, x.via,
+               x.approver_employee_id, x.approver_user_id, 'pending',
+               NOW() + (${DOMAINS[domain].escalateAfterHours} * INTERVAL '1 hour')
+          FROM opened, jsonb_to_recordset(${JSON.stringify(steps)}::jsonb)
+            AS x(step_no int, mode text, via text,
+                 approver_employee_id uuid, approver_user_id uuid)
+        ON CONFLICT DO NOTHING
+        RETURNING id
+      )
+      SELECT id FROM opened`));
 
     if (!ins.length) {
       // The unique index won a race the read above could not see. Read the winner back and report
@@ -2306,56 +2347,6 @@ export async function startWorkflow(input: StartWorkflowInput): Promise<Workflow
     }
 
     const instanceId = String(ins[0].id);
-
-    if (plan.ok) {
-      const def = DOMAINS[domain];
-      const dueHours = def.escalateAfterHours;
-      // ONE INSERT FOR THE WHOLE CHAIN, NOT ONE PER APPROVER.
-      //
-      // An approval chain is short — a handful of steps — but this ran inside the request that
-      // raises the request, and each awaited round trip holds a pooler connection for ~140ms
-      // regardless of how small the row is. Raising a leave request or a loan should not cost the
-      // site six connections' worth of time, and it did.
-      //
-      // jsonb_to_recordset rather than a VALUES list built from N placeholders: one parameter
-      // whatever the chain length. The ON CONFLICT DO NOTHING is unchanged, so a resume that
-      // re-plans the same chain still writes nothing rather than duplicating a step — which is the
-      // property this whole block depends on and the reason the loop had it.
-      if (plan.approvers.length) {
-        await db.execute(sql`
-          INSERT INTO workflow_steps
-            (instance_id, step_no, mode, via, approver_employee_id, approver_user_id, decision, due_at)
-          SELECT ${instanceId}::uuid, x.step_no, x.mode, x.via,
-                 x.approver_employee_id, x.approver_user_id, 'pending',
-                 NOW() + (${dueHours} * INTERVAL '1 hour')
-            FROM jsonb_to_recordset(${JSON.stringify(plan.approvers.map((a) => ({
-              step_no: a.step,
-              mode: a.mode,
-              via: a.via,
-              approver_employee_id: a.employeeId,
-              approver_user_id: a.userId,
-            })))}::jsonb)
-              AS x(step_no int, mode text, via text,
-                   approver_employee_id uuid, approver_user_id uuid)
-          ON CONFLICT DO NOTHING`);
-      }
-
-      // THE DESK STEP. One row, no approver ids, and only for a subject-optional domain whose
-      // approval owner is unrecorded (see resolveDeskRoute). mayAct() cannot admit anybody through
-      // arms 1 or 2 against a step with no approver, so the ONLY way this is decided is the domain's
-      // standing capability — which is precisely what "the desk decides it" has to mean if it is not
-      // to become "anybody decides it".
-      if (plan.desk) {
-        await db.execute(sql`
-          INSERT INTO workflow_steps
-            (instance_id, step_no, mode, via, approver_employee_id, approver_user_id, decision, due_at)
-          VALUES
-            (${instanceId}::uuid, ${plan.desk.step}, 'sequential', ${plan.desk.via},
-             NULL, NULL, 'pending',
-             NOW() + (${dueHours} * INTERVAL '1 hour'))
-          ON CONFLICT DO NOTHING`);
-      }
-    }
 
     const created = await getInstance(instanceId);
 

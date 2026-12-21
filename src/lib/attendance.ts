@@ -1164,10 +1164,11 @@ export async function punchesOn(employeeId: string, dateIso: string): Promise<Pu
  * Nothing would have looked wrong. The punch is in hr_clock_events, so the log is intact and the
  * next punch repairs the day — but the day in between is what payroll and the timesheet read.
  *
- * So the writer asks for the failure and refuses to write on one. Every display caller keeps the
- * old signature and the old behaviour.
+ * So the writer asks for the failure and refuses to write on one. The attendance and clock-out
+ * pages ask for it too: "Not checked in yet" is a statement about the person's day, and after a slow
+ * check-in it is the one sentence they came back to read.
  */
-async function punchesOnRead(
+export async function punchesOnRead(
   employeeId: string,
   dateIso: string,
 ): Promise<{ ok: true; punches: PunchEvent[] } | { ok: false; error: string }> {
@@ -1334,21 +1335,24 @@ export async function punch(
   }
 
   // THE DAY SO FAR IS WHAT THE NEXT PUNCH IS CHECKED AGAINST, so an unread day must not be read as
-  // an empty one. punchesOn() collapses a failed query to [], which is right for a screen that only
-  // displays the day and wrong here: an empty day makes punchRefusal() approve a second clock_in
-  // against a shift already running. On a timeout we therefore refuse rather than guess.
-  let existing: PunchEvent[];
+  // an empty one. punchesOn() collapses a failed query to [], and an empty day makes punchRefusal()
+  // approve a second clock_in against a shift already running, or refuse a break with "check in
+  // first". So this keeps the failure, and refuses rather than guesses.
+  let soFar: Awaited<ReturnType<typeof punchesOnRead>>;
   try {
-    existing = await withDbTimeout(punchesOn(employeeId, day), 'attendance.punch.daySoFar', DB_TRY_MS);
+    soFar = await withDbTimeout(punchesOnRead(employeeId, day), 'attendance.punch.daySoFar', DB_TRY_MS);
   } catch (e: any) {
     logFail('punch.daySoFar', e);
+    soFar = { ok: false, error: 'The day could not be read back.' };
+  }
+  if (!soFar.ok) {
     return {
       ok: false,
       error: 'We could not read today\'s punches, so we will not record a punch we cannot check '
         + 'against the day so far. Nothing has changed — try again in a moment.',
     };
   }
-  const before = computeDay(existing);
+  const before = computeDay(soFar.punches);
   const refusal = punchRefusal(kind, before);
   if (refusal) return { ok: false, error: refusal, totals: before };
 
@@ -2074,7 +2078,14 @@ export async function applyCorrection(correctionId: string): Promise<WriteResult
   if (!isUuid(correctionId)) return { ok: false, error: 'That is not a correction request.' };
 
   const correction = await correctionById(correctionId);
-  if (!correction) return { ok: false, error: 'That correction request no longer exists.' };
+  if (!correction) {
+    // Null is both "no such row" and "could not be read", and a person who has just approved it
+    // should not be told it does not exist.
+    return {
+      ok: false,
+      error: 'The request could not be read just now, so the day was not changed. It is updated the next time the corrections page opens.',
+    };
+  }
   if (correction.appliedAt) return { ok: true, id: correctionId, changed: false };
   if (correction.withdrawnAt) return { ok: false, error: 'That request was withdrawn.' };
   if (correction.approvalUnread) {
@@ -2371,7 +2382,11 @@ export async function dayAgainstShift(employeeId: string, dateIso: string): Prom
     await ensureAttendanceSchema();
     await ensureWorkingTimeSchema();
 
-    const totals = computeDay(await punchesOn(employeeId, dateIso));
+    // Null is "could not be read", which every caller already says in words. An empty day here would
+    // tell somebody claiming overtime that they had not worked.
+    const read = await punchesOnRead(employeeId, dateIso);
+    if (!read.ok) return null;
+    const totals = computeDay(read.punches);
     const shift = await shiftOn(employeeId, dateIso);
     const wd = isoWeekday(dateIso) || 0;
     const departmentId = await departmentOf(employeeId);

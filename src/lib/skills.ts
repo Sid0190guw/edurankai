@@ -125,6 +125,12 @@ export interface DepartmentSkillCell {
   strong: number;
 }
 
+/** A list, and whether it was read at all. 'unreadable' with no items is not "there are none". */
+export interface SkillRead<T> {
+  read: 'ok' | 'unreadable';
+  items: T[];
+}
+
 export interface SkillWriteResult {
   ok: boolean;
   id?: string;
@@ -166,6 +172,11 @@ function mapEmployeeSkill(r: any): EmployeeSkill {
 
 /** Every skill, with how many people hold it. Retired skills are excluded unless asked for. */
 export async function listSkills(opts: { includeRetired?: boolean } = {}): Promise<Skill[]> {
+  return (await listSkillsRead(opts)).items;
+}
+
+/** The same list, keeping "could not be read" apart from "there are none". */
+export async function listSkillsRead(opts: { includeRetired?: boolean } = {}): Promise<SkillRead<Skill>> {
   try {
     await ensurePerformanceSchema();
     const activeFilter = opts.includeRetired === true ? sql`` : sql`WHERE s.is_active = true`;
@@ -176,10 +187,10 @@ export async function listSkills(opts: { includeRetired?: boolean } = {}): Promi
         ${activeFilter}
        ORDER BY s.category ASC, s.name ASC
        LIMIT 500`));
-    return rows.map(mapSkill);
+    return { read: 'ok', items: rows.map(mapSkill) };
   } catch (e: any) {
     logFail(MOD, 'listSkills', e);
-    return [];
+    return { read: 'unreadable', items: [] };
   }
 }
 
@@ -279,7 +290,15 @@ export async function retireSkill(skillId: string, actorUserId?: string | null):
 
 /** One person's recorded skills, strongest first. */
 export async function skillsForEmployee(employeeId: string): Promise<EmployeeSkill[]> {
-  if (!isUuid(employeeId)) return [];
+  return (await skillsForEmployeeRead(employeeId)).items;
+}
+
+/**
+ * The same, keeping the failure. "Nothing has been recorded against you, by you or by anybody else"
+ * is a statement about a person's record, and only a read that worked can make it.
+ */
+export async function skillsForEmployeeRead(employeeId: string): Promise<SkillRead<EmployeeSkill>> {
+  if (!isUuid(employeeId)) return { read: 'ok', items: [] };
   try {
     await ensurePerformanceSchema();
     const rows = rowsOf(await db.execute(sql`
@@ -290,10 +309,10 @@ export async function skillsForEmployee(employeeId: string): Promise<EmployeeSki
        WHERE es.employee_id = ${employeeId}::uuid
        ORDER BY es.level DESC, s.name ASC
        LIMIT 200`));
-    return rows.map(mapEmployeeSkill);
+    return { read: 'ok', items: rows.map(mapEmployeeSkill) };
   } catch (e: any) {
     logFail(MOD, 'skillsForEmployee', e);
-    return [];
+    return { read: 'unreadable', items: [] };
   }
 }
 
