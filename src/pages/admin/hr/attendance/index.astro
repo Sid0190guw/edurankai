@@ -9,7 +9,8 @@ import { can, canAccessSection } from '@/lib/auth/permissions';
 // entire screen down with an unexplained 500 — and the two reads that WERE wrapped were wrapped in
 // `catch (_) {}`, which is the other half of the same fault: an empty face-check-in strip that
 // means "none today" and an empty one that means "we could not look" rendered identically.
-import { safeRows, jsString, confirmAttr, clip, firstWord, isoDate, uuidish, civilToday, pageParam } from '@/lib/page-safety';
+import { safeRows, jsString, confirmAttr, clip, firstWord, isoDate, uuidish, civilToday, civilDate, pageParam } from '@/lib/page-safety';
+import { ATTENDANCE_TIME_ZONE, typedDay } from '@/lib/attendance';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
@@ -73,23 +74,8 @@ if (Astro.request.method === 'POST') {
       const workMode = fd.get('workMode') as string || 'remote';
       const notes = (fd.get('notes') as string || '').trim();
 
-      // Calculate work hours. If clock_out is earlier than clock_in (overnight
-      // shift), assume it's the NEXT day - that's the bug behind "-7.50h".
-      let workHours: number | null = null;
-      let clockInTs: string | null = clockIn ? `${date}T${clockIn}:00` : null;
-      let clockOutTs: string | null = clockOut ? `${date}T${clockOut}:00` : null;
-      if (clockIn && clockOut) {
-        const inTime = new Date(`${date}T${clockIn}`);
-        let outTime = new Date(`${date}T${clockOut}`);
-        if (outTime.getTime() <= inTime.getTime()) {
-          outTime = new Date(outTime.getTime() + 24 * 3600 * 1000);
-          const y = outTime.getFullYear();
-          const m = String(outTime.getMonth() + 1).padStart(2, '0');
-          const d = String(outTime.getDate()).padStart(2, '0');
-          clockOutTs = `${y}-${m}-${d}T${clockOut}:00`;
-        }
-        workHours = Math.round(((outTime.getTime() - inTime.getTime()) / 3600000) * 100) / 100;
-      }
+      // The times are Indian time, which is what the form shows. The statement below converts them.
+      const day = typedDay(date, clockIn, clockOut);
 
       if (!date) {
         errorMsg = 'That did not save: the date on the form was missing or not a real calendar date. Nothing was written.';
@@ -97,14 +83,16 @@ if (Astro.request.method === 'POST') {
         errorMsg = 'That did not save: no employee was chosen, or the value sent was not an employee id. Nothing was written.';
       } else if (!VALID_STATUS.has(status)) {
         errorMsg = 'That did not save: "' + clip(status, 40) + '" is not a status this page recognises. Nothing was written.';
+      } else if (!day.ok) {
+        errorMsg = 'That did not save. ' + day.error + ' Nothing was written.';
       } else {
         await db.execute(sqlExpr`
           INSERT INTO hr_attendance (employee_id, date, clock_in, clock_out, work_hours, status, work_mode, notes, ip_address)
           VALUES (
             ${employeeId}, ${date},
-            ${clockInTs},
-            ${clockOutTs},
-            ${workHours}, ${status}, ${workMode}, ${notes || null},
+            (${day.clockIn}::timestamp AT TIME ZONE ${ATTENDANCE_TIME_ZONE}),
+            (${day.clockOut}::timestamp AT TIME ZONE ${ATTENDANCE_TIME_ZONE}),
+            ${day.hours}, ${status}, ${workMode}, ${notes || null},
             ${Astro.clientAddress || null}
           )
           ON CONFLICT (employee_id, date)
@@ -204,9 +192,8 @@ const rawEmp = url.searchParams.get('emp');
 // so the console opened before dawn showed the previous day's roster while calling it today.
 const defaultDate = civilToday();
 // The zone every day boundary on this console is cut on, named once and declared BEFORE the queries
-// that read it — const is not hoisted. Same value as ATTENDANCE_TIME_ZONE in src/lib/attendance.ts,
-// which is what writes the rows this page reads.
-const ATTENDANCE_DAY_ZONE = 'Asia/Kolkata';
+// that read it — const is not hoisted. It is the zone src/lib/attendance.ts writes the rows in.
+const ATTENDANCE_DAY_ZONE = ATTENDANCE_TIME_ZONE;
 const dateFilter = isoDate(rawDate) || defaultDate;
 const dateFilterRejected = rawDate !== null && isoDate(rawDate) === null;
 const empFilter = uuidish(rawEmp) || '';
@@ -215,6 +202,10 @@ const empFilterRejected = !!rawEmp && !empFilter;
 // One-shot heal: fix rows where clock_out got stored on the same calendar day
 // as clock_in but is earlier (overnight shifts). Shift clock_out to next day
 // and recompute work_hours. Idempotent - matches zero rows once corrected.
+//
+// ONLY WHEN THE RESULT IS A SHIFT SOMEBODY COULD HAVE WORKED. A check-in recorded too late also
+// leaves the check-out before it, and moving a real check-out on by a day then turned one wrong time
+// into two. Those rows are left as they are for a person to look at.
 // Kept swallowed on purpose — it repairs history and nothing on the page depends on it having run.
 try {
   await db.execute(sqlExpr`
@@ -222,6 +213,7 @@ try {
     SET clock_out = clock_out + INTERVAL '1 day',
         work_hours = ROUND((EXTRACT(EPOCH FROM ((clock_out + INTERVAL '1 day') - clock_in)) / 3600.0)::numeric, 2)
     WHERE clock_in IS NOT NULL AND clock_out IS NOT NULL AND clock_out < clock_in
+      AND clock_out + INTERVAL '1 day' - clock_in <= INTERVAL '16 hours'
   `);
 } catch (_) {}
 
@@ -424,7 +416,7 @@ function dateValue(d: any) {
 }
 function crossesMidnight(a: any) {
   if (!a.clock_in || !a.clock_out) return false;
-  return new Date(a.clock_in).toDateString() !== new Date(a.clock_out).toDateString();
+  return civilDate(a.clock_in, ATTENDANCE_DAY_ZONE) !== civilDate(a.clock_out, ATTENDANCE_DAY_ZONE);
 }
 // SVG status glyph (no emoji — house rule). stroke:currentColor inherits the badge colour.
 function statusIcon(status: string) {
@@ -889,11 +881,11 @@ const ICON_ALERT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" 
           </select>
         </label>
         <label style="display:block;">
-          <span style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#9a9aa4;margin-bottom:5px;">Clock In</span>
+          <span style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#9a9aa4;margin-bottom:5px;">Clock In (Indian time)</span>
           <input type="time" name="clockIn" value={isEditSheet ? timeInputValue(sheetRow.clock_in) : ''} style="width:100%;background:#15151a;border:1px solid #26262e;border-radius:8px;padding:10px 12px;color:#fff;font-size:13px;outline:none;min-height:44px;" />
         </label>
         <label style="display:block;">
-          <span style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#9a9aa4;margin-bottom:5px;">Clock Out</span>
+          <span style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#9a9aa4;margin-bottom:5px;">Clock Out (Indian time)</span>
           <input type="time" name="clockOut" value={isEditSheet ? timeInputValue(sheetRow.clock_out) : ''} style="width:100%;background:#15151a;border:1px solid #26262e;border-radius:8px;padding:10px 12px;color:#fff;font-size:13px;outline:none;min-height:44px;" />
         </label>
         <label style="grid-column:1/-1;display:block;">
