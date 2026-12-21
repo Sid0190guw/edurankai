@@ -162,6 +162,7 @@ describe('nothing sends DDL through the simple protocol on its own any more', ()
     'lib/ensure-once.ts': 'guardedDdlScript() — names itself as the psql form',
     'lib/mailplatform/schema.ts': 'builds a .sql file for an operator to run',
     'lib/mailplatform/mailplatform-schema.test.ts': 'asserts on that generated file',
+    'lib/mailplatform/domains/store.ts': 'domainSchemaSql() builds domains-schema.sql for an operator to run; nothing sends it',
     'lib/horizon/schema-mirror.test.ts': 'asserts a generated .sql mirrors the module',
   };
 

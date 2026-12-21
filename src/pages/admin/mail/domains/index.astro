@@ -5,7 +5,9 @@
 // can it send, and what is the next thing to do. The "next thing" is derived from the last check,
 // never stored, so a domain whose SPF record was deleted last month stops saying "all set".
 import AdminLayout from '@/layouts/AdminLayout.astro';
-import { platformAuth } from '@/lib/mailplatform/adapters/auth-platform';
+import MailNoticeBox from './_MailNotice.astro';
+import { resolveMailAccess } from '@/lib/mailplatform/adapters/auth-platform';
+import { accessNotice, loadNotice, type MailNotice } from '@/lib/mailplatform/access-notice';
 import { listDomains } from '@/lib/mailplatform/domains/store';
 import { domainListView, WIZARD_STEPS } from '@/lib/mailplatform/domains/service';
 import { getProfile, profileCapabilities } from '@/lib/mailplatform/profile';
@@ -21,12 +23,15 @@ const causeOf = (e: any): string => String(e?.cause?.message || e?.message || 'u
 const profile = getProfile();
 const caps = profileCapabilities(profile);
 
-const principal = await platformAuth().authenticate({ request: Astro.request, locals: Astro.locals });
+const access = await resolveMailAccess({ request: Astro.request, locals: Astro.locals });
+const principal = access.state === 'ok' ? access.principal : null;
+const orgName = access.state === 'ok' ? access.orgName : null;
+const refusal = access.state === 'ok' ? null : accessNotice(access);
 const mayRead = can(principal, 'domains.read');
 const mayManage = can(principal, 'domains.manage');
 
 let rowsView: Awaited<ReturnType<typeof domainListView>> = [];
-let readError = '';
+let readError: MailNotice | null = null;
 if (principal && mayRead) {
   try {
     const domains = await listDomains(principal.orgId);
@@ -34,8 +39,8 @@ if (principal && mayRead) {
   } catch (e: any) {
     // A failed read is shown as a failed read. An empty list drawn over a database error would say
     // "you have no domains" to somebody who has twelve.
-    readError = causeOf(e);
-    console.error('[admin/mail/domains] list failed -', readError);
+    readError = loadNotice('Your domains', e);
+    console.error('[admin/mail/domains] list failed -', causeOf(e));
   }
 }
 
@@ -93,20 +98,17 @@ const cards = rowsView.map((row) => {
         <a href="/admin/mail/mailboxes" style="color:#FF7040;text-decoration:none;">Mailboxes</a> &middot;
         <a href="/admin/mail/health" style="color:#FF7040;text-decoration:none;">Mail Health</a> &middot;
         <a href="/admin/mail/settings" style="color:#FF7040;text-decoration:none;">Settings</a>
+        {orgName && <><br />Organization: <strong>{orgName}</strong></>}
       </p>
     </div>
   </div>
 
-  {!principal && (
-    <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;">
-      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">This account is not a member of a mail organization.</p>
-      <p style="font-size:12px;color:#d8d8de;margin:0;line-height:1.6;">Signing in to the admin console does not by itself grant access to the mail platform. An owner has to add you as a member.</p>
-    </div>
-  )}
+  {refusal && <MailNoticeBox notice={refusal} />}
 
   {principal && !mayRead && (
     <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;">
-      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0;">Your role does not include permission to view domains.</p>
+      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">Your role does not let you view domains.</p>
+      <p style="font-size:12px;color:#d8d8de;margin:0;line-height:1.6;">Ask the super administrator to change your role. They can do it from Mail, then Tenants and teams.</p>
     </div>
   )}
 
@@ -122,14 +124,9 @@ const cards = rowsView.map((row) => {
         </div>
       )}
 
-      {readError && (
-        <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;margin-bottom:16px;">
-          <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">The domain list could not be read, so nothing below is a statement about your domains.</p>
-          <p style="font-size:11.5px;color:#fca5a5;margin:0;font-family:'Geist Mono',monospace;">{readError}</p>
-        </div>
-      )}
+      {readError && <MailNoticeBox notice={readError} />}
 
-      {mayManage && (
+      {mayManage && !readError && (
         <div class="admin-card" style="margin-bottom:18px;">
           <div class="admin-card-title" style="margin-bottom:8px;">Add a domain</div>
           <p style="font-size:12px;color:#8a8a94;margin:0 0 12px;line-height:1.6;">

@@ -22,7 +22,7 @@
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { uuidIn } from '@/lib/pg-array';
+import { textArray, uuidIn } from '@/lib/pg-array';
 import { randomUUID } from 'node:crypto';
 import type {
   MailboxStatePatch,
@@ -285,7 +285,7 @@ export function postgresMessageStore(): MessageStore {
           if (query.folder) conditions.push(sql`b.folder = ${query.folder}`);
           if (typeof query.isRead === 'boolean') conditions.push(sql`b.is_read = ${query.isRead}`);
           if (typeof query.isStarred === 'boolean') conditions.push(sql`b.is_starred = ${query.isStarred}`);
-          if (query.labels?.length) conditions.push(sql`b.labels && ${query.labels}`);
+          if (query.labels?.length) conditions.push(sql`b.labels && ${textArray(query.labels)}`);
         } else if (query.orgId) {
           conditions.push(sql`m.org_id = ${query.orgId}`);
         } else {
@@ -442,10 +442,12 @@ export function postgresMessageStore(): MessageStore {
         }
         if (patch.addLabels?.length) {
           // array_cat + a dedup pass, so applying the same label twice does not grow the array.
-          sets.push(sql`labels = ARRAY(SELECT DISTINCT unnest(array_cat(labels, ${patch.addLabels})))`);
+          // textArray() on every label list here: a bare JS array arrives as `($1, $2)`, not as an
+          // array, so adding, removing and filtering by label all failed (src/lib/pg-array.ts).
+          sets.push(sql`labels = ARRAY(SELECT DISTINCT unnest(array_cat(labels, ${textArray(patch.addLabels)})))`);
         }
         if (patch.removeLabels?.length) {
-          sets.push(sql`labels = ARRAY(SELECT unnest(labels) EXCEPT SELECT unnest(${patch.removeLabels}))`);
+          sets.push(sql`labels = ARRAY(SELECT unnest(labels) EXCEPT SELECT unnest(${textArray(patch.removeLabels)}))`);
         }
         if (!sets.length) return { ok: false, error: 'Nothing to change.', code: 'empty_patch' };
         sets.push(sql`updated_at = NOW()`);

@@ -97,6 +97,14 @@ describe('permissions', () => {
     expect(mailRoleForInternalUser({ role: 'recruiter' })).toBe('member');
     expect(mailRoleForInternalUser({ role: 'auditor' })).toBe('analyst');
     expect(mailRoleForInternalUser({ role: 'admin', isActive: false })).toBeNull();
+  });
+
+  it('gives nothing to an account that does not work here, or that nobody has named', () => {
+    // users.role holds all of these. "Everybody else is a member" let each of them read the contacts.
+    for (const role of ['applicant', 'editor', 'partner', 'teacher', 'technical_moderator', 'institution_admin', 'something_new', '', null]) {
+      expect(mailRoleForInternalUser({ role }), String(role)).toBeNull();
+    }
+    for (const role of ['hr', 'recruiter', 'department_head', 'marketing']) expect(mailRoleForInternalUser({ role })).toBe('member');
     expect(mailRoleForInternalUser(null)).toBeNull();
   });
 });

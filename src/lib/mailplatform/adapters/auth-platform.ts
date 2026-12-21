@@ -20,9 +20,10 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import type { AuthContext, AuthenticationProvider, ProviderInfo } from '../interfaces';
-import type { MailPermission, OrgMemberRole, Principal } from '../types';
+import type { MailPermission, Principal } from '../types';
 import { can, intersectScopes, PERMISSIONS_BY_ROLE } from '../permissions';
-import { defaultOrgId, resolveOrgRole } from '../orgs';
+import { defaultOrgId, resolveSeat, type SeatUser } from '../orgs';
+import { classifyMailReadError, type MailAccessProblem } from '../access-notice';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const causeOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
@@ -60,6 +61,101 @@ function requestedOrg(request: Request): string | null {
   }
 }
 
+/** Who is calling, or exactly why they cannot be let in. */
+export type MailAccessResult =
+  | { state: 'ok'; principal: Principal; /** For the screen to name. Null for an API key. */ orgName: string | null }
+  | MailAccessProblem;
+
+/**
+ * The full answer behind authenticate().
+ *
+ * The AuthenticationProvider contract is Principal-or-null, which is the right shape for deciding and
+ * the wrong one for explaining: a screen given null can only guess, and it guessed "you are not a
+ * member" at the owner of the company while the tables did not exist. Screens call this one.
+ */
+export async function resolveMailAccess(ctx: AuthContext): Promise<MailAccessResult> {
+  const orgHint = requestedOrg(ctx.request);
+
+  // --- 1. API key ------------------------------------------------------
+  const rawKey = extractApiKey(ctx.request);
+  if (rawKey && rawKey.startsWith('erk_')) {
+    try {
+      const { validateApiKey } = await import('@/lib/api-keys');
+      const key = await validateApiKey(ctx.request);
+      if (!key) return { state: 'anonymous' };
+
+      // org_id and scopes are columns this patch ADDED to api_keys (see schema.ts). A key
+      // issued before that migration has neither, and must keep working: it falls back to the
+      // default organization with the full `service` permission set, which is what it had.
+      let keyOrgId: string | null = null;
+      let scopes: string[] = [];
+      try {
+        const r = rows(await db.execute(sql`SELECT org_id, scopes FROM api_keys WHERE id = ${key.id} LIMIT 1`));
+        keyOrgId = r[0]?.org_id ?? null;
+        scopes = Array.isArray(r[0]?.scopes) ? r[0].scopes : [];
+      } catch (e: any) {
+        // The columns may not exist yet on a deployment that has not run the migration. That is
+        // not an authentication failure — it is an un-migrated database, and it is said out loud.
+        // Any OTHER failure is refused: the key may be limited to one organization and a few scopes,
+        // and carrying on without knowing that would hand it the full service set.
+        console.error('[mailplatform/auth] could not read api_keys org scoping -', causeOf(e));
+        if (classifyMailReadError(e) !== 'not_set_up') return { state: 'unreadable', error: causeOf(e) };
+      }
+
+      const orgId = keyOrgId || (await defaultOrgId());
+      if (!orgId) return { state: 'unreadable', error: 'No organization could be resolved for this key.' };
+
+      // A key may not act on an organization it was not issued for, whatever it asks for.
+      if (orgHint && keyOrgId && orgHint !== keyOrgId) return { state: 'no_role' };
+
+      const base = PERMISSIONS_BY_ROLE.service;
+      return {
+        state: 'ok',
+        orgName: null,
+        principal: {
+          kind: 'api_key',
+          id: key.id,
+          orgId,
+          role: 'service',
+          permissions: intersectScopes(base, scopes),
+          label: key.label || key.organization || null,
+        },
+      };
+    } catch (e: any) {
+      console.error('[mailplatform/auth] API key validation failed -', causeOf(e));
+      return { state: 'unreadable', error: causeOf(e) };
+    }
+  }
+
+  // --- 2. Session ------------------------------------------------------
+  const user = (ctx.locals as { user?: (SeatUser & { email?: string; name?: string | null }) | null } | undefined)?.user;
+  if (!user?.id) return { state: 'anonymous' };
+
+  // isActive false means a disabled account. validateSessionToken() already deletes the session
+  // in that case, but a locals object can be constructed by other code paths, so it is checked.
+  if (user.isActive === false) return { state: 'no_role' };
+
+  // No membership and no internal mapping means: not a member of this organization. An
+  // EduRankAI employee is not automatically a member of a customer's tenant, and `no_role` is
+  // the line that enforces it.
+  const seat = await resolveSeat(user, orgHint);
+  if (seat.state !== 'ok') return seat;
+
+  return {
+    state: 'ok',
+    orgName: seat.org.name,
+    principal: {
+      kind: 'user',
+      id: user.id,
+      orgId: seat.org.id,
+      role: seat.role,
+      permissions: [...(PERMISSIONS_BY_ROLE[seat.role] || [])],
+      email: user.email,
+      label: user.name || null,
+    },
+  };
+}
+
 export function platformAuth(): AuthenticationProvider {
   return {
     info(): ProviderInfo {
@@ -72,88 +168,8 @@ export function platformAuth(): AuthenticationProvider {
     },
 
     async authenticate(ctx: AuthContext): Promise<Principal | null> {
-      const orgHint = requestedOrg(ctx.request);
-
-      // --- 1. API key ------------------------------------------------------
-      const rawKey = extractApiKey(ctx.request);
-      if (rawKey && rawKey.startsWith('erk_')) {
-        try {
-          const { validateApiKey } = await import('@/lib/api-keys');
-          const key = await validateApiKey(ctx.request);
-          if (!key) return null;
-
-          // org_id and scopes are columns this patch ADDED to api_keys (see schema.ts). A key
-          // issued before that migration has neither, and must keep working: it falls back to the
-          // default organization with the full `service` permission set, which is what it had.
-          let keyOrgId: string | null = null;
-          let scopes: string[] = [];
-          try {
-            const r = rows(await db.execute(sql`SELECT org_id, scopes FROM api_keys WHERE id = ${key.id} LIMIT 1`));
-            keyOrgId = r[0]?.org_id ?? null;
-            scopes = Array.isArray(r[0]?.scopes) ? r[0].scopes : [];
-          } catch (e: any) {
-            // The columns may not exist yet on a deployment that has not run the migration. That is
-            // not an authentication failure — it is an un-migrated database, and it is said out loud.
-            console.error('[mailplatform/auth] could not read api_keys org scoping -', causeOf(e));
-          }
-
-          const orgId = keyOrgId || (await defaultOrgId());
-          if (!orgId) return null;
-
-          // A key may not act on an organization it was not issued for, whatever it asks for.
-          if (orgHint && keyOrgId && orgHint !== keyOrgId) return null;
-
-          const base = PERMISSIONS_BY_ROLE.service;
-          return {
-            kind: 'api_key',
-            id: key.id,
-            orgId,
-            role: 'service',
-            permissions: intersectScopes(base, scopes),
-            label: key.label || key.organization || null,
-          };
-        } catch (e: any) {
-          console.error('[mailplatform/auth] API key validation failed -', causeOf(e));
-          return null;
-        }
-      }
-
-      // --- 2. Session ------------------------------------------------------
-      const user = (ctx.locals as any)?.user;
-      if (!user?.id) return null;
-
-      // isActive false means a disabled account. validateSessionToken() already deletes the session
-      // in that case, but a locals object can be constructed by other code paths, so it is checked.
-      if (user.isActive === false) return null;
-
-      let orgId = await defaultOrgId();
-      if (orgHint) {
-        const { getOrg } = await import('../orgs');
-        const target = await getOrg(orgHint);
-        if (!target) return null;
-        orgId = target.id;
-      }
-      if (!orgId) return null;
-
-      const role: OrgMemberRole | null = await resolveOrgRole(orgId, {
-        id: user.id,
-        role: user.role,
-        isActive: user.isActive,
-      });
-      // No membership and no internal mapping means: not a member of this organization. An
-      // EduRankAI employee is not automatically a member of a customer's tenant, and this null is
-      // the line that enforces it.
-      if (!role) return null;
-
-      return {
-        kind: 'user',
-        id: user.id,
-        orgId,
-        role,
-        permissions: [...(PERMISSIONS_BY_ROLE[role] || [])],
-        email: user.email,
-        label: user.name || null,
-      };
+      const access = await resolveMailAccess(ctx);
+      return access.state === 'ok' ? access.principal : null;
     },
 
     authorize(principal: Principal | null, permission: string): boolean {

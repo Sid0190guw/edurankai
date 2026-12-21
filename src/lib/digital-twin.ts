@@ -1658,11 +1658,13 @@ export async function buildDigitalTwin(
     twin.aspects.push('learning');
     try {
       const items: LearningItem[] = await learningPathFor(person.employeeId);
-      twin.learning = items.map((i: any) => ({
-        courseTitle: String(i.courseTitle || i.title || 'A course'),
-        assignedAt: i.assignedAt ?? null,
-        dueAt: i.dueAt ?? null,
-        complete: i.complete === true,
+      // TYPED, because "any" hid that three of these fields did not exist. Every course somebody had
+      // finished was reported as unfinished, with no dates, as soon as this list started arriving.
+      twin.learning = items.map((i) => ({
+        courseTitle: i.courseTitle || 'A course',
+        assignedAt: i.createdAt,
+        dueAt: i.dueOn,
+        complete: i.state === 'complete',
         provenance: {
           // 'factual' EITHER WAY. A completion is this platform recording something that happened
           // here — nobody checked it against anything, and 'verified' in this vocabulary is the
@@ -1670,11 +1672,11 @@ export async function buildDigitalTwin(
           // actually lives, not in a stronger word for the same machine act.
           assertion: 'factual',
           source: 'performance-learning + learning-progress (the single definition of completion)',
-          basis: i.complete === true
+          basis: i.state === 'complete'
             ? 'Completion as learning-progress.ts defines it: lessons recorded against the learner account that owns them.'
             : 'An assignment on the record. It says what was asked for, not what was done.',
-          recordedAt: i.completedAt ?? i.assignedAt ?? null,
-          assertedByUserId: i.assignedByUserId ?? null,
+          recordedAt: i.completedAt ?? i.createdAt,
+          assertedByUserId: i.assignedByUserId,
           evidenceUrl: null,
         },
       }));

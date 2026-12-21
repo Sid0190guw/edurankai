@@ -362,19 +362,27 @@ async function trainingFacts(employeeId: string): Promise<FactResult> {
   const lines = read.items.slice(0, 8).map((i) => {
     const bits = [i.courseTitle];
     bits.push(i.required ? 'required' : 'optional');
-    if (i.dueOn) bits.push('due ' + dateText(i.dueOn) + (i.overdue ? ' — overdue' : ''));
-    bits.push(i.state === 'complete' ? 'complete' : i.state === 'in_progress' ? 'in progress' : 'not started');
+    // Without the lesson counts, "not started" and "overdue" would be guesses about somebody who may
+    // have finished. The course and its date are still facts.
+    if (i.dueOn) bits.push('due ' + dateText(i.dueOn) + (read.counted && i.overdue ? ' — overdue' : ''));
+    if (read.counted) bits.push(i.state === 'complete' ? 'complete' : i.state === 'in_progress' ? 'in progress' : 'not started');
     return bits.join(' — ') + '.';
   });
   r.paragraphs.push(read.items.length === 1 ? 'One course is assigned to you.' : read.items.length + ' courses are assigned to you.');
   r.paragraphs.push(...lines);
+  if (!read.counted) {
+    r.degraded = true;
+    r.paragraphs.push('How far you have got could not be counted just now, so nothing here says whether a course is finished. The learning screen has the latest.');
+  }
   r.looks.push(look(LABEL, 'hit', read.items.length + (read.items.length === 1 ? ' assignment.' : ' assignments.'), read.items.length));
   r.citations.push({
     kind: 'Your own learning record',
     title: 'Training assigned to you',
     href: '/portal/employee/learning',
     passage: lines.join(' '),
-    why: 'Read from your own assignment rows. Progress is counted by the reconciler that both course players write into, not recomputed here.',
+    why: read.counted
+      ? 'Read from your own assignment rows. Progress is counted by the reconciler that both course players write into, not recomputed here.'
+      : 'Read from your own assignment rows. Your finished lessons could not be counted just now.',
   });
   r.doItHere.push({ label: 'Open your learning', href: '/portal/employee/learning', note: 'Where you continue or finish a course.' });
   return r;

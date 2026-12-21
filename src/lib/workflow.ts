@@ -90,6 +90,7 @@
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { textIn } from '@/lib/pg-array';
 import { ensureWorkflowSchema } from '@/lib/workflow-schema';
 import { logAudit } from '@/lib/audit';
 import { sendPushToUser } from '@/lib/push';
@@ -1716,6 +1717,28 @@ export async function instanceForRecord(
     logFail('instanceForRecord', e);
     return null;
   }
+}
+
+/**
+ * The instances for several records of one domain, keyed by record id, in ONE read.
+ *
+ * THROWS when they cannot be read. instanceForRecord() answers null for "there is none" and for "the
+ * database did not answer" alike, and a list screen that asked it once per row told people their
+ * request had never been sent for approval whenever one of those reads failed.
+ */
+export async function instancesForRecords(
+  domain: string,
+  recordIds: readonly string[],
+): Promise<Map<string, WorkflowInstanceRow>> {
+  const ids = Array.from(new Set(recordIds.map((r) => String(r || '').trim()).filter(Boolean)));
+  if (!domain || !ids.length) return new Map();
+  await ensureWorkflowSchema();
+  const list = rows(await db.execute(sql`
+    SELECT i.*, e.full_name AS subject_name
+      FROM workflow_instances i
+      LEFT JOIN hr_employees e ON e.id = i.subject_employee_id
+     WHERE i.domain = ${domain} AND i.record_id IN ${textIn(ids)}`));
+  return new Map(list.map((r) => [String(r.record_id), mapInstance(r)]));
 }
 
 /** One instance with its steps in chain order. Null when there is no such instance. */

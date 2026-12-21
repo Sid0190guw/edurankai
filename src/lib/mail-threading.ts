@@ -31,6 +31,7 @@
 // against fixtures rather than against a database.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { textIn } from '@/lib/pg-array';
 
 // Declared before anything that uses them — `const` is not hoisted.
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
@@ -260,11 +261,13 @@ export async function resolveThread(p: ThreadResolutionInput): Promise<ThreadRes
     // 3. The ancestry, NEAREST FIRST. One statement, not one per id: the chain can be twenty long
     //    and twenty round trips per arriving message is a real cost on an inbound burst. Ordering
     //    by position in the supplied chain is done in JS because the array order is the meaning.
+    //    IN, not `= ANY((SELECT array_agg(...)))`: that compares the id with a row holding a whole
+    //    text[], so Postgres refused it, and the throw skipped the subject match below as well.
     const refs = parseMessageIds(p.references).filter((r) => r !== selfId);
     if (refs.length) {
       const hits = rowsOf(await db.execute(sql`
         SELECT rfc_message_id, thread_id FROM mail_messages
-        WHERE rfc_message_id = ANY((SELECT array_agg(t.x) FROM jsonb_array_elements_text(${JSON.stringify(refs)}::jsonb) AS t(x)))`));
+        WHERE rfc_message_id IN ${textIn(refs)}`));
       if (hits.length) {
         const byId: Record<string, string> = {};
         for (const h of hits) byId[String(h.rfc_message_id)] = String(h.thread_id);

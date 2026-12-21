@@ -43,9 +43,10 @@
 // apply step 5 and the /admin/roles/diagnose Repair button on this project, both of which reported
 // success while failing every time.
 //
-// CLIENT JAVASCRIPT: one is:inline script, about 700 bytes, and the page is fully usable without it.
-// It does one thing — asks the browser for a location and fills two hidden inputs — and it un-hides
-// its own button, so a browser that blocks scripts never shows a control that does nothing.
+// CLIENT JAVASCRIPT: a small inline script for the location button, and one module that sends the
+// punch and runs the face check. Its rules (time limits, send once, what an answer means) are in
+// src/lib/attendance-capture.ts, where they are tested. The page is fully usable without either: the
+// punch buttons are an ordinary form.
 //
 // MOBILE FIRST. 360px is the design width, every control clears 44px, the timesheet scrolls inside
 // its own container, and the page itself never scrolls sideways.
@@ -81,6 +82,7 @@ import {
   shiftSummary,
   PUNCH_LABELS,
   STATUS_LABELS,
+  CORRECTION_WINDOW_DAYS,
   type PunchKind,
   type DayTotals,
   type Timesheet, clockTimeIst,} from '@/lib/attendance';
@@ -223,6 +225,10 @@ if (Astro.request.method === 'POST' && employeeId) {
         flashError = res.error || 'That could not be recorded.';
       }
       }
+    } else if (action === 'refresh') {
+      // Nothing to write. The script asks for the page this way because public/sw.js answers a slow
+      // GET of a portal page with the last copy saved on the phone, and the copy from before a punch
+      // says "Not checked in yet". A POST always comes from the server.
     } else {
       flashError = 'That is not something this page does.';
     }
@@ -337,6 +343,19 @@ try {
     {advisory && <p class="notice">{advisory} This is a note kept with your punch. It changes nothing about your day and nobody is penalised by it.</p>}
     {flashError && <p class="bad">{flashError}</p>}
 
+    {gate.ok && (
+      <section class="card" id="missed-day">
+        <h2>Missed a day?</h2>
+        <p>
+          If a day was not recorded, for example because this site was not working, you can ask for it
+          to be put right. You can do this for any day in the last {CORRECTION_WINDOW_DAYS} days.
+        </p>
+        <div class="links">
+          <a href={PATH + '/corrections'}>Ask for a missed day to be added</a>
+        </div>
+      </section>
+    )}
+
     <!-- HOW THE DAY WORKS, SAID WHERE THE BUTTONS ARE.
          Interns kept asking what to submit and where, and the answer existed only in whatever
          somebody had told them verbally. Three sentences on the screen they already open every
@@ -369,7 +388,11 @@ try {
           assuming.
         </p>
         <p class="hint">
-          If the identity check will not run &mdash; the camera fails, or the check never finishes
+          If the face check is slow when you clock in or take a break, press <strong>Record without
+          the face check</strong>. You do not have to wait for it, and nothing is marked against you.
+        </p>
+        <p class="hint">
+          If the identity check will not run when you clock out &mdash; the camera fails, or the check never finishes
           &mdash; use your authenticator code, or tick the box saying you cannot complete it. You
           will still be clocked out and nothing is marked against you. Nobody should ever be stuck
           here at the end of a shift.
@@ -396,10 +419,6 @@ try {
           <input type="hidden" name="lat" id="geo-lat" value="" />
           <input type="hidden" name="lon" id="geo-lon" value="" />
           <input type="hidden" name="acc" id="geo-acc" value="" />
-          {/* Carries the punch kind on the one path that has no submit button: the native fallback
-              the script uses when the API itself cannot be reached. DISABLED, so it is not
-              submitted on any ordinary press and the button's own name/value wins. */}
-          <input type="hidden" name="kind" id="fallback-kind" value="" disabled />
 
           <label class="lab" for="mode">Where are you working from</label>
           <select class="field" id="mode" name="mode">
@@ -466,11 +485,13 @@ try {
             <video id="face-video" playsinline autoplay muted></video>
           </div>
 
-          <p class="facestate" id="face-state"></p>
+          <p class="facestate" id="face-state" role="status"></p>
 
           <div class="facebtns">
             <button type="button" id="face-skip" class="soft" hidden>Record without the face check</button>
             <button type="button" id="face-cancel" class="soft" hidden>Cancel and turn the camera off</button>
+            <button type="button" id="punch-check" class="soft" hidden>Check what is saved</button>
+            <a id="punch-signin" href={'/portal/login?next=' + encodeURIComponent(PATH)} hidden>Sign in</a>
           </div>
 
           {!faceEnrolled && (
@@ -483,6 +504,11 @@ try {
             </p>
           )}
         </div>
+
+        {/* How the script asks for a fresh copy of this page. See action "refresh" in the handler. */}
+        <form method="POST" action={PATH} id="fresh-form" hidden>
+          <input type="hidden" name="action" value="refresh" />
+        </form>
       </section>
     )}
 
@@ -703,308 +729,293 @@ try {
     })();
   </script>
 
-  <script is:inline>
+  <script>
     // =============================================================================================
-    // FACE CHECK AT THE MOMENT OF PUNCHING. NO IMAGE LEAVES THIS DEVICE, AND NONE IS KEPT ON IT.
+    // SENDING A PUNCH, AND THE FACE CHECK BEFORE IT.
     // =============================================================================================
     //
-    // WHAT THIS SENDS: 128 numbers. That is the whole payload. The camera frame is never drawn to a
-    // canvas by this page, never turned into a data URI, never put in a FormData, never uploaded.
-    // The model reads the live <video> element directly and returns a descriptor; shutCamera() then
-    // stops every MediaStream track (so the camera light goes out), pauses the element, drops
-    // srcObject and hides the viewer. That happens BEFORE the descriptor is posted, on every exit
-    // path including cancel, failure and leaving the page.
+    // WHAT IS SENT: the punch, and at most 128 numbers. The camera picture is never drawn to a canvas
+    // here, never encoded and never uploaded. The camera is off before anything is sent, on every
+    // path. No distance, score or verdict is sent either: the server makes the comparison.
     //
-    // WHAT THIS DOES NOT SEND: a distance, a score, a verdict. The comparison is done on the server
-    // against a descriptor the server never hands out. Nothing this file could lie about would
-    // change the answer.
+    // NOTHING HERE CAN REFUSE A PUNCH. "Record without the face check" works during every step: it
+    // takes the right to send away from the check, so a late result finds it cannot send
+    // (createPunchGate). And nothing here says "recorded" unless the server did (readPunchAnswer).
     //
-    // PROGRESSIVE ENHANCEMENT, AND THE FALLBACKS ARE REAL PATHS.
-    //   - No JavaScript: the punch buttons above are an ordinary form POST. Recorded, unverified.
-    //   - No camera API, camera refused, camera broken, no face found, model would not download:
-    //     the punch is still recorded, unverified, and the screen says which of those happened.
-    //   - No face enrolled: no camera is opened at all - there would be nothing to compare against -
-    //     and the panel invites an enrolment instead of blocking a punch.
-    //   - The API itself unreachable: nativeFallback() submits the plain form, so the worst case is
-    //     still a recorded punch.
-    // NOTHING HERE CAN REFUSE A PUNCH. There is no branch in this file that ends without one.
-    //
-    // LAZY: the model script and its weights are requested on the FIRST TAP of a punch button and
-    // never before, so anybody who opens this page to read their timesheet downloads none of it.
-    // iOS: getUserMedia is called synchronously inside the click gesture (an await before it breaks
-    // the gesture chain and Safari refuses), and the element carries playsinline + muted or Safari
-    // takes it full screen.
+    // The face library and its models are requested on the first press of a punch button, never
+    // before. If this file does not load, the buttons still work as an ordinary form.
+    import {
+      CAPTURE_LIMITS, createPunchGate, faceFailureLine, sendPunch, withDeadline,
+    } from '@/lib/attendance-capture';
+
     (function () {
-      var panel = document.getElementById('face-panel');
-      var form = document.getElementById('punch-form');
-      if (!panel || !form) return;
+      const el = (id: string) => document.getElementById(id);
+      const panel = el('face-panel');
+      const form = el('punch-form') as HTMLFormElement | null;
+      const freshForm = el('fresh-form') as HTMLFormElement | null;
+      const video = el('face-video') as HTMLVideoElement | null;
+      const viewer = el('face-viewer');
+      const state = el('face-state');
+      const skipBtn = el('face-skip');
+      const cancelBtn = el('face-cancel');
+      const checkBtn = el('punch-check') as HTMLButtonElement | null;
+      const signIn = el('punch-signin');
+      if (!panel || !form || !freshForm || !video || !viewer || !state || !skipBtn || !cancelBtn
+        || !checkBtn || !signIn) return;
 
-      var video = document.getElementById('face-video');
-      var viewer = document.getElementById('face-viewer');
-      var state = document.getElementById('face-state');
-      var skipBtn = document.getElementById('face-skip');
-      var cancelBtn = document.getElementById('face-cancel');
-      var fallbackKind = document.getElementById('fallback-kind');
-      var api = panel.getAttribute('data-api') || '';
-      var enrolled = panel.getAttribute('data-enrolled') === '1';
-      var hasCam = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.fetch);
+      const api = panel.getAttribute('data-api') || '';
+      const enrolled = panel.getAttribute('data-enrolled') === '1';
+      const hasCam = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+      const punchBtns = Array.from(form.querySelectorAll<HTMLButtonElement>('button[type="submit"]'));
 
-      // DELIBERATELY THE SAME TWO URLS AS /portal/enroll-face, CHARACTER FOR CHARACTER.
-      //
-      // A descriptor is only comparable to one produced by the same pipeline: the same recognition
-      // weights, aligned by the same landmark net. Verification that loaded a different build than
-      // enrolment would drift the distance for reasons that have nothing to do with whose face it
-      // is, and the person would be told their own face did not match. Matching the URLs also means
-      // anybody who has already enrolled has all of this in their HTTP cache.
-      //
-      // FOLLOW-UP, AND IT BELONGS TO ENROLMENT AS MUCH AS TO THIS PAGE: the model URL floats on
-      // @latest while the library is pinned. If the CDN's @latest ever moves, descriptors enrolled
-      // before the move stop matching descriptors captured after it - for everybody at once, with no
-      // error anywhere, looking exactly like every employee's face suddenly changed. Pinning it is a
-      // one-word change; it needs doing in the same commit in all three places (this page,
-      // /portal/enroll-face, /portal/face-setup) or it causes the very drift it prevents.
-      var LIB = '/vendor/face-api/face-api.min.js';
-      var MODELS = '/vendor/face-api/models';
+      // The same library and models as /portal/enroll-face. A signature can only be compared with one
+      // made by the same models; a different set would tell people their own face did not match.
+      const LIB = '/vendor/face-api/face-api.min.js';
+      const MODELS = '/vendor/face-api/models';
 
-      var stream = null;
-      var busy = false;
-      var lastBtn = null;
-      var libP = null;
+      const gate = createPunchGate();
+      let stream: MediaStream | null = null;
+      let lastBtn: HTMLButtonElement | null = null;
+      let kind = '';
 
       panel.hidden = false;
 
-      function say(t) { if (state) state.textContent = t; }
+      const say = (text: string, tone: '' | 'good' | 'look' = '') => {
+        state.textContent = text;
+        state.className = 'facestate' + (tone ? ' ' + tone : '');
+      };
 
-      // EVERY TRACE OF THE CAMERA, GONE. Called on success, failure, cancel and page hide.
-      function shutCamera() {
-        try { if (stream) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} }); } } catch (_) {}
+      // The punch buttons follow the gate. Run on load too: some browsers restore "disabled".
+      const syncButtons = () => {
+        const busy = gate.phase() !== 'idle';
+        punchBtns.forEach((b) => { b.disabled = busy; });
+      };
+      syncButtons();
+
+      const stopTracks = (s: MediaStream) => s.getTracks().forEach((t) => t.stop());
+
+      // EVERY TRACE OF THE CAMERA, GONE.
+      const shutCamera = () => {
+        if (stream) stopTracks(stream);
         stream = null;
-        try { video.pause(); } catch (_) {}
-        try { video.srcObject = null; } catch (_) {}
-        try { video.removeAttribute('src'); } catch (_) {}
+        video.pause();
+        video.srcObject = null;
         viewer.hidden = true;
         cancelBtn.hidden = true;
-      }
+      };
 
-      function val(id) {
-        var el = document.getElementById(id);
-        return el && el.value ? el.value : null;
-      }
+      const val = (id: string) => (el(id) as HTMLInputElement | null)?.value || null;
 
-      function reload() { window.location.href = window.location.pathname + window.location.search; }
+      // A fresh page from the server, keeping the week being looked at. See "refresh" in the handler.
+      const refresh = () => {
+        freshForm.action = window.location.pathname + window.location.search;
+        freshForm.submit();
+      };
 
-      // LAST RESORT: the API could not be reached at all. Submit the plain form so the person still
-      // gets their punch. form.submit() does not fire the submit listener, so this cannot loop.
-      function nativeFallback(kind) {
+      // Whether asking for a fresh page would bring one, instead of a browser error or a blank page.
+      const serverCanAnswer = async () => {
+        if (navigator.onLine === false) return false;
         try {
-          fallbackKind.value = kind;
-          fallbackKind.disabled = false;
-          form.submit();
-        } catch (_) {
-          say('We could not reach the server to record that. Check your connection and try again - nothing has been recorded yet, and nothing is lost.');
-          busy = false;
-        }
-      }
+          const r = await withDeadline(fetch(window.location.pathname, {
+            method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ action: 'refresh' }),
+          }), 20000, 'submit');
+          return r.ok;
+        } catch { return false; }
+      };
 
-      function post(kind, descriptor, skip) {
-        var body = {
-          kind: kind,
-          lat: val('geo-lat'), lon: val('geo-lon'), acc: val('geo-acc'),
-          qr: val('qr'), mode: val('mode') || 'remote'
-        };
-        // Either a descriptor or an explicit skip. There is no third field, and no field that
-        // asserts a result - the server would not read one.
-        if (skip) { body.skipFace = true; } else { body.descriptor = descriptor; }
-        return fetch(api, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify(body)
-        }).then(function (r) {
-          return r.json().catch(function () {
-            return { ok: false, error: 'The server answered in a way we could not read. Reload the page to see whether your punch was recorded.' };
-          });
-        });
-      }
-
-      // Load the model only when somebody actually punches. Failure clears the cache so a second
-      // tap retries rather than the whole feature staying broken for the life of the page.
-      function loadLib() {
-        if (libP) return libP;
-        libP = new Promise(function (res, rej) {
-          if (window.faceapi) { res(); return; }
-          var s = document.createElement('script');
-          s.src = LIB;
-          s.async = true;
-          s.onload = function () { res(); };
-          s.onerror = function () { rej(new Error('face-model-script')); };
-          document.head.appendChild(s);
-        }).then(function () {
-          var f = window.faceapi;
-          if (!f) throw new Error('face-model-script');
-          var back = Promise.resolve();
-          if (f.tf) {
-            // The backend must be initialised before detection or detect() throws "backend not
-            // initialized". WebGL where it exists, wasm where it does not.
-            back = Promise.resolve()
-              .then(function () { return f.tf.setBackend('webgl'); })
-              .catch(function () { return f.tf.setBackend('wasm'); })
-              .catch(function () {})
-              .then(function () { return f.tf.ready ? f.tf.ready() : null; })
-              .catch(function () {});
-          }
-          return back.then(function () {
-            return Promise.all([
-              f.nets.tinyFaceDetector.loadFromUri(MODELS),
-              f.nets.faceLandmark68TinyNet.loadFromUri(MODELS),
-              f.nets.faceRecognitionNet.loadFromUri(MODELS)
-            ]);
-          });
-        }).catch(function (e) { libP = null; throw e; });
-        return libP;
-      }
-
-      // Read the LIVE ELEMENT. No canvas is created here and no frame object outlives this call.
-      function grab() {
-        var f = window.faceapi;
-        var opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
-        var deadline = Date.now() + 12000;
-        function tick() {
-          return f.detectSingleFace(video, opts).withFaceLandmarks(true).withFaceDescriptor()
-            .then(function (d) {
-              if (d && d.descriptor) return Array.prototype.slice.call(d.descriptor);
-              if (Date.now() > deadline) return null;
-              return new Promise(function (r) { setTimeout(r, 250); }).then(tick);
-            });
-        }
-        return tick();
-      }
-
-      function finish(res, kind) {
-        busy = false;
+      // The only place a punch is sent. The caller has already claimed the gate.
+      const send = async (descriptor: number[] | null) => {
+        shutCamera();
         skipBtn.hidden = true;
-        if (!res || !res.ok) {
-          say((res && res.error) || 'That could not be recorded. Nothing is lost - try again.');
+        checkBtn.hidden = true;
+        signIn.hidden = true;
+        syncButtons();
+        if (navigator.onLine === false) {
+          gate.release(true);
+          syncButtons();
+          skipBtn.hidden = !enrolled;
+          say('Your device is offline, so nothing was sent or recorded. Connect, then try again.', 'look');
           return;
         }
-        // The outcome sentence comes from the server, so the screen cannot claim a pass the server
-        // did not measure. The badge on the punch below is the permanent record of it.
-        say(res.verificationLine || 'Recorded.');
-        setTimeout(reload, 4500);
-      }
+        const answer = await sendPunch(api, {
+          kind,
+          lat: val('geo-lat'), lon: val('geo-lon'), acc: val('geo-acc'),
+          qr: val('qr'), mode: val('mode') || 'remote',
+          // Either the numbers or an explicit skip. There is no field that claims a result.
+          ...(descriptor ? { descriptor } : { skipFace: true }),
+        }, { onSlow: () => say('Still waiting for the server. Keep this page open. Nothing is confirmed yet.') });
 
-      function camFail(e, kind) {
-        shutCamera();
-        busy = false;
-        var name = (e && (e.name || e.message)) + '';
-        var why = /NotAllowed|Security|denied|permission/i.test(name)
-          ? 'The camera was not allowed, so there is no face check on this punch.'
-          : /NotFound|DevicesNotFound/i.test(name)
-          ? 'No camera was found on this device, so there is no face check on this punch.'
-          : /NotReadable|TrackStart/i.test(name)
-          ? 'The camera is being used by another app, so there is no face check on this punch.'
-          : /face-model-script/i.test(name)
-          ? 'The face model could not be downloaded, so there is no face check on this punch.'
-          : 'The face check could not run, so there is none on this punch.';
-        say(why + ' Your attendance is not affected: tap the button below and it is recorded without one. Nothing is marked against you for this.');
+        // After "unknown" the buttons stay off: the first request may still be saved, and only a
+        // fresh page can show that.
+        gate.release(answer.state === 'refused' || answer.state === 'signed-out');
+        syncButtons();
+        say(answer.message, answer.state === 'recorded' ? 'good' : 'look');
+        signIn.hidden = answer.state !== 'signed-out';
+        checkBtn.hidden = answer.state === 'signed-out';
+        skipBtn.hidden = !(enrolled && answer.state === 'refused');
+        state.scrollIntoView({ block: 'center' });
+        // The punch is saved. A fresh page is a nicety, so it is only asked for once the server has
+        // shown it can give one. Otherwise "recorded" stays on screen, which is what matters.
+        if (answer.state === 'recorded') {
+          setTimeout(async () => { if (await serverCanAnswer()) refresh(); }, 4500);
+        }
+      };
+
+      const w = window as any;
+
+      // The download is kept and the deadline goes around it, so somebody on a slow connection who
+      // tries again continues the same download instead of starting it over.
+      let libraryP: Promise<void> | null = null;
+      const loadLibrary = () => {
+        libraryP ||= new Promise<void>((res, rej) => {
+          if (w.faceapi) { res(); return; }
+          const s = document.createElement('script');
+          s.src = LIB;
+          s.async = true;
+          s.onload = () => (w.faceapi ? res() : rej(new Error('face-library')));
+          s.onerror = () => rej(new Error('face-library'));
+          document.head.appendChild(s);
+        }).catch((e) => { libraryP = null; throw e; });
+        return libraryP;
+      };
+
+      let modelsP: Promise<unknown> | null = null;
+      const loadModels = () => {
+        modelsP ||= (async () => {
+          const f = w.faceapi;
+          if (f.tf) {
+            // The backend must be ready before detection. WebGL where it exists, wasm where not.
+            try { await f.tf.setBackend('webgl'); } catch {
+              try { await f.tf.setBackend('wasm'); } catch { /* the library's default is used */ }
+            }
+            try { await f.tf.ready?.(); } catch { /* detection reports it if this matters */ }
+          }
+          await Promise.all([
+            f.nets.tinyFaceDetector.loadFromUri(MODELS),
+            f.nets.faceLandmark68TinyNet.loadFromUri(MODELS),
+            f.nets.faceRecognitionNet.loadFromUri(MODELS),
+          ]).catch((e) => { console.warn('[attendance] face models:', e); throw new Error('face-library'); });
+        })().catch((e) => { modelsP = null; throw e; });
+        return modelsP;
+      };
+
+      // Reads the live video element. Null when no face was found in time, or when the person has
+      // moved on and nobody is waiting for the answer.
+      const readFace = async (ticket: number): Promise<number[] | null> => {
+        const f = w.faceapi;
+        const opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+        const until = Date.now() + 12000;
+        while (gate.isCurrent(ticket)) {
+          const d = await f.detectSingleFace(video, opts).withFaceLandmarks(true).withFaceDescriptor();
+          if (d && d.descriptor) return Array.from(d.descriptor as Float32Array);
+          if (Date.now() > until) return null;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return null;
+      };
+
+      const faceCheck = async () => {
+        const ticket = gate.begin();
+        if (!ticket) return;
+
+        // FIRST, INSIDE THE PRESS. iOS Safari refuses a camera that is asked for after an await.
+        let camera: Promise<MediaStream>;
+        try {
+          camera = navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 480 } },
+            audio: false,
+          });
+        } catch (e) { camera = Promise.reject(e); }
+
+        syncButtons();
         skipBtn.hidden = false;
-        skipBtn.setAttribute('data-kind', kind);
-      }
+        cancelBtn.hidden = false;
+        checkBtn.hidden = true;
+        signIn.hidden = true;
+        say('Starting the camera. No photo is taken. You do not have to wait: you can record without the face check.');
+        state.scrollIntoView({ block: 'center' });
+
+        let descriptor: number[] | null = null;
+        try {
+          const opened = await withDeadline(camera, CAPTURE_LIMITS.camera, 'camera', stopTracks);
+          if (!gate.isCurrent(ticket)) { stopTracks(opened); return; }
+          stream = opened;
+          video.setAttribute('playsinline', '');
+          video.muted = true;
+          video.srcObject = opened;
+          viewer.hidden = false;
+          video.play().catch(() => {});
+          say('Getting the face check ready. On a slow connection this can take a while.');
+
+          await withDeadline(loadLibrary(), CAPTURE_LIMITS.library, 'library');
+          if (!gate.isCurrent(ticket)) return;
+          await withDeadline(loadModels(), CAPTURE_LIMITS.models, 'models');
+          if (!gate.isCurrent(ticket)) return;
+
+          say('Look at the camera. The picture stays on this device.');
+          descriptor = await withDeadline(readFace(ticket), CAPTURE_LIMITS.reading, 'reading');
+        } catch (e) {
+          if (!gate.isCurrent(ticket)) return;
+          gate.abandon();
+          shutCamera();
+          syncButtons();
+          console.warn('[attendance] face check stopped:', e);
+          say(faceFailureLine(e) + ' Nothing is recorded yet. Press "Record without the face check" to record it now. Nothing is marked against you.', 'look');
+          return;
+        }
+        if (!gate.claim(ticket)) return;
+        say(descriptor
+          ? 'Sending your punch to the server.'
+          : 'We could not see a face clearly, so your punch is being sent without a face check. Nothing is marked against you.');
+        await send(descriptor);
+      };
 
       // Remember which button was pressed, for browsers without event.submitter.
-      var btns = form.querySelectorAll('button[type="submit"]');
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener('click', function () { lastBtn = this; });
-      }
+      punchBtns.forEach((b) => b.addEventListener('click', () => { lastBtn = b; }));
 
-      skipBtn.addEventListener('click', function () {
-        var kind = skipBtn.getAttribute('data-kind') || (lastBtn && lastBtn.value) || '';
-        if (!kind || busy) return;
-        busy = true;
-        shutCamera();
-        say('Recording without a face check.');
-        post(kind, null, true)
-          .then(function (r) { finish(r, kind); })
-          .catch(function () { nativeFallback(kind); });
+      form.addEventListener('submit', (ev) => {
+        const pressed = ((ev as SubmitEvent).submitter as HTMLButtonElement | null) || lastBtn;
+        if (!pressed || !pressed.value) return;   // nothing identifiable: let the form do its job
+        ev.preventDefault();
+        if (gate.phase() !== 'idle') return;
+        kind = pressed.value;
+        if (enrolled && hasCam) { void faceCheck(); return; }
+        // Nothing to compare against, or no camera. Opening one would be intrusive and pointless.
+        if (!gate.claim()) return;
+        say('Sending your punch to the server.');
+        void send(null);
       });
 
-      cancelBtn.addEventListener('click', function () {
+      skipBtn.addEventListener('click', () => {
+        if (!kind || !gate.claim()) return;
+        say('Sending your punch without a face check.');
+        void send(null);
+      });
+
+      cancelBtn.addEventListener('click', () => {
+        gate.abandon();
         shutCamera();
-        busy = false;
-        say('Camera off. Nothing was captured or sent. You can punch again whenever you are ready.');
-        skipBtn.hidden = false;
+        syncButtons();
+        say('Camera off. Nothing was recorded. Press the button again when you are ready, or record without the face check.');
+      });
+
+      // Ask for a fresh page, but keep this one on screen if the server cannot give one.
+      checkBtn.addEventListener('click', async () => {
+        checkBtn.disabled = true;
+        const ready = await serverCanAnswer();
+        checkBtn.disabled = false;
+        if (ready) { refresh(); return; }
+        say('We could not reach the server to check. Wait a minute, then press "Check what is saved" again.', 'look');
       });
 
       // Leaving the page must never leave a camera running.
-      window.addEventListener('pagehide', shutCamera);
+      window.addEventListener('pagehide', () => { gate.abandon(); shutCamera(); syncButtons(); });
+      // Coming back to a page whose punch is settled: what it shows is old.
+      window.addEventListener('pageshow', (ev) => { if (ev.persisted && gate.phase() === 'closed') refresh(); });
 
       if (!hasCam) {
-        say('This browser cannot open a camera for us, so your punches are recorded without a face check. That is fine and nothing is marked against you.');
-        return;
+        say('This browser cannot open a camera here, so your punches are recorded without a face check. Nothing is marked against you.');
       }
-      if (!enrolled) {
-        // Nothing to compare against. Opening a camera would be intrusive and pointless, so the
-        // plain form POST is left to do its job and the panel above invites an enrolment.
-        return;
-      }
-
-      form.addEventListener('submit', function (ev) {
-        var btn = ev.submitter || lastBtn;
-        var kind = btn && btn.value ? btn.value : '';
-        if (!kind) return;              // nothing identifiable was pressed: let the form do its job
-        if (busy) { ev.preventDefault(); return; }
-
-        ev.preventDefault();
-        busy = true;
-        skipBtn.hidden = false;
-        skipBtn.setAttribute('data-kind', kind);
-        cancelBtn.hidden = false;
-        say('Starting the camera. No photo is taken and nothing is uploaded.');
-
-        // FIRST, INSIDE THE GESTURE. iOS Safari refuses a camera started after an await.
-        var camP;
-        try {
-          camP = navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: { ideal: 480 } },
-            audio: false
-          });
-        } catch (e) { camP = Promise.reject(e); }
-
-        camP.then(function (s) {
-          stream = s;
-          video.setAttribute('playsinline', '');
-          video.muted = true;
-          video.srcObject = s;
-          viewer.hidden = false;
-          var p = video.play();
-          if (p && p.catch) { p.catch(function () {}); }
-          say('Look at the camera. The picture stays on this phone and only a signature is checked.');
-          return loadLib();
-        }).then(function () {
-          say('Checking your face. No photo is being taken.');
-          return grab();
-        }).then(function (descriptor) {
-          // CAMERA OFF AND FRAME DROPPED BEFORE ANYTHING IS SENT.
-          shutCamera();
-          if (!descriptor) {
-            say('We could not find a face clearly enough in the time we allowed. Recording your punch without a face check - nothing is marked against you.');
-            return post(kind, null, true);
-          }
-          say('Checking with the server. Your punch is being recorded either way.');
-          return post(kind, descriptor, false);
-        }).then(function (res) {
-          finish(res, kind);
-        }).catch(function (e) {
-          // A fetch failure is the one case where the punch has not been recorded at all, so it
-          // falls back to the plain form rather than being reported as a face problem.
-          if (e && /fetch|network|Failed to fetch/i.test((e.message || '') + '')) {
-            shutCamera();
-            nativeFallback(kind);
-            return;
-          }
-          camFail(e, kind);
-        });
-      });
     })();
   </script>
 </EmployeeShell>
@@ -1094,8 +1105,16 @@ try {
       font-size:0.9375rem;font-weight:650;cursor:pointer;border:1px solid var(--emp-accent);
       background:var(--emp-accent);color:#FFFFFF;}
     .facebtns button.soft{border-color:var(--emp-line);background:var(--emp-surface);color:var(--emp-ink);}
-    .facebtns button:focus-visible{outline:2px solid #6F52E5;outline-offset:2px;}
+    .facebtns a{flex:1 1 100%;display:inline-flex;align-items:center;justify-content:center;min-height:48px;
+      padding:12px 14px;border-radius:10px;border:1px solid var(--emp-accent);background:var(--emp-accent);
+      color:#FFFFFF;font-size:0.9375rem;font-weight:650;text-decoration:none;}
+    .facebtns [hidden]{display:none;}
+    .punch:disabled{opacity:0.55;cursor:default;}
+    .facebtns a:focus-visible,.facebtns button:focus-visible{outline:2px solid #6F52E5;outline-offset:2px;}
     .facestate{margin:8px 0 0;font-size:0.8125rem;line-height:1.55;color:var(--emp-muted);}
+    .facebox .facestate.good,.facebox .facestate.look{padding:10px 12px;border:1px solid;border-radius:10px;}
+    .facebox .facestate.good{border-color:var(--emp-ok-line);background:var(--emp-ok-bg);color:var(--emp-ok-ink);}
+    .facebox .facestate.look{border-color:var(--emp-warn-line);background:var(--emp-warn-bg);color:var(--emp-warn-ink);}
     .vbadge{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:3px 8px;
       border:1px solid var(--emp-line);border-radius:999px;background:#F4F3F0;
       font-size:0.6875rem;font-weight:650;color:var(--emp-muted);}

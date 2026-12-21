@@ -29,6 +29,7 @@
 // /api/mail/action.ts already enforces, kept identical here rather than reinvented.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { uuidIn } from '@/lib/pg-array';
 import { compileSelection, type SearchScope, type SearchQuery } from '@/lib/mail-search';
 import { logEvent } from '@/lib/logger';
 
@@ -143,9 +144,10 @@ async function selectionFragment(userId: string, sel: BulkSelection): Promise<{ 
   }
   const { where, query } = await compileSelection(userId, sel.query || '', sel.scope || {});
   const excluded = (sel.exclude || []).map(String).filter((t) => UUID_RE.test(t));
-  const exclusion = excluded.length
-    ? sql` AND b.thread_id <> ALL((SELECT array_agg(t.x::uuid) FROM jsonb_array_elements_text(${JSON.stringify(excluded)}::jsonb) AS t(x)))`
-    : sql``;
+  // NOT IN, not `<> ALL((SELECT array_agg(...)))`. That form compares the uuid with a row holding a
+  // whole uuid[], so Postgres refused it, and "select all results" failed as soon as one row was
+  // unticked. No id here can be NULL (they passed UUID_RE), which is the one way NOT IN goes wrong.
+  const exclusion = excluded.length ? sql` AND b.thread_id NOT IN ${uuidIn(excluded)}` : sql``;
   return {
     frag: sql`(
       SELECT DISTINCT b.thread_id

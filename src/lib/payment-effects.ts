@@ -288,7 +288,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           education, field_of_study, institution, experience_band, experience_description,
           duolingo_score, duolingo_screenshot_url, tech_skills,
           why_era, why_role, why_ai_edu, intersection, ambitious,
-          ethics_experience, ethics_ideal, availability, engagement_type, remote_comfort,
+          ethics_experience, ethics_ideal, availability, engagement_type_pref, remote_comfort,
           compensation, source, status, raw_submission, ip_address, user_agent,
           fee_paid, fee_payment_id, fee_paid_at,
           programme_choice, programme_engagement_note, programme_engagement_url

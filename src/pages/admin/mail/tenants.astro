@@ -10,6 +10,8 @@
 // whichever screen happened to call it.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { can } from '@/lib/auth/permissions';
+import { findUserByLoginIdentifier } from '@/lib/auth/handle';
+import { logAudit } from '@/lib/audit';
 import {
   createOrganization,
   getSaasStore,
@@ -37,6 +39,21 @@ const dbReason = (e: any): string => String(e?.cause?.message || e?.message || '
 const ACCENT = '#FF7040';
 const isTeamRole = (v: unknown): v is TeamRole =>
   typeof v === 'string' && (TEAM_ROLES as readonly string[]).includes(v);
+
+/** Only a super administrator may change a team they are not on. Everybody else needs a role on it. */
+const asOperator = user.role === 'super_admin';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** People are added by the address they sign in with. An account id is still accepted. */
+const personId = async (typed: string): Promise<string | null> =>
+  UUID_RE.test(typed) ? typed : (await findUserByLoginIdentifier(typed))?.id ?? null;
+/** Every change to who may act for an organization is written down, whoever made it. */
+const recordChange = async (action: string, orgId: string, memberId: string, role: string | null) => {
+  const written = await logAudit({
+    userId: user.id, action: 'mail.org.' + action, entity: 'mp_organization', entityId: orgId,
+    diff: { memberId, role, asOperator },
+  });
+  return written.ok ? '' : ' The change was made, but it could not be written to the audit log.';
+};
 
 let notice: string | null = null;
 let noticeTone: 'ok' | 'bad' = 'ok';
@@ -68,29 +85,33 @@ if (Astro.request.method === 'POST') {
         notice = 'Created ' + created.organization.name + ' on the ' + created.subscription.planKey + ' plan, with you as its Owner.';
       }
     } else if (action === 'add-member' && formOrgId) {
-      const memberId = String(form.get('userId') || '').trim();
+      const typed = String(form.get('person') || '').trim();
       const role = String(form.get('teamRole') || '');
-      if (!memberId || !isTeamRole(role)) {
-        notice = 'A user id and a valid role are both needed.';
+      const memberId = typed ? await personId(typed) : null;
+      if (!typed || !isTeamRole(role)) {
+        notice = 'Type the email or handle the person signs in with, and choose a role.';
+        noticeTone = 'bad';
+      } else if (!memberId) {
+        notice = 'Nobody signs in with "' + typed.slice(0, 120) + '". Check the spelling, or create the account first.';
         noticeTone = 'bad';
       } else {
-        const result = await inviteMember(formOrgId, user.id, memberId, role);
-        notice = result.message;
+        const result = await inviteMember(formOrgId, user.id, memberId, role, { asOperator });
+        notice = result.message + (result.ok ? await recordChange('member.add', formOrgId, memberId, role) : '');
         noticeTone = result.ok ? 'ok' : 'bad';
       }
     } else if (action === 'set-role' && formOrgId) {
       const memberId = String(form.get('userId') || '').trim();
       const role = String(form.get('teamRole') || '');
       if (memberId && isTeamRole(role)) {
-        const result = await setMemberRole(formOrgId, user.id, memberId, role);
-        notice = result.message;
+        const result = await setMemberRole(formOrgId, user.id, memberId, role, { asOperator });
+        notice = result.message + (result.ok ? await recordChange('member.role', formOrgId, memberId, role) : '');
         noticeTone = result.ok ? 'ok' : 'bad';
       }
     } else if (action === 'remove-member' && formOrgId) {
       const memberId = String(form.get('userId') || '').trim();
       if (memberId) {
-        const result = await removeMember(formOrgId, user.id, memberId);
-        notice = result.message;
+        const result = await removeMember(formOrgId, user.id, memberId, { asOperator });
+        notice = result.message + (result.ok ? await recordChange('member.remove', formOrgId, memberId, null) : '');
         noticeTone = result.ok ? 'ok' : 'bad';
       }
     }
@@ -303,13 +324,20 @@ const HEADLINE_METRICS = ['users', 'mailboxes', 'domains', 'contacts', 'emails_s
           <form method="post" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <input type="hidden" name="action" value="add-member" />
             <input type="hidden" name="orgId" value={ctx.organization.id} />
-            <input name="userId" placeholder="User id to add"
+            <input name="person" required autocomplete="off" maxlength="254"
+              placeholder="Sign-in email or handle" aria-label="Sign-in email or handle of the person to add"
               style="flex:1;min-width:220px;padding:8px 10px;border-radius:8px;background:var(--o-bg1,#111);color:inherit;border:1px solid var(--o-stroke,#26262c);" />
             <select name="teamRole" style="padding:8px 10px;border-radius:8px;background:var(--o-bg1,#111);color:inherit;border:1px solid var(--o-stroke,#26262c);">
               {TEAM_ROLES.map((r) => <option value={r} selected={r === 'member'}>{TEAM_ROLE_LABELS[r]}</option>)}
             </select>
             <button type="submit" style={`background:${ACCENT};border:none;color:#111;padding:8px 16px;border-radius:8px;font-weight:600;cursor:pointer;`}>Add</button>
           </form>
+          {asOperator && (
+            <div style="margin-top:8px;font-size:12px;line-height:1.6;">
+              You can change this team because you are a super administrator, whether or not you are on it.
+              Every change is written to the audit log with your name.
+            </div>
+          )}
           <div style="margin-top:8px;font-size:12px;opacity:.65;line-height:1.6;">
             Adding a member consumes a seat against the plan, so this refuses once the tenant is at
             their limit. The last Owner cannot be removed or demoted: an organization with no owner

@@ -3,6 +3,8 @@ import AquintutorLayout from '@/layouts/AquintutorLayout.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { SITE } from '@/lib/site';
+import { readTogether } from '@/lib/page-reads';
+import { toRows } from '@/lib/page-safety';
 
 const url = new URL(Astro.request.url);
 const q = (url.searchParams.get('q') || '').trim();
@@ -14,10 +16,8 @@ const schoolFilter = url.searchParams.get('school') || '';
 const sort = url.searchParams.get('sort') || 'popular';
 const ratingFilter = url.searchParams.get('rating') || '';
 
-let courses: any[] = [];
-let schools: any[] = [];
-try {
-  const r = await db.execute(sql`
+const read = await readTogether('aquintutor.courses', {
+  courses: () => db.execute(sql`
     SELECT c.id, c.title, c.slug, c.subtitle, c.short_desc, c.category, c.level, c.duration_hours, c.duration_weeks,
       c.is_free, c.is_paid_course, c.price_inr_paise, c.price_chf, c.enrolled_count, c.created_at, c.credit_hours, c.course_code, c.instructor_name,
       s.id as school_id, s.code as school_code, s.name as school_name, s.slug as school_slug,
@@ -29,14 +29,16 @@ try {
     LEFT JOIN schools s ON c.school_id = s.id
     LEFT JOIN academic_departments d ON c.department_id = d.id
     WHERE c.is_published = true AND c.access_type IN ('public', 'both')
-  `);
-  courses = Array.isArray(r) ? r : (r?.rows || []);
-} catch (_) {}
-
-try {
-  const r = await db.execute(sql`SELECT id, slug, code, name FROM schools WHERE is_published = true ORDER BY display_order`);
-  schools = Array.isArray(r) ? r : (r?.rows || []);
-} catch (_) {}
+  `),
+  schools: () => db.execute(sql`SELECT id, slug, code, name FROM schools WHERE is_published = true ORDER BY display_order`),
+});
+// An empty list means "there are none" only when its read was answered. Everything below that counts
+// courses or schools checks these first, so a failed read is never printed as "0 courses".
+const coursesOk = read.courses.ok;
+const schoolsOk = read.schools.ok;
+const courses: any[] = toRows(read.courses.value);
+const schools: any[] = toRows(read.schools.value);
+if (!coursesOk || !schoolsOk) Astro.response.headers.set('x-era-degraded', '1');
 
 let filtered = courses;
 if (catFilter) filtered = filtered.filter((c) => c.category === catFilter);
@@ -85,9 +87,11 @@ const paidCount = totalAll - freeCount;
 const totalLessons = courses.reduce((s, c) => s + (c.total_lessons || 0), 0);
 const featured = filtered.find(c => (c.avg_rating || 0) >= 4) || filtered[0] || null;
 
-const pageDesc = 'Browse ' + totalAll + ' open online courses from AquinTutor. Free where possible. Verifiable certificates.';
+const pageDesc = 'Browse ' + (coursesOk ? totalAll + ' ' : '') + 'open online courses from AquinTutor. Free where possible. Verifiable certificates.';
+const openNow = !coursesOk ? '' : totalAll + ' courses currently open' + (schoolsOk ? ' across ' + schools.length + ' schools.' : '.');
 
-const courseSchemaList = {
+// An empty ItemList would tell search engines there are no courses, so a failed read publishes none.
+const courseSchemaList = coursesOk ? {
   '@context': 'https://schema.org',
   '@type': 'ItemList',
   itemListElement: filtered.slice(0, 50).map((c, i) => ({
@@ -95,7 +99,7 @@ const courseSchemaList = {
     url: SITE.url + '/aquintutor/courses/' + c.slug,
     name: c.title,
   })),
-};
+} : { '@context': 'https://schema.org', '@type': 'CollectionPage', name: 'Courses', url: SITE.url + '/aquintutor/courses' };
 
 function qs(o: Record<string, string | null>) {
   const params = new URLSearchParams();
@@ -140,11 +144,12 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
         <span style="font-style:italic; font-weight:300; color:var(--ink-500);">on the register.</span>
       </h1>
       <p class="font-serif" style="font-family:'Cormorant Garamond',serif; font-style:italic; font-size:clamp(1.1rem, 1.5vw, 1.35rem); line-height:1.5; color:var(--ink-500); margin:24px 0 0; max-width:42rem;">
-        {totalAll} courses currently open across {schools.length} schools. New offerings each term &mdash; Vedic sciences, advanced computing, quantum technology and ASI tracks. Enrolment is by application; sit the proctored examination when you are ready and the credential is yours.
+        {openNow} New offerings each term &mdash; Vedic sciences, advanced computing, quantum technology and ASI tracks. Enrolment is by application; sit the proctored examination when you are ready and the credential is yours.
       </p>
     </div>
   </section>
 
+  {coursesOk && (
   <!-- STAT STRIP -->
   <section style="border-bottom:1px solid var(--rule); background:var(--sand-100);">
     <div style="max-width:1320px; margin:0 auto; padding:28px 28px;">
@@ -165,10 +170,10 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
           <p style="font-family:'Inter Tight',sans-serif; font-size:10.5px; letter-spacing:0.18em; text-transform:uppercase; color:var(--ink-500); font-weight:600; margin:0 0 6px;">Lessons authored</p>
           <p class="font-display" style="font-size:1.55rem; font-weight:500; margin:0; line-height:1; letter-spacing:-0.02em; color:var(--ink);">{totalLessons}</p>
         </div>
-        <div style="background:var(--paper); border:1px solid var(--rule); border-radius:10px; padding:14px 18px;">
+        {schoolsOk && <div style="background:var(--paper); border:1px solid var(--rule); border-radius:10px; padding:14px 18px;">
           <p style="font-family:'Inter Tight',sans-serif; font-size:10.5px; letter-spacing:0.18em; text-transform:uppercase; color:var(--ink-500); font-weight:600; margin:0 0 6px;">Schools</p>
           <p class="font-display" style="font-size:1.55rem; font-weight:500; margin:0; line-height:1; letter-spacing:-0.02em; color:var(--ink);">{schools.length}</p>
-        </div>
+        </div>}
         <div style="background:var(--paper); border:1px solid var(--rule); border-radius:10px; padding:14px 18px;">
           <p style="font-family:'Inter Tight',sans-serif; font-size:10.5px; letter-spacing:0.18em; text-transform:uppercase; color:var(--ink-500); font-weight:600; margin:0 0 6px;">Admission</p>
           <p class="font-display" style="font-size:1.35rem; font-weight:500; margin:0; line-height:1.05; letter-spacing:-0.02em; color:var(--rust);">By application</p>
@@ -176,6 +181,7 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
       </div>
     </div>
   </section>
+  )}
 
   <!-- SEARCH + FILTERS -->
   <section style="border-bottom:1px solid var(--rule);">
@@ -204,6 +210,7 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
           {schools.map((s: any) => (
             <a href={qs({ school: s.code })} style={schoolFilter === s.code ? chipOn : chipOff}>{s.name.replace('School of ', '')}</a>
           ))}
+          {!schoolsOk && <span role="status" style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500);">The list of schools could not be loaded just now.</span>}
         </div>
 
         <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
@@ -238,7 +245,7 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
 
       {anyFilter && (
         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-top:20px; padding-top:18px; border-top:1px solid var(--rule);">
-          <span style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500);">{totalFiltered} of {totalAll} courses match</span>
+          {coursesOk && <span style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500);">{totalFiltered} of {totalAll} courses match</span>}
           <a href="/aquintutor/courses" style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--rust); text-decoration:underline; font-weight:500;">Clear all filters</a>
         </div>
       )}
@@ -295,7 +302,7 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
   <section>
     <div style="max-width:1320px; margin:0 auto; padding:36px 28px 80px;">
 
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:24px;">
+      {coursesOk && <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-bottom:24px;">
         <p style="font-family:'Inter Tight',sans-serif; font-size:13.5px; color:var(--ink); margin:0;"><strong>{totalFiltered}</strong> <span style="color:var(--ink-500);">course{totalFiltered === 1 ? '' : 's'}</span>{totalFiltered !== totalAll && <span style="color:var(--ink-500);"> of {totalAll}</span>}</p>
         <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
         <div style="display:flex; gap:7px; align-items:center;">
@@ -316,9 +323,13 @@ function priceOf(c: any): { paid: boolean; inr: number; chf: number } {
           </select>
         </form>
         </div>
-      </div>
+      </div>}
 
-      {filtered.length === 0 ? (
+      {!coursesOk ? (
+        <div role="status" style="background:var(--paper); border:1px dashed var(--rule); border-radius:14px; padding:60px 24px; text-align:center;">
+          <p class="font-display" style="font-size:1.45rem; font-weight:500; line-height:1.2; letter-spacing:-0.015em; margin:0; color:var(--ink);">The course list could not be loaded just now. Please reload the page in a moment.</p>
+        </div>
+      ) : filtered.length === 0 ? (
         <div style="background:var(--paper); border:1px dashed var(--rule); border-radius:14px; padding:60px 24px; text-align:center;">
           <p class="font-display" style="font-size:1.45rem; font-weight:500; line-height:1.2; letter-spacing:-0.015em; margin:0 0 10px; color:var(--ink);">No courses match these filters.</p>
           <p style="font-family:'Cormorant Garamond',serif; font-style:italic; font-size:1rem; color:var(--ink-500); margin:0 0 22px; max-width:38rem; margin-left:auto; margin-right:auto;">Try clearing some filters, or request a course on a topic we don't cover yet.</p>

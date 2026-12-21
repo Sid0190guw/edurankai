@@ -10,9 +10,11 @@
 // to the parser and not to the compiler, this suite fails rather than the migration.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   parseSearchQuery, parseSize, parseWhen, formatSize, describeQuery, emptyQuery,
   isBroadQuery, toSearchDsl, encodeCursor, decodeCursor, SEARCH_HELP, COUNT_CAP,
+  threadRollupQuery, rollUpFromPage, type SearchHit,
 } from './mail-search';
 
 const NOW = new Date('2026-08-16T12:00:00+05:30');
@@ -288,5 +290,53 @@ describe('the help text cannot describe a grammar the parser does not have', () 
       const q = parseSearchQuery(field + ':' + (sample.replace(/"/g, '') || 'x'));
       expect(q.warnings.filter((w) => w.startsWith(field + ':'))).toEqual([]);
     }
+  });
+});
+
+describe('the conversation roll-up', () => {
+  const A = '11111111-1111-4111-8111-111111111111';
+  const B = '22222222-2222-4222-8222-222222222222';
+  const USER = '99999999-9999-4999-8999-999999999999';
+  const built = (ids: string[]) => {
+    const q = new PgDialect().sqlToQuery(threadRollupQuery(USER, ids));
+    return { text: q.sql.replace(/\s+/g, ' ').trim(), params: q.params };
+  };
+
+  it('is the same statement for none, one and many, with the ids in a single parameter', () => {
+    const none = built([]);
+    const one = built([A]);
+    const many = built([A, B, A, 'not-an-id']);
+    expect(one.text).toBe(none.text);
+    expect(many.text).toBe(none.text);
+    expect([none, one, many].map((q) => q.params[0])).toEqual([USER, USER, USER]);
+    expect([none, one, many].map((q) => JSON.parse(String(q.params[1])))).toEqual([[], [A], [A, B]]);
+    expect(none.params).toHaveLength(2);
+  });
+
+  it('never compares one id with a whole array of them, which is what the live site refused to run', () => {
+    const { text } = built([A]);
+    expect(text).toContain('b.thread_id IN (');
+    expect(text).not.toMatch(/array_agg/i);
+    expect(text).not.toMatch(/ANY\s*\(\s*\(/i);
+  });
+
+  it('the same mistake is nowhere else in the mail code', () => {
+    for (const file of ['mail-search.ts', 'mail-bulk.ts', 'mail-threading.ts', 'mailplatform/webhooks.ts', 'mailplatform/adapters/message-store-postgres.ts']) {
+      const code = readFileSync(new URL('./' + file, import.meta.url), 'utf8')
+        .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+      expect(code, file).not.toMatch(/(ANY|ALL)\s*\(\s*\(\s*SELECT\s+array_agg/i);
+    }
+  });
+
+  it('falls back to what the page itself read, and leaves a conversation it did not read alone', () => {
+    const hit = (threadId: string): SearchHit => ({ threadId, threadCount: 1, isRead: true, isStarred: false, hasAttachments: false, participants: 'Before' } as SearchHit);
+    const hits = [hit(A), hit(B)];
+    rollUpFromPage(hits, [
+      { thread_id: A, is_read: true, is_starred: false, has_attachments: false, from_name: 'Zoya' },
+      { thread_id: A, is_read: false, is_starred: true, has_attachments: true, from_name: '', from_email: 'asha@example.test' },
+      { thread_id: A, is_read: true, is_starred: false, has_attachments: false, from_name: 'Zoya' },
+    ]);
+    expect(hits[0]).toMatchObject({ threadCount: 3, isRead: false, isStarred: true, hasAttachments: true, participants: 'asha@example.test, Zoya' });
+    expect(hits[1]).toEqual(hit(B));
   });
 });

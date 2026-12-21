@@ -29,12 +29,14 @@ export const GET: APIRoute = async ({ locals, request }) => {
   const search = url.searchParams.get('search');
 
   let whereClause = sql`WHERE 1=1`;
-  if (status) whereClause = sql`WHERE status = ${status}`;
+  // Cast the column, not the value: a status the enum does not have is then no rows, not an error.
+  if (status) whereClause = sql`WHERE status::text = ${status}`;
   if (search) {
-    whereClause = sql`WHERE LOWER(first_name) LIKE ${'%' + search.toLowerCase() + '%'}
+    // Added to the status filter. It used to replace it, so a search inside one status exported all.
+    whereClause = sql`${whereClause} AND (LOWER(first_name) LIKE ${'%' + search.toLowerCase() + '%'}
       OR LOWER(last_name) LIKE ${'%' + search.toLowerCase() + '%'}
       OR LOWER(email) LIKE ${'%' + search.toLowerCase() + '%'}
-      OR LOWER(application_number) LIKE ${'%' + search.toLowerCase() + '%'}`;
+      OR LOWER(application_number) LIKE ${'%' + search.toLowerCase() + '%'})`;
   }
 
   try {
@@ -48,13 +50,12 @@ export const GET: APIRoute = async ({ locals, request }) => {
         role_title_snapshot as "Role",
         status as "Status",
         created_at as "Applied On",
-        education_summary as "Education",
-        why_us as "Why Us",
+        education as "Education",
+        why_era as "Why Us",
         portfolio_url as "Portfolio",
-        linkedin_url as "LinkedIn",
-        github_url as "GitHub",
-        location as "Location",
-        years_experience as "Years Experience"
+        linkedin as "LinkedIn",
+        city as "Location",
+        experience_band as "Years Experience"
       FROM applications
       ${whereClause}
       ORDER BY created_at DESC
@@ -81,6 +82,10 @@ export const GET: APIRoute = async ({ locals, request }) => {
       }
     });
   } catch (e: any) {
-    return new Response('Export failed: ' + e.message, { status: 500 });
+    // The database's own reason, for the log. e.message is the text of the query that failed.
+    console.error('[export/applications]', e?.cause?.message || e?.message);
+    return new Response('The export could not be made just now. Nothing was changed; please try again in a minute.', {
+      status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
 };

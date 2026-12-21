@@ -19,9 +19,12 @@
 //      The bump also EVICTS the stale pre-deploy copies already sitting in
 //      edurankai-pages-v19 on candidates' devices; activate() deletes every
 //      cache not in `keep`, which is the only thing that clears them.
-const CACHE = 'edurankai-v20';
-const STATIC_CACHE = 'edurankai-static-v20';
-const PAGE_CACHE = 'edurankai-pages-v20';
+// v21: /push-subscribe.js now replaces a push subscription made with an older key.
+//      Scripts are cache-first, so without a bump installed devices would keep
+//      the old copy and never repair themselves.
+const CACHE = 'edurankai-v21';
+const STATIC_CACHE = 'edurankai-static-v21';
+const PAGE_CACHE = 'edurankai-pages-v21';
 // Pre-cache a couple of useful pages so the very first offline launch works.
 const PRECACHE = ['/', '/resume', '/portal/worklog', '/careers', '/ecosystem',
   '/aquintutor/labs', '/aquintutor/labs/flight-sim', '/aquintutor/labs/cad-bench', '/aquintutor/labs/vesper-bench',

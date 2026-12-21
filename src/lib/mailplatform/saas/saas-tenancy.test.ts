@@ -12,6 +12,7 @@ import {
   checkCapability,
   createOrganization,
   ingestBillingEvent,
+  getSaasStore,
   inviteMember,
   meter,
   reconcile,
@@ -244,6 +245,23 @@ describe('membership rules through the service', () => {
     const attempt = await removeMember(org.id, ALICE, ALICE);
     expect(attempt.ok).toBe(false);
     expect(attempt.message).toMatch(/only owner/i);
+  });
+
+  it('lets platform staff add the first member of a team they are not on, and no further than the rules', async () => {
+    const org = await makeOrg('Acme', ALICE, 'starter');
+    expect((await inviteMember(org.id, MALLORY, BOB, 'member')).message).toMatch(/not a member/i);
+
+    const added = await inviteMember(org.id, MALLORY, BOB, 'member', { asOperator: true });
+    expect(added.ok).toBe(true);
+    // Acting for the team never puts the operator on it.
+    expect((await getSaasStore().listMembers(org.id)).map((m) => m.userId).sort()).toEqual([ALICE, BOB].sort());
+
+    // The seat limit and the last-owner rule hold for staff as well.
+    expect((await inviteMember(org.id, MALLORY, 'u3', 'member', { asOperator: true })).ok).toBe(true);
+    expect((await inviteMember(org.id, MALLORY, 'u4', 'member', { asOperator: true })).message).toMatch(/team members/i);
+    expect((await removeMember(org.id, MALLORY, ALICE, { asOperator: true })).message).toMatch(/only owner/i);
+    // Somebody who is not signed in has no authority to lend.
+    expect((await inviteMember(org.id, null, 'u5', 'member', { asOperator: true })).ok).toBe(false);
   });
 
   it('lets an owner step back once a second owner exists', async () => {

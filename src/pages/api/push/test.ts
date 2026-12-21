@@ -6,6 +6,7 @@ import { db } from '@/lib/db';
 import { pushSubscriptions } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
 import webpush from 'web-push';
+import { classifyRefusal } from '@/lib/push-delivery';
 
 const VAPID_PUBLIC = import.meta.env.VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE = import.meta.env.VAPID_PRIVATE_KEY || process.env.VAPID_PRIVATE_KEY || '';
@@ -59,6 +60,10 @@ export const POST: APIRoute = async ({ locals }) => {
         await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
         return { ok: false, endpoint: sub.endpoint.slice(-40), expired: true, error: 'Subscription expired and was removed - re-enable on this device.' };
       }
+      const answer = classifyRefusal(err);
+      if (answer === 'mismatch' || answer === 'unauthorised') {
+        return { ok: false, endpoint: sub.endpoint.slice(-40), statusCode: err.statusCode, error: 'This device was registered before the notification keys changed. Open the site on it once and it registers again by itself.' };
+      }
       return { ok: false, endpoint: sub.endpoint.slice(-40), error: (err && err.message) || 'send failed', statusCode: err && err.statusCode };
     }
   }));
@@ -70,7 +75,7 @@ export const POST: APIRoute = async ({ locals }) => {
     delivered: okCount,
     results,
     hint: okCount === 0
-      ? 'Push API accepted no devices. Common cause: this device shows "Allowed" in the browser but the SW that received the message is stale - hard-refresh once (Ctrl+Shift+R) and try again.'
+      ? 'No device accepted the message. The reason for each device is listed above. If this is the device you are using, reload this page once and run the test again.'
       : 'Sent. If the notification does not appear, your OS or browser may be blocking notifications globally (Windows Focus Assist, Do Not Disturb, etc).',
   });
 };

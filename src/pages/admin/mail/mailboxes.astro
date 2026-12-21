@@ -8,8 +8,10 @@
 // The alias rows show what each alias DELIVERS TO TODAY, computed from the live graph, rather than
 // what the row says. A destination whose mailbox was disabled last week still reads fine in the row.
 import AdminLayout from '@/layouts/AdminLayout.astro';
-import { platformAuth } from '@/lib/mailplatform/adapters/auth-platform';
-import { listMailboxes, listAliases, getMailboxSettings, deliveryGraph, verifiedDomainNames } from '@/lib/mailplatform/domains/store';
+import MailNoticeBox from './domains/_MailNotice.astro';
+import { resolveMailAccess } from '@/lib/mailplatform/adapters/auth-platform';
+import { accessNotice, loadNotice, type MailNotice } from '@/lib/mailplatform/access-notice';
+import { listMailboxes, listAliases, readMailboxSettings, deliveryGraph, verifiedDomainNames } from '@/lib/mailplatform/domains/store';
 import { expand } from '@/lib/mailplatform/domains/aliases';
 import { quotaState, formatBytes, STATUS_EFFECT } from '@/lib/mailplatform/domains/mailbox-rules';
 import { can } from '@/lib/mailplatform/permissions';
@@ -19,11 +21,14 @@ if (!user) return Astro.redirect('/admin/login');
 if (user.role === 'applicant') return Astro.redirect('/portal');
 
 const causeOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
-const principal = await platformAuth().authenticate({ request: Astro.request, locals: Astro.locals });
+const access = await resolveMailAccess({ request: Astro.request, locals: Astro.locals });
+const principal = access.state === 'ok' ? access.principal : null;
+const orgName = access.state === 'ok' ? access.orgName : null;
+const refusal = access.state === 'ok' ? null : accessNotice(access);
 const mayRead = can(principal, 'mail.read');
 const mayManage = can(principal, 'mailbox.manage');
 
-let loadError = '';
+let loadError: MailNotice | null = null;
 let boxRows: any[] = [];
 let aliasRows: any[] = [];
 let domains: string[] = [];
@@ -38,7 +43,7 @@ if (principal && mayRead) {
     ]);
     domains = verified;
     boxRows = await Promise.all(boxes.map(async (m) => {
-      const settings = await getMailboxSettings(principal.orgId, m.id);
+      const settings = await readMailboxSettings(principal.orgId, m.id);
       const q = quotaState(m.usedBytes, m.quotaBytes);
       return {
         id: m.id,
@@ -73,8 +78,8 @@ if (principal && mayRead) {
       };
     });
   } catch (e: any) {
-    loadError = causeOf(e);
-    console.error('[admin/mail/mailboxes] load failed -', loadError);
+    loadError = loadNotice('Your mailboxes and aliases', e);
+    console.error('[admin/mail/mailboxes] load failed -', causeOf(e));
   }
 }
 
@@ -90,22 +95,21 @@ const domainHint = domains.length > 0 ? domains[0] : 'your-domain.com';
         Addresses that receive mail, and the addresses that route into them.
         <a href="/admin/mail/domains" style="color:#FF7040;text-decoration:none;">Domains</a> &middot;
         <a href="/admin/mail/health" style="color:#FF7040;text-decoration:none;">Mail Health</a>
+        {orgName && <><br />Organization: <strong>{orgName}</strong></>}
       </p>
     </div>
   </div>
 
-  {!principal && (
+  {refusal && <MailNoticeBox notice={refusal} />}
+
+  {principal && !mayRead && (
     <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;">
-      <p style="font-size:12.5px;color:#fca5a5;margin:0;font-weight:700;">This account is not a member of a mail organization.</p>
+      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">Your role does not let you view mailboxes.</p>
+      <p style="font-size:12px;color:#d8d8de;margin:0;line-height:1.6;">Ask the super administrator to change your role. They can do it from Mail, then Tenants and teams.</p>
     </div>
   )}
 
-  {principal && loadError && (
-    <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;margin-bottom:16px;">
-      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">This page could not be read, so nothing below is a statement about your mailboxes.</p>
-      <p style="font-size:11.5px;color:#fca5a5;margin:0;font-family:'Geist Mono',monospace;">{loadError}</p>
-    </div>
-  )}
+  {loadError && <MailNoticeBox notice={loadError} />}
 
   {principal && mayRead && !loadError && (
     <>
