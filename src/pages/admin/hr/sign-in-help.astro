@@ -1,0 +1,258 @@
+---
+// /admin/hr/sign-in-help - somebody writes to HR because they cannot get into their account.
+//
+// Two things happen here. A colleague finds the person and sends them a one-time sign-in link, or
+// opens the documents of somebody who sent an ID through /identity-setup and decides on them.
+//
+// WHY HR NEEDED A PAGE. The only screens that touched any of this were /admin/users (super admin
+// only) and /admin/identity-verifications, which opens for the hiring desk and not for HR, shows no
+// buttons, and had an empty list because nothing could be stored (src/lib/auth/identity-review.ts).
+// Every sign-in page tells people to write to HR, and HR had nothing to press.
+//
+// NOTHING HERE REVEALS OR SETS A PASSWORD. A link goes to the address already on the account and to
+// no other, so sending one to the wrong person's account gives nobody access to it.
+//
+// WHO MAY OPEN IT: identity.manage (HR and super admin), the capability that already covers identity
+// records and identity documents. The /admin/hr section gate in middleware is the outer door.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can, ROLE_LABELS } from '@/lib/auth/permissions';
+import { clientIpOf } from '@/lib/auth/recovery';
+import { decideIdentityRequest, findAccounts, listIdentityRequests, sendSignInLink } from '@/lib/auth/identity-review';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user as any, 'identity.manage')) return Astro.redirect('/admin?denied=hr');
+
+// Declared before the handler that uses them: `const` is not hoisted.
+const SHOWN = 15;
+const me = { userId: String(user.id), name: String(user.name || user.email || 'HR') };
+const when = (v: any): string => {
+  const d = v ? new Date(v) : null;
+  if (!d || !Number.isFinite(d.getTime())) return '';
+  return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' IST';
+};
+const dayWords = (v: string | null): string => {
+  if (!v) return 'not given';
+  const d = new Date(v + 'T00:00:00Z');
+  return Number.isFinite(d.getTime()) ? d.toLocaleDateString('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' }) : v;
+};
+const roleName = (r: string): string => (ROLE_LABELS as any)[r] || r;
+const ID_NAMES = new Map([['aadhaar', 'Aadhaar'], ['pan', 'PAN'], ['passport', 'Passport'], ['voter', 'Voter ID'], ['driving', 'Driving licence'], ['other', 'Other government ID']]);
+
+let okMsg = '';
+let errMsg = '';
+let search = (new URL(Astro.request.url).searchParams.get('q') || '').trim().slice(0, 200);
+
+if (Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const act = String(fd.get('act') || '');
+  const ip = clientIpOf(Astro.request);
+  search = String(fd.get('q') || search).trim().slice(0, 200);
+  if (act === 'link') {
+    const r = await sendSignInLink({ accountId: String(fd.get('account') || ''), by: me, ip });
+    if (r.ok) okMsg = 'A sign-in link is on its way to ' + r.email + '. It works once and lasts 24 hours. Ask ' + r.name + ' to look in spam as well.';
+    else errMsg = r.error;
+  } else if (act === 'accept' || act === 'refuse') {
+    const r = await decideIdentityRequest({
+      id: String(fd.get('request') || ''), decision: act === 'accept' ? 'accept' : 'reject',
+      reason: String(fd.get('reason') || ''), by: me, ip,
+    });
+    if (!r.ok) errMsg = r.error;
+    else if (r.decision === 'accept') {
+      if (r.mailed === 'sent') okMsg = 'Accepted. A sign-in link is on its way to ' + r.email + '. It works once and lasts 24 hours.';
+      else if (r.mailed === 'not-needed') okMsg = 'Accepted. ' + r.name + ' is marked as verified.';
+      else errMsg = 'Accepted, but the sign-in link could not be emailed. Search for ' + r.name + ' above and send the link again.';
+    } else {
+      okMsg = r.mailed === 'sent' ? 'Not accepted. ' + r.name + ' has been emailed the reason.' : 'Not accepted. The email with the reason could not be sent, so please tell ' + r.name + ' yourself.';
+    }
+  } else {
+    errMsg = 'Nothing was done: that button was not recognised. Reload the page.';
+  }
+}
+
+const tooShort = search.length > 0 && search.length < 3;
+const found = search.length >= 3 ? await findAccounts(search) : null;
+const people = found && found.ok ? found.rows : [];
+const waiting = await listIdentityRequests({ limit: SHOWN + 1 });
+const requests = waiting.ok ? waiting.rows.slice(0, SHOWN) : [];
+const moreWaiting = waiting.ok && waiting.rows.length > SHOWN;
+const decided = await listIdentityRequests({ decided: true, limit: 10 });
+const recent = decided.ok ? decided.rows : [];
+const isLink = (u: string): boolean => /^https?:\/\//i.test(u);
+const isPicture = (u: string): boolean => /^data:image\//i.test(u);
+---
+<AdminLayout title="Sign-in help" activeNav="hr-sign-in-help">
+<div class="sh">
+  <header class="sh-head">
+    <h1>Sign-in help</h1>
+    <p>For people who cannot get into their account. A link you send goes only to the email address already on that account, works once, and lasts 24 hours. They use it to choose a new password.</p>
+  </header>
+
+  {okMsg && <p class="sh-msg ok" role="status">{okMsg}</p>}
+  {errMsg && <p class="sh-msg err" role="alert">{errMsg}</p>}
+
+  <section class="sh-block" aria-labelledby="sh-find">
+    <h2 id="sh-find">Send a sign-in link</h2>
+    <form method="GET" class="sh-search">
+      <label for="sh-q">Email address, name or employee code</label>
+      <div class="sh-row">
+        <input id="sh-q" name="q" type="search" value={search} minlength="3" maxlength="200" autocomplete="off" required />
+        <button type="submit" class="sh-btn">Find</button>
+      </div>
+    </form>
+    {tooShort && <p class="sh-note">Type at least three letters.</p>}
+    {found && !found.ok && <p class="sh-msg err">The search did not work: {found.reason}. This does not mean the person has no account.</p>}
+    {found && found.ok && people.length === 0 && (
+      <p class="sh-note">No account matches &ldquo;{search}&rdquo;. Ask which email address they registered with. If they never made an account, they can create one at /portal/signup.</p>
+    )}
+    {people.length > 0 && (
+      <ul class="sh-people">
+        {people.map((p) => {
+          const otherMail = p.workEmail && p.workEmail.toLowerCase() !== p.email.toLowerCase() ? p.workEmail : '';
+          const seen = when(p.lastLoginAt);
+          return (
+            <li>
+              <div class="sh-who">
+                <strong>{p.name || p.email}</strong>
+                <span>Signs in with {p.email}{otherMail ? ', not with ' + otherMail : ''}</span>
+                <span class="sh-quiet">
+                  {roleName(p.role)}{p.employeeCode ? ' · ' + p.employeeCode : ''} · {seen ? 'last signed in ' + seen : 'has never signed in'}
+                  {p.hasFace ? '' : ' · face sign-in not set up yet; they will be asked for it after signing in'}
+                </span>
+              </div>
+              {p.isActive ? (
+                <form method="POST">
+                  <input type="hidden" name="act" value="link" />
+                  <input type="hidden" name="account" value={p.id} />
+                  <input type="hidden" name="q" value={search} />
+                  <button type="submit" class="sh-btn main">Send sign-in link</button>
+                </form>
+              ) : (
+                <span class="sh-state off">Account switched off</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </section>
+
+  <section class="sh-block" aria-labelledby="sh-wait">
+    <h2 id="sh-wait">Waiting for a decision</h2>
+    <p class="sh-note">These people sent an ID and a selfie because they could not sign in, or added an ID to their account. Open the ID, compare the face and the name, then decide. The automatic check is a hint only.</p>
+    {!waiting.ok && <p class="sh-msg err">The list could not be read: {waiting.reason}. This does not mean nobody is waiting.</p>}
+    {waiting.ok && requests.length === 0 && <p class="sh-empty">Nobody is waiting.</p>}
+    {moreWaiting && <p class="sh-note">Showing the {SHOWN} who have waited longest. The rest appear as these are decided.</p>}
+    {requests.length > 0 && (
+      <ol class="sh-requests">
+        {requests.map((r) => {
+          const acc = r.account;
+          const sameName = !!acc && acc.name.trim().toLowerCase() === r.claimedName.trim().toLowerCase();
+          const dob = !acc || acc.dobMatches === null ? 'no date of birth on file to compare' : acc.dobMatches ? 'matches our records' : 'does not match our records';
+          const dobBad = !!acc && acc.dobMatches === false;
+          return (
+            <li>
+              <div class="sh-pics">
+                {isPicture(r.selfie) ? <img src={r.selfie} alt={'Selfie sent by ' + (r.claimedName || r.email)} width="112" height="112" loading="lazy" /> : <span class="sh-nopic">No selfie</span>}
+                {isPicture(r.idDocUrl) ? <img src={r.idDocUrl} alt="Identity document" class="wide" width="168" height="112" loading="lazy" /> : null}
+              </div>
+              <dl class="sh-facts">
+                <div><dt>Name typed</dt><dd>{r.claimedName || 'not given'}</dd></div>
+                <div><dt>Name on the account</dt><dd class={sameName ? '' : 'look'}>{acc ? acc.name || 'none' : 'no account linked'}</dd></div>
+                <div><dt>Account</dt><dd>{acc ? acc.email : r.email}{acc && !acc.isActive ? ' (switched off)' : ''}</dd></div>
+                <div><dt>Date of birth typed</dt><dd class={dobBad ? 'look' : ''}>{dayWords(r.claimedDob)}{r.claimedDob ? ': ' + dob : ''}</dd></div>
+                <div><dt>ID</dt><dd>
+                  {ID_NAMES.get(r.idCardType) || r.idCardType || 'type not given'}{r.idNumberEnd ? ', number ending ' + r.idNumberEnd : ''}
+                  {isLink(r.idDocUrl) && <>{' '}<a href={r.idDocUrl} target="_blank" rel="noopener noreferrer">Open the ID</a></>}
+                  {!r.idDocUrl && <span class="look">. No picture of the ID reached us; ask them to email a link to it.</span>}
+                </dd></div>
+                <div><dt>Sent</dt><dd>{when(r.createdAt)}{r.lockedOut ? '' : ', from their own account'}</dd></div>
+                {r.note && <div><dt>Note</dt><dd>{r.note}</dd></div>}
+              </dl>
+              <div class="sh-actions">
+                <form method="POST">
+                  <input type="hidden" name="act" value="accept" />
+                  <input type="hidden" name="request" value={r.id} />
+                  <button type="submit" class="sh-btn main" disabled={!acc || !acc.isActive}>{r.lockedOut ? 'They match: send sign-in link' : 'Accept the document'}</button>
+                </form>
+                <form method="POST" class="sh-refuse">
+                  <input type="hidden" name="act" value="refuse" />
+                  <input type="hidden" name="request" value={r.id} />
+                  <label for={'why-' + r.id}>Reason, which they will be sent</label>
+                  <div class="sh-row">
+                    <input id={'why-' + r.id} name="reason" maxlength="200" required placeholder="The name on the ID is different" />
+                    <button type="submit" class="sh-btn">Do not accept</button>
+                  </div>
+                </form>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    )}
+  </section>
+
+  <section class="sh-block" aria-labelledby="sh-done">
+    <h2 id="sh-done">Decided recently</h2>
+    {!decided.ok && <p class="sh-note">This list could not be read: {decided.reason}.</p>}
+    {decided.ok && recent.length === 0 && <p class="sh-empty">No decisions yet.</p>}
+    {recent.length > 0 && (
+      <ul class="sh-recent">
+        {recent.map((r) => (
+          <li>
+            <span><strong>{r.account ? r.account.name : r.claimedName || r.email}</strong> {r.verdict === 'verified' ? 'accepted' : 'not accepted'}{r.verdict === 'rejected' && r.note ? ': ' + r.note : ''}</span>
+            <span class="sh-quiet">by {r.decidedBy}, sent {when(r.createdAt)}</span>
+          </li>
+        ))}
+      </ul>
+    )}
+  </section>
+</div>
+</AdminLayout>
+
+<style>
+  .sh { max-width: 1080px; display: grid; gap: 26px; min-width: 0; }
+  .sh-head { display: grid; gap: 8px; }
+  .sh-head h1 { margin: 0; font-size: 1.5rem; font-weight: 600; letter-spacing: -0.01em; }
+  .sh-head p { margin: 0; max-width: 46rem; line-height: 1.6; opacity: 0.85; }
+  .sh-block { display: grid; gap: 12px; min-width: 0; border-top: 1px solid rgba(127, 127, 127, 0.28); padding-top: 18px; }
+  .sh-block h2 { margin: 0; font-size: 1.05rem; font-weight: 600; }
+  .sh-note { margin: 0; max-width: 46rem; font-size: 0.9rem; line-height: 1.55; opacity: 0.8; }
+  .sh-empty { margin: 0; opacity: 0.75; }
+  .sh-quiet { font-size: 0.82rem; opacity: 0.72; line-height: 1.5; }
+  .sh-msg { margin: 0; padding: 11px 14px; border-radius: 8px; line-height: 1.55; overflow-wrap: anywhere; }
+  .sh-msg.ok { border: 1px solid rgba(22, 163, 74, 0.45); background: rgba(22, 163, 74, 0.1); }
+  .sh-msg.err { border: 1px solid rgba(220, 38, 38, 0.5); background: rgba(220, 38, 38, 0.1); }
+  .sh label { font-size: 0.82rem; opacity: 0.8; }
+  .sh-search { display: grid; gap: 6px; max-width: 34rem; }
+  .sh-row { display: flex; gap: 8px; min-width: 0; }
+  .sh input[type='search'], .sh input[name='reason'] { flex: 1 1 auto; min-width: 0; padding: 9px 12px; border-radius: 8px; border: 1px solid rgba(127, 127, 127, 0.55); background: transparent; color: inherit; font: inherit; }
+  .sh-btn { min-height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid rgba(127, 127, 127, 0.55); background: transparent; color: inherit; font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .sh-btn.main { border-color: transparent; background: #121211; color: #fff; }
+  :global(html[data-theme='dark']) .sh-btn.main { background: #f3f5f9; color: #121211; }
+  .sh-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .sh :is(a, button, input):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .sh-people, .sh-requests, .sh-recent { list-style: none; margin: 0; padding: 0; display: grid; }
+  .sh-people li { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; padding: 13px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.2); }
+  .sh-who { display: grid; gap: 2px; min-width: 0; flex: 1 1 320px; overflow-wrap: anywhere; }
+  .sh-state.off { font-size: 0.85rem; font-weight: 600; color: #dc2626; }
+  .sh-requests li { display: grid; gap: 14px 22px; padding: 18px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.2); min-width: 0; }
+  @media (min-width: 800px) { .sh-requests li { grid-template-columns: auto minmax(0, 1fr); } .sh-actions { grid-column: 2; } }
+  .sh-pics { display: flex; gap: 8px; align-items: flex-start; }
+  .sh-pics img { width: 112px; height: 112px; object-fit: cover; border-radius: 8px; border: 1px solid rgba(127, 127, 127, 0.35); }
+  .sh-pics img.wide { width: 168px; }
+  .sh-nopic { width: 112px; height: 112px; display: grid; place-items: center; border: 1px dashed rgba(127, 127, 127, 0.5); border-radius: 8px; font-size: 0.8rem; opacity: 0.7; }
+  .sh-facts { margin: 0; display: grid; gap: 5px; min-width: 0; align-content: start; }
+  .sh-facts > div { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); gap: 12px; }
+  .sh-facts dt { font-size: 0.86rem; opacity: 0.7; }
+  .sh-facts dd { margin: 0; font-size: 0.94rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .sh-facts .look { font-weight: 600; text-decoration: underline; text-decoration-color: #d97706; text-underline-offset: 3px; }
+  .sh-actions { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-end; }
+  .sh-refuse { display: grid; gap: 5px; flex: 1 1 320px; min-width: 0; }
+  .sh-recent li { display: flex; flex-wrap: wrap; gap: 2px 14px; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.16); font-size: 0.92rem; }
+  @media (max-width: 520px) {
+    .sh-facts > div { grid-template-columns: 1fr; gap: 0; }
+    .sh-people form, .sh-people .sh-btn { width: 100%; }
+    .sh-refuse .sh-row { flex-direction: column; }
+  }
+</style>

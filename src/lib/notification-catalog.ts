@@ -87,6 +87,8 @@ const NOTIF_META: Record<string, NotifMeta> = {
   interview_scheduled:    { category: 'interviews', priority: 'critical' },
   ai_interview_completed: { category: 'interviews', priority: 'high' },  // finished; awaiting review
   // People & HR
+  sos_alert:              { category: 'people', priority: 'critical' },  // somebody asked for help now
+  signin_help_request:    { category: 'people', priority: 'high' },      // locked out until a person acts
   new_user:               { category: 'people', priority: 'low' },
   leave_request:          { category: 'people', priority: 'high' },
   attendance_flag:        { category: 'people', priority: 'medium' },

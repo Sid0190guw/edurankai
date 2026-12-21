@@ -74,6 +74,10 @@ export const NOTIFICATION_AUDIENCE: Record<string, AppRole[]> = {
   leave_request: HR_OPS,
   attendance_flag: HR_OPS,
   payroll_run: HR_CORE,
+  // Somebody is locked out and has sent their ID. Only the people who may see identity documents.
+  signin_help_request: HR_CORE,
+  // An emergency raised from the portal. HR_CORE is exactly who holds `safety.respond`.
+  sos_alert: HR_CORE,
   // ── Academic / LMS ───────────────────────────────────────────
   interview_scheduled: HR_RECRUITING,
   test_submitted: ['super_admin', 'hr', 'recruiter', 'reviewer', 'technical_moderator'],

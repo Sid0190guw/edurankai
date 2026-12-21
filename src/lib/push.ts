@@ -179,6 +179,9 @@ export const NOTIFICATION_TYPES: { type: string; label: string; desc: string; gr
   { type: 'help_message',       label: 'Help inbox',                desc: 'When a new help / support message arrives',    group: 'Communication' },
   // People & HR
   { type: 'new_user',           label: 'New user registrations',    desc: 'When someone creates a portal account',        group: 'People & HR' },
+  // The emergency alert (sos_alert) is deliberately not in this list: a row here is a switch, and
+  // nobody should be able to mute it.
+  { type: 'signin_help_request', label: 'Sign-in help requests',    desc: 'When somebody who cannot sign in sends their ID for a person to check', group: 'People & HR' },
   { type: 'leave_request',      label: 'Leave requests',            desc: 'When an employee applies for leave',           group: 'People & HR' },
   { type: 'attendance_flag',    label: 'Attendance flags',          desc: 'When attendance needs attention',              group: 'People & HR' },
   { type: 'payroll_run',        label: 'Payroll',                   desc: 'When a payroll run completes or needs review',  group: 'People & HR' },

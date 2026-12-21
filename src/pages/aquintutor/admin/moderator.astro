@@ -18,6 +18,7 @@ import AquinAdminLayout from '@/layouts/AquinAdminLayout.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { mayOpenAquinAdmin } from '@/lib/aquin/identity';
+import { decideIdentityRequest } from '@/lib/auth/identity-review';
 
 const p = Astro.locals.aquin;
 // isSuper drives exactly one thing: the breadcrumb. It links to /aquintutor/admin/console, this
@@ -55,34 +56,22 @@ if (allowed && Astro.request.method === 'POST') {
     if (!id) throw new Error('missing id');
 
     if (entity === 'identity' && action === 'approve') {
-      // THE SUBJECT COMES FROM THE ROW, NEVER FROM THE FORM.
-      //
-      // This handler used to take `user_id` out of the posted form and run
-      // `UPDATE users SET identity_verified = true, photo_verified = true WHERE id = <that value>`
-      // with nothing tying it to the verification being approved. Approving any pending row while
-      // typing a different account's id into the hidden field marked THAT account verified — which
-      // is the assertion face sign-in and attendance face checks are later trusted to have made.
-      //
-      // The UPDATE now consumes the row and RETURNS its user_id, so the account marked verified is
-      // by construction the account the reviewer was looking at. A row already decided matches
-      // nothing (verdict = 'pending' in the WHERE), so a replay approves nothing twice.
-      const decided = rows(await db.execute(sql`
-        UPDATE identity_verifications SET verdict = 'verified'
-        WHERE id = ${id} AND verdict = 'pending'
-        RETURNING user_id
-      `));
-      if (decided.length === 0) throw new Error('that verification is no longer pending');
-      const subjectId = decided[0]?.user_id ? String(decided[0].user_id) : '';
-      if (subjectId) await db.execute(sql`UPDATE users SET identity_verified = true, photo_verified = true WHERE id = ${subjectId}`);
-      okMsg = 'Identity verification approved. Candidate marked verified.';
+      // THE SUBJECT COMES FROM THE ROW, NEVER FROM THE FORM. This handler once took `user_id` out of
+      // the posted form and marked whatever account it named as verified. decideIdentityRequest()
+      // reads the account from the request it decides, decides each request once, and sends a person
+      // who is locked out their sign-in link: approving here used to set a flag and tell nobody.
+      const r = await decideIdentityRequest({ id, decision: 'accept', by: { userId: null, name: 'AquinTutor moderation: ' + String(p?.name || p?.email || 'moderator') } });
+      if (!r.ok) throw new Error(r.error);
+      okMsg = r.mailed === 'sent' ? 'Approved. A sign-in link has been emailed to the address on that account.'
+        : r.mailed === 'not-needed' ? 'Approved. The account is marked as verified.'
+        : 'Approved, but the sign-in link could not be emailed. HR can send it again from Sign-in help.';
     } else if (entity === 'identity' && action === 'reject') {
-      const decided = rows(await db.execute(sql`
-        UPDATE identity_verifications SET verdict = 'rejected'
-        WHERE id = ${id} AND verdict = 'pending'
-        RETURNING id
-      `));
-      if (decided.length === 0) throw new Error('that verification is no longer pending');
-      okMsg = 'Identity verification rejected. The candidate may re-attempt.';
+      const r = await decideIdentityRequest({
+        id, decision: 'reject', reason: String(fd.get('reason') || 'The documents could not be confirmed.'),
+        by: { userId: null, name: 'AquinTutor moderation: ' + String(p?.name || p?.email || 'moderator') },
+      });
+      if (!r.ok) throw new Error(r.error);
+      okMsg = r.mailed === 'sent' ? 'Rejected. The person has been emailed the reason and may try again.' : 'Rejected. The email with the reason could not be sent.';
     } else if (entity === 'discussion' && action === 'hide') {
       // Guarded: the column may not exist yet on older DBs — add it if missing,
       // then hide. A missing table degrades to the catch below (no 500).
@@ -93,7 +82,7 @@ if (allowed && Astro.request.method === 'POST') {
       throw new Error('unknown action');
     }
   } catch (e: any) {
-    errMsg = 'Action failed: ' + String(e?.message || e).slice(0, 140);
+    errMsg = 'Action failed: ' + String(e?.cause?.message || e?.message || e).slice(0, 240);
   }
 }
 
@@ -106,7 +95,7 @@ const idQueue = await safeRows(sql`
          u.name AS user_name, u.photo_url AS user_photo, u.identity_verified
   FROM identity_verifications v
   LEFT JOIN users u ON v.user_id = u.id
-  WHERE v.verdict = 'pending'
+  WHERE v.verdict = 'pending_review'
   ORDER BY v.created_at DESC
   LIMIT 40
 `);
