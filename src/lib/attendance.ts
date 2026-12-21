@@ -389,6 +389,42 @@ export function correctedDay(
 }
 
 /**
+ * A day HR types in by hand: the two times as they are stored, and the hours between them.
+ *
+ * PURE. The times come back as wall clocks WITHOUT a zone, for the statement to convert with
+ * `::timestamp AT TIME ZONE`. The HR form used to send them bare into a TIMESTAMPTZ column, which
+ * Postgres reads in the session's zone. That is UTC, so 09:00 typed in the office was recorded as
+ * 14:30, and because the form shows Indian time, opening a correct day and saving it unchanged moved
+ * it five and a half hours as well.
+ *
+ * A check-out at or before the check-in is the next morning: that is what a night shift looks like.
+ */
+export function typedDay(
+  dateIso: string, inHm: string | null | undefined, outHm: string | null | undefined,
+): { ok: true; clockIn: string | null; clockOut: string | null; hours: number } | { ok: false; error: string } {
+  // Read back, because 31 February otherwise becomes 3 March.
+  const midnight = isDateIso(dateIso) ? Date.parse(dateIso + 'T00:00:00Z') : NaN;
+  if (isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== dateIso) {
+    return { ok: false, error: 'The date is not a real calendar date.' };
+  }
+  // Some browsers send the seconds as well.
+  const inMin = hmToMinute(String(inHm || '').trim().slice(0, 5));
+  const outMin = hmToMinute(String(outHm || '').trim().slice(0, 5));
+  if (inHm && inMin === null) return { ok: false, error: 'The clock-in time is not a time.' };
+  if (outHm && outMin === null) return { ok: false, error: 'The clock-out time is not a time.' };
+
+  const overnight = inMin !== null && outMin !== null && outMin <= inMin;
+  const outDate = overnight ? new Date(midnight + 86400000).toISOString().slice(0, 10) : dateIso;
+  const minutes = inMin === null || outMin === null ? 0 : outMin - inMin + (overnight ? 1440 : 0);
+  return {
+    ok: true,
+    clockIn: inMin === null ? null : dateIso + ' ' + minuteToHm(inMin) + ':00',
+    clockOut: outMin === null ? null : outDate + ' ' + minuteToHm(outMin) + ':00',
+    hours: Math.round((minutes / 60) * 100) / 100,
+  };
+}
+
+/**
  * Which punches make sense next, given where the day has got to.
  *
  * PURE, and the reason the buttons on screen are never a lie: the page renders exactly this list, so
