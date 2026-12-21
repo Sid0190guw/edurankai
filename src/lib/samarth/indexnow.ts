@@ -2,8 +2,9 @@
 // re-crawled sooner. The protocol needs no account, only a key file served at the site root, which
 // proves the submitter controls the domain: public/c6b290b86c081c7d02636141eda1202e.txt holds exactly this key.
 //
-// Submitting is an outward request made only when an administrator presses the button on
-// /admin/samarth/discovery. It sends public page addresses and nothing else.
+// SAMARTH pages are submitted when an administrator presses the button on /admin/samarth/discovery.
+// Job pages that changed are submitted once a day (src/lib/search-submit.ts). Either way it sends
+// public page addresses and nothing else.
 
 export const INDEXNOW_KEY = 'c6b290b86c081c7d02636141eda1202e';
 export const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';

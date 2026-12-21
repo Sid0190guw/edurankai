@@ -4,6 +4,7 @@ import { roles } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
 import { publicCompensation, isUnpaidTrainee, stripTraineePayProse, stripTraineePayItems } from '@/lib/compensation-text';
 import { displayLocation, resolveWorkMode, workModeLabel } from '@/lib/work-mode';
+import { SITE as INSTITUTION } from '@/lib/site';
 
 export const prerender = false;
 
@@ -19,7 +20,7 @@ export const prerender = false;
  *           description, location, type, remote, workMode, salary, industry,
  *           applyUrl, closesAt } ] } */
 
-const SITE = 'https://edurankai.in';
+const SITE = INSTITUTION.url;
 const COMPANY = 'EduRankAI';
 
 // Map EduRankAI engagement types onto the feed's employment-type vocabulary.
@@ -27,6 +28,9 @@ const TYPE: Record<string, string> = {
   'Full-Time': 'FULLTIME',
   'Internship': 'INTERNSHIP',
   'Apprenticeship': 'CONTRACT',
+  'Contract': 'CONTRACT',
+  'Freelance': 'CONTRACT',
+  'Consultant': 'CONTRACT',
 };
 
 // Nulling `salary` was not enough: this feed's own description carried

@@ -224,6 +224,7 @@ export const CONFIGURED_CRONS: { path: string; schedule: string }[] = [
   { path: '/api/cron/hr-sweep', schedule: '10 4 * * *' },
   // Internship / contract completions: lead reviews a week out, certificates on the end date.
   { path: '/api/cron/engagement-completion', schedule: '30 4 * * *' },
+  { path: '/api/cron/search-submit', schedule: '10 5 * * *' },
   { path: '/api/cron/hei-refresh', schedule: '0 3 * * *' },
   { path: '/api/cron/activity-digest', schedule: '0 13 * * *' },
   // Deletes facial data whose purpose has ended. The test that pairs this list against

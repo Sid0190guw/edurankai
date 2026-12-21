@@ -14,6 +14,7 @@
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { SITE } from '@/lib/site';
 import { providers } from './providers';
 import { EVENT_TYPES } from './adapters/event-bus-postgres';
 import { checkSuppressed } from './suppression';
@@ -483,6 +484,6 @@ export async function cancelCampaign(orgId: UUID, campaignId: UUID): Promise<{ o
 
 /** The one-click unsubscribe URL placed in List-Unsubscribe and in the message footer. */
 export function unsubscribeUrl(campaignId: UUID, address: string, base?: string): string {
-  const origin = (base || process.env.PUBLIC_SITE_URL || 'https://edurankai.in').replace(/\/+$/, '');
+  const origin = (base || process.env.PUBLIC_SITE_URL || SITE.url).replace(/\/+$/, '');
   return `${origin}/api/v1/unsubscribe?c=${encodeURIComponent(campaignId)}&a=${encodeURIComponent(addressKey(address))}`;
 }

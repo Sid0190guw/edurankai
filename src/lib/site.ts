@@ -1,7 +1,10 @@
 export const SITE = {
   name: 'EduRankAI',
   domain: 'edurankai.in',
-  url: 'https://edurankai.in',
+  // THE ADDRESS THE SITE IS SERVED ON. The bare domain answers with a redirect to this one, so every
+  // canonical tag, sitemap entry and piece of structured data must name this host: naming the other
+  // one told search engines that no page here is the original. src/lib/site-address.test.ts guards it.
+  url: 'https://www.edurankai.in',
   tagline: 'Research into intelligence',
   description:
     'EduRankAI is a research and engineering organisation in India. It studies how intelligent systems learn, reason and generalise, builds foundation models to test what it finds, and pursues artificial superintelligence as a long-term scientific objective.',

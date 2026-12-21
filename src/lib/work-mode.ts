@@ -192,6 +192,22 @@ export function claimsRemote(location?: string | null): boolean {
     .test(String(location || ''));
 }
 
+/** Words that describe HOW the work is done, not where. What is left over is a place, or nothing. */
+const ARRANGEMENT = /\b(on[\s-]?site|onsite|in[\s-]?person|hybrid|remote|office|full[\s-]?time|part[\s-]?time|india|bharat|in)\b/gi;
+
+/**
+ * True when a location line names no place at all: "In-Person", "Hybrid", "On-site", "In", empty.
+ * A dozen live rows say only that, and the company has one site, so the site is what they mean.
+ */
+export function namesNoPlace(location: unknown): boolean {
+  return String(location ?? '').replace(ARRANGEMENT, ' ').replace(/[^a-z0-9]+/gi, '').length === 0;
+}
+
+/** A position held from a base city the person chooses from the published list (src/lib/job-posting.ts). */
+export function isPanIndia(location: unknown): boolean {
+  return /\bpan[\s-]?india\b/i.test(String(location ?? ''));
+}
+
 /** Does this stored location text claim hybrid working? */
 export function claimsHybrid(location?: string | null): boolean {
   return /\bhybrid\b/i.test(String(location || ''));
@@ -274,7 +290,7 @@ export function displayLocation(
   location?: string | null,
 ): string {
   const text = String(location || '').trim();
-  if (!text) return correctedLocation(engagementType, level, text);
+  if (namesNoPlace(text)) return correctedLocation(engagementType, level, text);
   if (!violatesWorkModePolicy(engagementType, level, text)) return text;
   return correctedLocation(engagementType, level, text);
 }
@@ -319,6 +335,10 @@ export function workModeSentence(
   location?: string | null,
 ): string {
   const e = (engagementType || '').trim();
+  if (isPanIndia(location)) {
+    return 'You choose your base city, and work in person there and at client sites across India. '
+      + 'It is not a remote position.';
+  }
   const bespoke = hasBespokeSite(location);
   if (mode === 'hybrid') {
     const what = /apprentice/i.test(e) ? 'apprenticeship' : 'internship';
