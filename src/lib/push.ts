@@ -2,6 +2,7 @@
 // Server-side push notification sender.
 // Used by API routes to send notifications to subscribed admin users.
 
+import { createECDH } from 'node:crypto';
 import webpush from 'web-push';
 import { db } from '@/lib/db';
 import { pushSubscriptions, notificationPreferences, users } from '@/lib/db/schema';
@@ -9,6 +10,8 @@ import { eq, inArray, and, ne } from 'drizzle-orm';
 import { roleCanReceive } from '@/lib/notify-audience';
 import { metaFor, vibrationFor, isHighPriority, type NotifPriority } from '@/lib/notification-catalog';
 import { ensureNotificationsSchema } from '@/lib/notifications-schema';
+import { withDbTimeout } from '@/lib/db-timeout';
+import { batchSummary, deliverBatch, KeyMemory, PUSH_SEND_MS } from '@/lib/push-delivery';
 
 // Configure web-push with VAPID keys.
 //
@@ -23,8 +26,93 @@ const VAPID_PUBLIC = envVar('VAPID_PUBLIC_KEY');
 const VAPID_PRIVATE = envVar('VAPID_PRIVATE_KEY');
 const VAPID_SUBJECT = envVar('VAPID_SUBJECT') || 'mailto:connect@edurankai.in';
 
+// setVapidDetails() throws on a malformed key. Unguarded, that failed the import of this module, and
+// with it every action that only wanted to leave a notification in the bell.
+let vapidReady = false;
 if (VAPID_PUBLIC && VAPID_PRIVATE) {
-  webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+  try {
+    webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC, VAPID_PRIVATE);
+    vapidReady = true;
+  } catch (e: any) {
+    // The library names the setting at fault and never repeats the key.
+    console.error('[push] browser push is off, the VAPID settings were not accepted:', String(e?.message || 'unknown error'));
+  }
+}
+
+// Refusals are only evidence about a device when this is the key real devices registered with. A
+// preview or a development server can hold another key while reading the same table, and there it is
+// the live site's devices that would look dead.
+const MAY_JUDGE_KEYS = (envVar('VERCEL_ENV') || envVar('NODE_ENV')) === 'production';
+
+const keyMemory = new KeyMemory();
+
+/** Do the two halves of our key belong together? If not, every service refuses everything. */
+function keyPairMatches(): boolean {
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(Buffer.from(VAPID_PRIVATE, 'base64url'));
+    return ecdh.getPublicKey().equals(Buffer.from(VAPID_PUBLIC, 'base64url'));
+  } catch { return false; }
+}
+
+const dbReason = (e: any) => String(e?.cause?.message || e?.cause?.code || e?.name || 'unknown error');
+
+type DeviceRow = typeof pushSubscriptions.$inferSelect;
+
+/**
+ * Send one payload to a list of stored devices.
+ *
+ * This runs inside ordinary requests (signing up, finishing an application), so it is bounded and
+ * never throws: see push-delivery.ts for the limits and for the rule about which devices are removed.
+ * Writing the outcome back costs two statements at most, whatever the number of devices.
+ */
+async function sendToDevices(rows: DeviceRow[], payload: PushPayload, audience: string): Promise<void> {
+  try {
+    // Most recently seen first. If the time limit cuts the batch short, it is the long-silent devices
+    // that go without.
+    const seen = (r: DeviceRow) => new Date(r.lastUsedAt || r.createdAt || 0).getTime();
+    const devices = [...rows].sort((a, b) => seen(b) - seen(a));
+    const pushData = JSON.stringify(enrichPayload(payload));
+
+    const batch = await deliverBatch(
+      devices,
+      (d) => webpush.sendNotification(
+        { endpoint: d.endpoint, keys: { p256dh: d.p256dh, auth: d.auth } },
+        pushData,
+        { TTL: 86400, timeout: PUSH_SEND_MS },
+      ),
+      { memory: keyMemory, mayJudgeKeys: MAY_JUDGE_KEYS },
+    );
+
+    // Housekeeping. Nobody is waiting on it, so it must not trip the breaker that pages depend on.
+    let removed = '';
+    const [used, retired] = await Promise.allSettled([
+      batch.deliveredIds.length > 0 && withDbTimeout(
+        db.update(pushSubscriptions).set({ lastUsedAt: new Date() }).where(inArray(pushSubscriptions.id, batch.deliveredIds)),
+        'push.used', 2000, { cosmetic: true }),
+      batch.retireIds.length > 0 && withDbTimeout(
+        db.delete(pushSubscriptions).where(inArray(pushSubscriptions.id, batch.retireIds)),
+        'push.retire', 2000, { cosmetic: true }),
+    ]);
+    if (batch.retireIds.length > 0) {
+      removed = retired.status === 'fulfilled'
+        ? '; ' + batch.retireIds.length + ' unreachable device(s) removed'
+        : '; removing ' + batch.retireIds.length + ' unreachable device(s) was not confirmed: ' + dbReason(retired.reason);
+    }
+    if (used.status === 'rejected') removed += '; last-used time not confirmed: ' + dbReason(used.reason);
+
+    const summary = batchSummary(batch);
+    if (summary || removed) console.warn('[push] ' + payload.type + ' to ' + audience + ': ' + (summary || batch.deliveredIds.length + ' reached') + removed);
+
+    if (batch.keyProblems.length > 0) {
+      console.error('[push] possible key problem: ' + batch.keyProblems.join(', ') + ' refused our key and has not accepted it since this server started. '
+        + (keyPairMatches()
+          ? 'The public and private keys belong together, so the likely cause is devices registered with an earlier key. They register again on their next visit.'
+          : 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY do not belong together. No device can be reached until that is corrected.'));
+    }
+  } catch (e: any) {
+    console.error('[push] sending to ' + audience + ' stopped early:', dbReason(e));
+  }
 }
 
 export type NotificationType = string;
@@ -205,9 +293,9 @@ export async function sendPushToAdmins(payload: PushPayload, excludeUserId?: str
       .catch((e: any) => console.error('[push] activity feed not recorded for', payload.type, '-', String(e?.cause?.message || e?.message || 'unknown error')));
   }
 
-  const vapidConfigured = !!(VAPID_PUBLIC && VAPID_PRIVATE);
+  const vapidConfigured = vapidReady;
   if (!vapidConfigured) {
-    console.warn('[push] VAPID keys not configured. Browser push skipped — in-app bell still works.');
+    console.warn('[push] VAPID keys missing or not accepted. Browser push skipped — in-app bell still works.');
   }
 
   try {
@@ -252,41 +340,14 @@ export async function sendPushToAdmins(payload: PushPayload, excludeUserId?: str
     if (!vapidConfigured) return;
 
     // Get push subscriptions for eligible users
-    const subs = await db.select()
-      .from(pushSubscriptions)
-      .where(inArray(pushSubscriptions.userId, eligibleIds));
-
+    const subs = await withDbTimeout(
+      db.select().from(pushSubscriptions).where(inArray(pushSubscriptions.userId, eligibleIds)),
+      'push.devices', 4000, { cosmetic: true });
     if (subs.length === 0) return;
 
-    const pushData = JSON.stringify(enrichPayload(payload));
-
-    // Send to all subscriptions in parallel
-    await Promise.allSettled(
-      subs.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-            pushData,
-            { TTL: 86400 }
-          );
-          await db.update(pushSubscriptions)
-            .set({ lastUsedAt: new Date() })
-            .where(eq(pushSubscriptions.id, sub.id));
-        } catch (err: any) {
-          // 410 Gone = subscription expired/revoked - clean it up
-          if (err.statusCode === 410 || err.statusCode === 404) {
-            await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
-          } else {
-            // EVERY OTHER FAILURE USED TO VANISH. A rejected payload, an auth error against the push
-            // service, a 5xx from the browser vendor: all discarded here, so push could stop
-            // delivering entirely and the only outward sign was that people stopped mentioning it.
-            console.error('[push] delivery refused by the push service (status ' + (err?.statusCode ?? 'none') + '):', err?.body || err?.message || 'unknown error');
-          }
-        }
-      })
-    );
-  } catch (err) {
-    console.error('[push] Failed to send push notifications:', err);
+    await sendToDevices(subs, payload, 'staff');
+  } catch (err: any) {
+    console.error('[push] notifying staff stopped early for', payload.type, '-', dbReason(err));
   }
 }
 
@@ -297,31 +358,15 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
   // Persist to in-app feed regardless of VAPID config so the bell still shows
   // activity even before push is wired.
   await persistNotifications([userId], payload);
-  if (!VAPID_PUBLIC || !VAPID_PRIVATE) return;
+  if (!vapidReady) return;
   try {
-    const subs = await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId));
+    const subs = await withDbTimeout(
+      db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId)),
+      'push.devices', 4000, { cosmetic: true });
     if (subs.length === 0) return;
-    const pushData = JSON.stringify(enrichPayload(payload));
-    await Promise.allSettled(
-      subs.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-            pushData, { TTL: 86400 }
-          );
-          await db.update(pushSubscriptions).set({ lastUsedAt: new Date() }).where(eq(pushSubscriptions.id, sub.id));
-        } catch (err: any) {
-          if (err.statusCode === 410 || err.statusCode === 404) {
-            await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
-          } else {
-            // Same silence as the admin fan-out above, on the single-recipient path.
-            console.error('[push] delivery to one user refused (status ' + (err?.statusCode ?? 'none') + '):', err?.body || err?.message || 'unknown error');
-          }
-        }
-      })
-    );
-  } catch (err) {
-    console.error('[push] sendPushToUser failed:', err);
+    await sendToDevices(subs, payload, 'one person');
+  } catch (err: any) {
+    console.error('[push] one person was not sent', payload.type, '-', dbReason(err));
   }
 }
 

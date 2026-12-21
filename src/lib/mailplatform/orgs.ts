@@ -6,14 +6,19 @@
 // the brief names multi-tenant SaaS as an explicit destination. Adding the column now costs a few
 // bytes a row; adding it later costs a weekend and a data-leak review.
 //
-// EduRankAI itself is org `edurankai`, created on first use. Existing single-tenant behaviour is
-// unchanged: callers that pass no org get that one.
+// EduRankAI itself is org `edurankai`, the HOME organization, created on first use. Existing
+// single-tenant behaviour is unchanged: callers that pass no org get that one.
+//
+// NOT THE SAME LIST AS /admin/mail/enterprise. That console reads `mailapi_orgs`, the developer API's
+// sending products, which is a different table. An organization shown there proves nothing about
+// whether the mp_ tables below exist on this database.
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { ensureMailPlatformSchema } from './schema';
 import { mailRoleForInternalUser } from './permissions';
 import type { Organization, OrganizationMember, OrgMemberRole, UUID } from './types';
+import { classifyMailReadError } from './access-notice';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const causeOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
@@ -44,42 +49,102 @@ function iso(v: any): string {
 // schema.ts about memoising a failure as a success.
 let defaultOrgIdCache: string | null = null;
 
+// ---------------------------------------------------------------------------
+// Reads that THROW. Everything that decides access uses these, because "could not be read" and "is not
+// there" lead to different answers and a function that returns null for both has already lost one.
+// ---------------------------------------------------------------------------
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function readHomeOrg(): Promise<Organization | null> {
+  const r = rows(await db.execute(sql`
+    SELECT * FROM mp_organizations WHERE lower(slug) = ${DEFAULT_ORG_SLUG} AND deleted_at IS NULL LIMIT 1`));
+  if (!r.length) return null;
+  defaultOrgIdCache = r[0].id;
+  return toOrg(r[0]);
+}
+
+async function readOrg(idOrSlug: string): Promise<Organization | null> {
+  const key = idOrSlug.trim();
+  const r = rows(await db.execute(
+    UUID_RE.test(key)
+      ? sql`SELECT * FROM mp_organizations WHERE id = ${key} AND deleted_at IS NULL LIMIT 1`
+      : sql`SELECT * FROM mp_organizations WHERE lower(slug) = ${key.toLowerCase()} AND deleted_at IS NULL LIMIT 1`,
+  ));
+  return r.length ? toOrg(r[0]) : null;
+}
+
+/** The oldest organization there is, active ones first. A fixed order, so it is the same one each time. */
+async function readOldestOrg(): Promise<Organization | null> {
+  const r = rows(await db.execute(sql`
+    SELECT * FROM mp_organizations WHERE deleted_at IS NULL
+    ORDER BY (status = 'active') DESC, created_at ASC, id ASC LIMIT 1`));
+  return r.length ? toOrg(r[0]) : null;
+}
+
+async function readMembership(orgId: UUID, userId: UUID): Promise<OrganizationMember | null> {
+  const r = rows(await db.execute(sql`
+    SELECT * FROM mp_organization_members
+    WHERE org_id = ${orgId} AND user_id = ${userId} AND deleted_at IS NULL LIMIT 1`));
+  return r.length ? toMember(r[0]) : null;
+}
+
+/** An organization this person was explicitly added to, active ones first, then the oldest membership. */
+async function readOwnOrg(userId: UUID): Promise<Organization | null> {
+  const r = rows(await db.execute(sql`
+    SELECT o.* FROM mp_organizations o
+    JOIN mp_organization_members m ON m.org_id = o.id
+    WHERE m.user_id = ${userId} AND m.deleted_at IS NULL AND o.deleted_at IS NULL
+    ORDER BY (o.status = 'active') DESC, m.created_at ASC, o.id ASC LIMIT 1`));
+  return r.length ? toOrg(r[0]) : null;
+}
+
+/** Create the home organization. A concurrent request may win the insert, so it is read back. */
+async function createHomeOrg(): Promise<Organization | null> {
+  const created = rows(await db.execute(sql`
+    INSERT INTO mp_organizations (slug, name, status)
+    VALUES (${DEFAULT_ORG_SLUG}, ${DEFAULT_ORG_NAME}, 'active')
+    ON CONFLICT DO NOTHING
+    RETURNING *`));
+  if (created.length) {
+    defaultOrgIdCache = created[0].id;
+    return toOrg(created[0]);
+  }
+  return readHomeOrg();
+}
+
 /**
- * The default organization, created if it does not exist.
+ * Run a read, and only when the tables turn out to be missing try to create them and run it again.
+ *
+ * THE SCHEMA CHECK USED TO COME FIRST AND ITS ANSWER DECIDED EVERYTHING. In production it cannot
+ * create anything, and ensureMailPlatformSchema() remembers "not applied" for the life of the process
+ * -- including when its one probe merely timed out, or when the tables exist but the version marker is
+ * an older number. Each of those refused every administrator. Asking the table itself is the question
+ * that matters, and it is asked again on every request.
+ */
+async function withMailTables<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (e: any) {
+    if (classifyMailReadError(e) !== 'not_set_up') throw e;
+    const schema = await ensureMailPlatformSchema();
+    if (!schema.ok) throw e;
+    return read();
+  }
+}
+
+/**
+ * The home organization, created if it does not exist.
+ *
+ * For machine callers that name no organization: a send, an older API key. A PERSON opening a screen
+ * goes through resolveSeat(), which will use another organization rather than create this one.
  *
  * Returns null rather than throwing when the database is unreachable, so a caller can render a
  * refusal that names the real problem instead of a stack trace.
  */
 export async function ensureDefaultOrg(): Promise<Organization | null> {
-  const schema = await ensureMailPlatformSchema();
-  if (!schema.ok) {
-    console.error('[mailplatform/orgs] schema not applied:', schema.error);
-    return null;
-  }
   try {
-    const existing = rows(await db.execute(sql`
-      SELECT * FROM mp_organizations WHERE lower(slug) = ${DEFAULT_ORG_SLUG} AND deleted_at IS NULL LIMIT 1`));
-    if (existing.length) {
-      defaultOrgIdCache = existing[0].id;
-      return toOrg(existing[0]);
-    }
-    const created = rows(await db.execute(sql`
-      INSERT INTO mp_organizations (slug, name, status)
-      VALUES (${DEFAULT_ORG_SLUG}, ${DEFAULT_ORG_NAME}, 'active')
-      ON CONFLICT DO NOTHING
-      RETURNING *`));
-    if (created.length) {
-      defaultOrgIdCache = created[0].id;
-      return toOrg(created[0]);
-    }
-    // A concurrent request won the insert. Read it back rather than reporting failure.
-    const raced = rows(await db.execute(sql`
-      SELECT * FROM mp_organizations WHERE lower(slug) = ${DEFAULT_ORG_SLUG} AND deleted_at IS NULL LIMIT 1`));
-    if (raced.length) {
-      defaultOrgIdCache = raced[0].id;
-      return toOrg(raced[0]);
-    }
-    return null;
+    return await withMailTables(async () => (await readHomeOrg()) || (await createHomeOrg()));
   } catch (e: any) {
     console.error('[mailplatform/orgs] ensureDefaultOrg failed -', causeOf(e));
     return null;
@@ -96,13 +161,7 @@ export async function defaultOrgId(): Promise<UUID | null> {
 export async function getOrg(idOrSlug: string): Promise<Organization | null> {
   if (!idOrSlug) return null;
   try {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug.trim());
-    const r = rows(await db.execute(
-      isUuid
-        ? sql`SELECT * FROM mp_organizations WHERE id = ${idOrSlug.trim()} AND deleted_at IS NULL LIMIT 1`
-        : sql`SELECT * FROM mp_organizations WHERE lower(slug) = ${idOrSlug.trim().toLowerCase()} AND deleted_at IS NULL LIMIT 1`,
-    ));
-    return r.length ? toOrg(r[0]) : null;
+    return await readOrg(idOrSlug);
   } catch (e: any) {
     console.error('[mailplatform/orgs] getOrg failed -', causeOf(e));
     return null;
@@ -160,43 +219,132 @@ function toMember(row: any): OrganizationMember {
   };
 }
 
-/** The membership row, or null. Does NOT fall back to an internal role — see resolveOrgRole(). */
+/** The membership row, or null. Does NOT fall back to an internal role — see decideOrgRole(). */
 export async function getMembership(orgId: UUID, userId: UUID): Promise<OrganizationMember | null> {
   if (!orgId || !userId) return null;
   try {
-    const r = rows(await db.execute(sql`
-      SELECT * FROM mp_organization_members
-      WHERE org_id = ${orgId} AND user_id = ${userId} AND deleted_at IS NULL LIMIT 1`));
-    return r.length ? toMember(r[0]) : null;
+    return await readMembership(orgId, userId);
   } catch (e: any) {
     console.error('[mailplatform/orgs] getMembership failed -', causeOf(e));
     return null;
   }
 }
 
+/** The signed-in account, as far as this module needs to know it. */
+export interface SeatUser {
+  id: string;
+  role?: string | null;
+  isActive?: boolean;
+}
+
 /**
- * The role this user holds in this organization.
+ * The role a person holds in one organization. PURE: every fact is passed in, so every rule is testable.
  *
  * Order matters and is deliberate:
  *   1. An explicit membership row always wins. If someone has been made an `analyst` of this
  *      tenant, an internal job title must not silently upgrade them.
- *   2. Only for the DEFAULT organization, and only when there is no membership row at all, an
+ *   2. Only for the HOME organization, and only when there is no membership row at all, an
  *      internal EduRankAI role is mapped through (admin -> admin, and so on). That is what lets the
- *      existing admin console keep working on day one without an invite step.
- *   3. Otherwise: no role. A user with no membership in another tenant is not a member of it, no
+ *      existing admin console keep working on day one without an invite step. Which roles are
+ *      internal is a short list in mailRoleForInternalUser(); an applicant, a partner or a teacher is
+ *      not on it and maps to nothing.
+ *   3. When there is NO home organization, the organization standing in for it admits a super
+ *      administrator, and nobody else. Staff are not members of it just because it is the only one.
+ *   4. Otherwise: no role. A user with no membership in another tenant is not a member of it, no
  *      matter what they are internally. This is the line that stops the mail platform from becoming
  *      a way for an EduRankAI employee to read a customer's mailbox.
  */
-export async function resolveOrgRole(
-  orgId: UUID,
-  user: { id: string; role?: string | null; isActive?: boolean } | null | undefined,
-): Promise<OrgMemberRole | null> {
-  if (!user?.id || !orgId) return null;
-  const membership = await getMembership(orgId, user.id);
-  if (membership) return membership.role;
-  const fallbackOrg = await defaultOrgId();
-  if (fallbackOrg && fallbackOrg === orgId) return mailRoleForInternalUser(user);
+export function decideOrgRole(input: {
+  user: SeatUser | null | undefined;
+  /** The role on this person's membership row in this organization, if there is one. */
+  membershipRole: OrgMemberRole | null;
+  /** This organization is EduRankAI itself. */
+  isHome: boolean;
+  /** There is no home organization, and this is the one used in its place. */
+  isStandIn: boolean;
+}): OrgMemberRole | null {
+  const { user, membershipRole, isHome, isStandIn } = input;
+  if (!user?.id || user.isActive === false) return null;
+  if (membershipRole) return membershipRole;
+  if (isHome) return mailRoleForInternalUser(user);
+  if (isStandIn && user.role === 'super_admin') return mailRoleForInternalUser(user);
   return null;
+}
+
+/** Where somebody sits in the mail platform, or which of three very different reasons they do not. */
+export type Seat =
+  | { state: 'ok'; org: Organization; role: OrgMemberRole }
+  /** Everything was read, and this person has no role. The only state that is about the person. */
+  | { state: 'no_role' }
+  /** The mp_ tables are not on this database. */
+  | { state: 'not_set_up'; error: string }
+  /** The question was not answered. Nothing is known about this person's role. */
+  | { state: 'unreadable'; error: string };
+
+/**
+ * Which organization is this person acting for, and as what?
+ *
+ * `requested` is an id or slug the caller asked for. It only ever selects: the role is decided the
+ * same way, so asking for an organization you do not belong to gets `no_role`.
+ *
+ * With nothing requested, in order: the home organization; for a super administrator with no home
+ * organization, the oldest one that exists; for anybody else, one they were added to. The home
+ * organization is created only when the table holds no organization at all.
+ *
+ * FAILS CLOSED. A membership row that could not be read refuses, because it might have said `analyst`
+ * to somebody whose job title would otherwise make them an administrator.
+ */
+export async function resolveSeat(user: SeatUser | null | undefined, requested?: string | null): Promise<Seat> {
+  if (!user?.id || user.isActive === false) return { state: 'no_role' };
+  try {
+    return await withMailTables(() => findSeat(user, (requested || '').trim()));
+  } catch (e: any) {
+    const error = causeOf(e);
+    console.error('[mailplatform/orgs] resolveSeat failed -', error);
+    return { state: classifyMailReadError(e), error };
+  }
+}
+
+async function findSeat(user: SeatUser, requested: string): Promise<Seat> {
+  const seatIn = async (org: Organization, isHome: boolean, isStandIn: boolean): Promise<Seat> => {
+    const membership = await readMembership(org.id, user.id);
+    const role = decideOrgRole({ user, membershipRole: membership?.role ?? null, isHome, isStandIn });
+    return role ? { state: 'ok', org, role } : { state: 'no_role' };
+  };
+
+  const home = await readHomeOrg();
+
+  if (requested) {
+    const target = await readOrg(requested);
+    if (!target) return { state: 'no_role' };
+    const standIn = !home && user.role === 'super_admin' ? await readOldestOrg() : null;
+    return seatIn(target, home?.id === target.id, standIn?.id === target.id);
+  }
+
+  if (home) {
+    const seat = await seatIn(home, true, false);
+    if (seat.state === 'ok') return seat;
+  }
+
+  const oldest = home || (await readOldestOrg());
+  if (!oldest) {
+    // An empty table. Somebody with no internal role must not be the one who creates the organization.
+    if (!decideOrgRole({ user, membershipRole: null, isHome: true, isStandIn: false })) return { state: 'no_role' };
+    const created = await createHomeOrg();
+    if (!created) throw new Error('The home organization could not be created.');
+    return seatIn(created, true, false);
+  }
+  if (!home && user.role === 'super_admin') return seatIn(oldest, false, true);
+
+  const own = await readOwnOrg(user.id);
+  return own ? seatIn(own, false, false) : { state: 'no_role' };
+}
+
+/** The role this user holds in this organization, or null. See resolveSeat() for why it was refused. */
+export async function resolveOrgRole(orgId: UUID, user: SeatUser | null | undefined): Promise<OrgMemberRole | null> {
+  if (!orgId) return null;
+  const seat = await resolveSeat(user, orgId);
+  return seat.state === 'ok' ? seat.role : null;
 }
 
 export async function addMember(input: {

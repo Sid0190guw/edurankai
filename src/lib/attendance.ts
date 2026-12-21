@@ -70,7 +70,7 @@ import { sql } from 'drizzle-orm';
 // write, and the sentences below are a better answer to it than a spinner.
 import { withDbTimeout, isDbUnavailable, DB_TRY_MS } from './db-timeout';
 import { ensureAttendanceSchema, ensureWorkingTimeSchema } from './attendance-schema';
-import { startWorkflow, resumeWorkflow, instanceForRecord, type WorkflowInstanceRow } from './workflow';
+import { startWorkflow, resumeWorkflow, instanceForRecord, instancesForRecords, type WorkflowInstanceRow } from './workflow';
 // FACE VERIFICATION IS AN OUTCOME THIS FILE RECORDS, NOT A CHECK IT PERFORMS. The comparison lives
 // in src/lib/attendance-verify.ts (which owns the descriptor and drops it) and its result arrives
 // here already decided, by the server, in a shape no request body can produce. This file never sees
@@ -345,6 +345,47 @@ export function computeDay(events: PunchEvent[]): DayTotals {
     onBreak: breakOpen !== null,
     open,
   };
+}
+
+/** What hr_attendance already holds for a day, as far as a correction needs to know it. */
+export interface RecordedDay {
+  clockIn: string | null;
+  clockOut: string | null;
+  breakMinutes: number;
+  hours: number;
+  status: string | null;
+}
+
+/**
+ * The day as it should read once an approved correction is written over what was recorded.
+ *
+ * PURE. A correction names only what was wrong, so everything it leaves out comes from the recorded
+ * day. That matters most for the commonest request there is, a forgotten check-out: the request holds
+ * one time, and the hours can only be worked out against the check-in that is already there. Working
+ * them out from the request alone gave nought, and the day stayed at nought hours after approval.
+ *
+ * THE STATUS IS KEPT WHEN THE REQUEST DOES NOT NAME ONE, so correcting the times of a day worked from
+ * home leaves it worked from home. A day recorded as absent, on leave or a holiday becomes present,
+ * because the approved times say the person worked.
+ */
+export function correctedDay(
+  recorded: RecordedDay | null,
+  asked: { clockIn: string | null; clockOut: string | null; status: string | null },
+): { clockIn: string | null; clockOut: string | null; hours: number; status: string } {
+  const clockIn = asked.clockIn || recorded?.clockIn || null;
+  const clockOut = asked.clockOut || recorded?.clockOut || null;
+  const timesAsked = !!(asked.clockIn || asked.clockOut);
+
+  let hours = recorded?.hours || 0;
+  if (timesAsked && clockIn && clockOut) {
+    const span = Math.round((Date.parse(clockOut) - Date.parse(clockIn)) / 60000);
+    if (isFinite(span) && span > 0) {
+      hours = minutesToHours(Math.max(0, Math.min(MAX_DAY_MINUTES, span - (recorded?.breakMinutes || 0))));
+    }
+  }
+
+  const kept = recorded?.status === 'wfh' ? 'wfh' : 'present';
+  return { clockIn, clockOut, hours, status: asked.status || kept };
 }
 
 /**
@@ -1123,10 +1164,11 @@ export async function punchesOn(employeeId: string, dateIso: string): Promise<Pu
  * Nothing would have looked wrong. The punch is in hr_clock_events, so the log is intact and the
  * next punch repairs the day — but the day in between is what payroll and the timesheet read.
  *
- * So the writer asks for the failure and refuses to write on one. Every display caller keeps the
- * old signature and the old behaviour.
+ * So the writer asks for the failure and refuses to write on one. The attendance and clock-out
+ * pages ask for it too: "Not checked in yet" is a statement about the person's day, and after a slow
+ * check-in it is the one sentence they came back to read.
  */
-async function punchesOnRead(
+export async function punchesOnRead(
   employeeId: string,
   dateIso: string,
 ): Promise<{ ok: true; punches: PunchEvent[] } | { ok: false; error: string }> {
@@ -1293,21 +1335,24 @@ export async function punch(
   }
 
   // THE DAY SO FAR IS WHAT THE NEXT PUNCH IS CHECKED AGAINST, so an unread day must not be read as
-  // an empty one. punchesOn() collapses a failed query to [], which is right for a screen that only
-  // displays the day and wrong here: an empty day makes punchRefusal() approve a second clock_in
-  // against a shift already running. On a timeout we therefore refuse rather than guess.
-  let existing: PunchEvent[];
+  // an empty one. punchesOn() collapses a failed query to [], and an empty day makes punchRefusal()
+  // approve a second clock_in against a shift already running, or refuse a break with "check in
+  // first". So this keeps the failure, and refuses rather than guesses.
+  let soFar: Awaited<ReturnType<typeof punchesOnRead>>;
   try {
-    existing = await withDbTimeout(punchesOn(employeeId, day), 'attendance.punch.daySoFar', DB_TRY_MS);
+    soFar = await withDbTimeout(punchesOnRead(employeeId, day), 'attendance.punch.daySoFar', DB_TRY_MS);
   } catch (e: any) {
     logFail('punch.daySoFar', e);
+    soFar = { ok: false, error: 'The day could not be read back.' };
+  }
+  if (!soFar.ok) {
     return {
       ok: false,
       error: 'We could not read today\'s punches, so we will not record a punch we cannot check '
         + 'against the day so far. Nothing has changed — try again in a moment.',
     };
   }
-  const before = computeDay(existing);
+  const before = computeDay(soFar.punches);
   const refusal = punchRefusal(kind, before);
   if (refusal) return { ok: false, error: refusal, totals: before };
 
@@ -1681,23 +1726,53 @@ export interface CorrectionRequest {
    * showing a blank state that reads as "waiting".
    */
   workflow: WorkflowInstanceRow | null;
+  /** The approval could not be read, so `workflow` being null says nothing. */
+  approvalUnread: boolean;
 }
 
-function mapCorrection(row: any, wf: WorkflowInstanceRow | null): CorrectionRequest {
+/**
+ * REQUESTS FILED BEFORE THIS FIX HOLD THE WRONG INSTANT, and this is how they are told apart.
+ *
+ * The typed time was cast in a UTC session, so 09:00 in India was stored as 09:00 UTC, five and a half
+ * hours late. The requests are still good: the time the person typed is recoverable exactly, by reading
+ * the stored instant as a UTC wall clock. Without this, approving one of them now would write a
+ * check-out of 23:30 against a real check-in and turn a nine-hour day into fourteen and a half.
+ *
+ * The old INSERT left created_at to the database, which keeps fractions of a second. The corrected one
+ * writes whole seconds. The date bounds the rule, so it can never touch anything written later. There
+ * are no parameters, because this text is shared by more than one statement.
+ */
+const TYPED_AS_UTC = sql.raw(
+  "(c.created_at < '2027-01-01T00:00:00Z'::timestamptz AND c.created_at <> date_trunc('second', c.created_at))",
+);
+/** How far the working zone is ahead of UTC. India keeps no summer time, so it is one number. */
+const ZONE_AHEAD_MS = 330 * 60 * 1000;
+
+function mapCorrection(
+  row: any,
+  wf: WorkflowInstanceRow | null,
+  approvalUnread = false,
+): CorrectionRequest {
+  const asked = (v: any): string | null => {
+    if (!v) return null;
+    const ms = new Date(v).getTime();
+    return new Date(row?.typed_as_utc === true ? ms - ZONE_AHEAD_MS : ms).toISOString();
+  };
   return {
     id: String(row?.id ?? ''),
     employeeId: String(row?.employee_id ?? ''),
     employeeName: row?.employee_name ? String(row.employee_name) : null,
     workDate: row?.work_date ? String(row.work_date).slice(0, 10) : '',
     requestedStatus: row?.requested_status ? String(row.requested_status) : null,
-    requestedClockIn: row?.requested_clock_in ? new Date(row.requested_clock_in).toISOString() : null,
-    requestedClockOut: row?.requested_clock_out ? new Date(row.requested_clock_out).toISOString() : null,
+    requestedClockIn: asked(row?.requested_clock_in),
+    requestedClockOut: asked(row?.requested_clock_out),
     reason: String(row?.reason ?? ''),
     requestedByUserId: row?.requested_by_user_id ? String(row.requested_by_user_id) : null,
     appliedAt: row?.applied_at ? new Date(row.applied_at).toISOString() : null,
     withdrawnAt: row?.withdrawn_at ? new Date(row.withdrawn_at).toISOString() : null,
     createdAt: row?.created_at ? new Date(row.created_at).toISOString() : null,
     workflow: wf,
+    approvalUnread,
   };
 }
 
@@ -1774,8 +1849,11 @@ export async function requestCorrection(input: RequestCorrectionInput): Promise<
     return { ok: false, error: 'Say what should change: a status, a check-in time, or a check-out time.' };
   }
 
-  const inIso = inMin === null ? null : workDate + 'T' + minuteToHm(inMin) + ':00';
-  const outIso = outMin === null ? null : workDate + 'T' + minuteToHm(outMin) + ':00';
+  // A CLOCK TIME SOMEBODY TYPED IS A TIME IN THE WORKING ZONE, and it is converted there, in the
+  // INSERT. These were cast straight to timestamptz, which reads them in the database session's zone.
+  // That is UTC, so a person who asked for 09:00 was recorded, once approved, as arriving at 14:30.
+  const inLocal = inMin === null ? null : workDate + ' ' + minuteToHm(inMin) + ':00';
+  const outLocal = outMin === null ? null : workDate + ' ' + minuteToHm(outMin) + ':00';
   const by = isUuid(input?.requestedByUserId) ? String(input.requestedByUserId) : null;
 
   let correctionId = '';
@@ -1784,10 +1862,12 @@ export async function requestCorrection(input: RequestCorrectionInput): Promise<
     const r = await db.execute(sql`
       INSERT INTO hr_attendance_corrections
         (employee_id, work_date, requested_status, requested_clock_in, requested_clock_out,
-         reason, requested_by_user_id)
+         reason, requested_by_user_id, created_at)
       VALUES
         (${employeeId}::uuid, ${workDate}::date, ${status},
-         ${inIso}::timestamptz, ${outIso}::timestamptz, ${reason}, ${by}::uuid)
+         (${inLocal}::timestamp AT TIME ZONE ${ATTENDANCE_TIME_ZONE}),
+         (${outLocal}::timestamp AT TIME ZONE ${ATTENDANCE_TIME_ZONE}), ${reason}, ${by}::uuid,
+         date_trunc('second', NOW()))
       RETURNING id`);
     const list = rows(r);
     if (!list.length) {
@@ -1819,7 +1899,7 @@ export async function requestCorrection(input: RequestCorrectionInput): Promise<
       error:
         'Your correction was saved but it could not be sent for approval: ' +
         (started.error || 'the approval engine did not say why') +
-        '. Nothing is lost — tell HR and it can be sent again.',
+        '. Nothing is lost: it is in your requests below, with a button to send it again.',
     };
   }
 
@@ -1833,29 +1913,106 @@ export async function requestCorrection(input: RequestCorrectionInput): Promise<
   };
 }
 
+/** The approvals of several requests, or null when they could not be read. */
+async function approvalsFor(ids: string[]): Promise<Map<string, WorkflowInstanceRow> | null> {
+  try {
+    return await instancesForRecords('attendance', ids);
+  } catch (e: any) {
+    logFail('approvalsFor', e);
+    return null;
+  }
+}
+
+/**
+ * Send a request again that nobody is looking at.
+ *
+ * TWO WAYS A REQUEST ENDS UP LIKE THAT. The approval stopped because no manager was recorded for the
+ * person who asked, or it was never started because the database failed between the two writes. Both
+ * used to be the end of the road: nothing restarted a stopped approval, the page offered no button,
+ * and the only way forward was to file the same day a second time.
+ *
+ * It decides nothing. It asks for the route again and either reaches the person the graph names or
+ * comes back with the engine's own sentence saying which relationship is missing.
+ */
+export async function resendCorrection(
+  correctionId: string,
+  employeeId: string,
+  userId?: string | null,
+): Promise<CorrectionResult> {
+  if (!isUuid(correctionId) || !isUuid(employeeId)) {
+    return { ok: false, error: 'That is not a correction request.' };
+  }
+  const by = isUuid(userId) ? String(userId) : null;
+  const correction = await correctionById(correctionId);
+  // Somebody else's request gets the same answer as one that does not exist.
+  if (!correction || correction.employeeId !== employeeId) {
+    return { ok: false, error: 'That request could not be found just now. Try again in a moment.' };
+  }
+  if (correction.withdrawnAt) return { ok: false, error: 'That request was withdrawn.' };
+  if (correction.appliedAt) return { ok: true, changed: false, correctionId, state: 'approved' };
+
+  // Idempotent on the record: an approval that already exists comes back as it is.
+  const started = await startWorkflow({
+    domain: 'attendance',
+    recordId: correctionId,
+    subjectEmployeeId: employeeId,
+    requestedByUserId: by,
+    createdByUserId: by,
+    summary: 'Attendance correction for ' + correction.workDate
+      + (correction.requestedStatus ? ', asked to be recorded as ' + correction.requestedStatus : ''),
+  });
+  if (!started.ok || !started.instanceId) {
+    return { ok: false, correctionId, error: started.error || 'It could not be sent for approval just now. Try again in a moment.' };
+  }
+  // Stopped a moment ago, or stopped earlier: only the second is worth asking about again.
+  if (started.state !== 'halted' || started.changed) {
+    return {
+      ok: true, changed: !!started.changed, correctionId,
+      instanceId: started.instanceId, state: started.state, haltReason: started.haltReason ?? null,
+    };
+  }
+  const resumed = await resumeWorkflow(started.instanceId, { id: by });
+  if (!resumed.ok && !resumed.haltReason) {
+    return { ok: false, correctionId, error: resumed.error || 'It could not be sent for approval just now. Try again in a moment.' };
+  }
+  return {
+    ok: true, changed: resumed.ok, correctionId, instanceId: started.instanceId,
+    state: resumed.ok ? resumed.state : 'halted',
+    haltReason: resumed.ok ? null : resumed.haltReason,
+  };
+}
+
 /** Correction requests for one employee, newest day first, each with its approval state. */
 export async function correctionsFor(employeeId: string, limit = 30): Promise<CorrectionRequest[]> {
-  if (!isUuid(employeeId)) return [];
+  return (await correctionsForRead(employeeId, limit)).list;
+}
+
+/** The same, keeping "could not be read" apart from "none", so a screen never claims the second. */
+export async function correctionsForRead(
+  employeeId: string,
+  limit = 30,
+): Promise<{ ok: boolean; list: CorrectionRequest[] }> {
+  if (!isUuid(employeeId)) return { ok: true, list: [] };
   const n = Math.min(Math.max(Number(limit) || 30, 1), LIST_LIMIT);
   try {
     await ensureAttendanceSchema();
     const r = await db.execute(sql`
-      SELECT c.*, e.full_name AS employee_name
+      SELECT c.*, e.full_name AS employee_name, ${TYPED_AS_UTC} AS typed_as_utc
         FROM hr_attendance_corrections c
         LEFT JOIN hr_employees e ON e.id = c.employee_id
        WHERE c.employee_id = ${employeeId}::uuid
        ORDER BY c.work_date DESC, c.created_at DESC
        LIMIT ${n}`);
     const list = rows(r);
-    const out: CorrectionRequest[] = [];
-    for (const row of list) {
-      const wf = await instanceForRecord('attendance', String(row.id));
-      out.push(mapCorrection(row, wf));
-    }
-    return out;
+    // The requests are worth showing without their approvals, as long as the screen says so.
+    const flows = await approvalsFor(list.map((row) => String(row.id)));
+    return {
+      ok: true,
+      list: list.map((row) => mapCorrection(row, flows?.get(String(row.id)) ?? null, flows === null)),
+    };
   } catch (e: any) {
     logFail('correctionsFor', e);
-    return [];
+    return { ok: false, list: [] };
   }
 }
 
@@ -1865,15 +2022,15 @@ export async function correctionById(correctionId: string): Promise<CorrectionRe
   try {
     await ensureAttendanceSchema();
     const r = await db.execute(sql`
-      SELECT c.*, e.full_name AS employee_name
+      SELECT c.*, e.full_name AS employee_name, ${TYPED_AS_UTC} AS typed_as_utc
         FROM hr_attendance_corrections c
         LEFT JOIN hr_employees e ON e.id = c.employee_id
        WHERE c.id = ${correctionId}::uuid
        LIMIT 1`);
     const list = rows(r);
     if (!list.length) return null;
-    const wf = await instanceForRecord('attendance', correctionId);
-    return mapCorrection(list[0], wf);
+    const flows = await approvalsFor([correctionId]);
+    return mapCorrection(list[0], flows?.get(correctionId) ?? null, flows === null);
   } catch (e: any) {
     logFail('correctionById', e);
     return null;
@@ -1921,9 +2078,22 @@ export async function applyCorrection(correctionId: string): Promise<WriteResult
   if (!isUuid(correctionId)) return { ok: false, error: 'That is not a correction request.' };
 
   const correction = await correctionById(correctionId);
-  if (!correction) return { ok: false, error: 'That correction request no longer exists.' };
+  if (!correction) {
+    // Null is both "no such row" and "could not be read", and a person who has just approved it
+    // should not be told it does not exist.
+    return {
+      ok: false,
+      error: 'The request could not be read just now, so the day was not changed. It is updated the next time the corrections page opens.',
+    };
+  }
   if (correction.appliedAt) return { ok: true, id: correctionId, changed: false };
   if (correction.withdrawnAt) return { ok: false, error: 'That request was withdrawn.' };
+  if (correction.approvalUnread) {
+    return {
+      ok: false,
+      error: 'The approval could not be read just now, so the day was not changed. It is updated the next time the corrections page opens.',
+    };
+  }
   if (!correction.workflow) {
     return { ok: false, error: 'That request has no approval attached, so there is nothing to apply.' };
   }
@@ -1934,30 +2104,48 @@ export async function applyCorrection(correctionId: string): Promise<WriteResult
     };
   }
 
-  const totals = computeDay([
-    ...(correction.requestedClockIn ? [{ kind: 'clock_in', at: correction.requestedClockIn }] : []),
-    ...(correction.requestedClockOut ? [{ kind: 'clock_out', at: correction.requestedClockOut }] : []),
-  ]);
-  const hours = minutesToHours(totals.workedMinutes);
-  const status = correction.requestedStatus || 'present';
   const note = 'Corrected on approval: ' + correction.reason.slice(0, 200);
 
   try {
     await ensureAttendanceSchema();
+    // READ FIRST, BECAUSE A CORRECTION NAMES ONLY WHAT WAS WRONG. See correctedDay(). A failed read
+    // goes to the catch and writes nothing: the request stays approved and is applied on the next load.
+    const recordedRows = rows(await db.execute(sql`
+      SELECT clock_in, clock_out, break_minutes, work_hours, status
+        FROM hr_attendance
+       WHERE employee_id = ${correction.employeeId}::uuid AND date = ${correction.workDate}::date
+       LIMIT 1`));
+    const was = recordedRows.length ? recordedRows[0] : null;
+    const iso = (v: any) => (v ? new Date(v).toISOString() : null);
+    const day = correctedDay(
+      was
+        ? {
+            clockIn: iso(was.clock_in),
+            clockOut: iso(was.clock_out),
+            breakMinutes: Number(was.break_minutes) || 0,
+            hours: Number(was.work_hours) || 0,
+            status: was.status ? String(was.status) : null,
+          }
+        : null,
+      {
+        clockIn: correction.requestedClockIn,
+        clockOut: correction.requestedClockOut,
+        status: correction.requestedStatus,
+      },
+    );
     // COALESCE on the time columns so a correction that only changes the STATUS does not erase a
-    // real punch, and one that only changes the times does not erase a status somebody set.
+    // real punch recorded between the read above and this write.
     await db.execute(sql`
       INSERT INTO hr_attendance
         (employee_id, date, clock_in, clock_out, work_hours, status, work_mode, notes, source)
       VALUES
         (${correction.employeeId}::uuid, ${correction.workDate}::date,
          ${correction.requestedClockIn}::timestamptz, ${correction.requestedClockOut}::timestamptz,
-         ${hours}, ${status}, 'remote', ${note}, 'correction')
+         ${day.hours}, ${day.status}, 'remote', ${note}, 'correction')
       ON CONFLICT (employee_id, date) DO UPDATE
         SET clock_in   = COALESCE(EXCLUDED.clock_in, hr_attendance.clock_in),
             clock_out  = COALESCE(EXCLUDED.clock_out, hr_attendance.clock_out),
-            work_hours = CASE WHEN EXCLUDED.work_hours > 0 THEN EXCLUDED.work_hours
-                              ELSE hr_attendance.work_hours END,
+            work_hours = EXCLUDED.work_hours,
             status     = EXCLUDED.status,
             notes      = EXCLUDED.notes,
             source     = 'correction'`);
@@ -2194,7 +2382,11 @@ export async function dayAgainstShift(employeeId: string, dateIso: string): Prom
     await ensureAttendanceSchema();
     await ensureWorkingTimeSchema();
 
-    const totals = computeDay(await punchesOn(employeeId, dateIso));
+    // Null is "could not be read", which every caller already says in words. An empty day here would
+    // tell somebody claiming overtime that they had not worked.
+    const read = await punchesOnRead(employeeId, dateIso);
+    if (!read.ok) return null;
+    const totals = computeDay(read.punches);
     const shift = await shiftOn(employeeId, dateIso);
     const wd = isoWeekday(dateIso) || 0;
     const departmentId = await departmentOf(employeeId);

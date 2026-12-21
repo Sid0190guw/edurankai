@@ -9,7 +9,8 @@
 // every store call scopes to `principal.orgId`. A route that accepted `?org=` and passed it through
 // would be a tenant boundary made of a query string.
 
-import { platformAuth } from '../adapters/auth-platform';
+import { resolveMailAccess } from '../adapters/auth-platform';
+import { accessNotice } from '../access-notice';
 import type { MailPermission, Principal } from '../types';
 import type { Ctx } from './store';
 
@@ -18,15 +19,6 @@ export function json(data: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
-}
-
-export async function principalFor(request: Request, locals: unknown): Promise<Principal | null> {
-  try {
-    return await platformAuth().authenticate({ request, locals });
-  } catch (e: any) {
-    console.error('[mailplatform/domains] authentication failed -', String(e?.cause?.message || e?.message || e));
-    return null;
-  }
 }
 
 export type Guarded = { ok: true; ctx: Ctx } | { ok: false; response: Response };
@@ -39,10 +31,21 @@ export type Guarded = { ok: true; ctx: Ctx } | { ok: false; response: Response }
  * debugging an integration at two in the morning.
  */
 export async function guard(request: Request, locals: unknown, permission: MailPermission): Promise<Guarded> {
-  const principal = await principalFor(request, locals);
-  if (!principal) {
+  const access = await resolveMailAccess({ request, locals });
+  if (access.state === 'anonymous') {
     return { ok: false, response: json({ ok: false, error: 'Not signed in.', code: 'unauthenticated' }, 401) };
   }
+  if (access.state !== 'ok') {
+    // "Not signed in" was the answer here too, to people who were. The reason goes to the log and not
+    // to the caller, because it can carry the database's own words.
+    const known = access.state === 'no_role';
+    if (access.state !== 'no_role') console.error('[mailplatform/domains] access not decided -', access.error);
+    return {
+      ok: false,
+      response: json({ ok: false, error: accessNotice(access).title, code: access.state }, known ? 403 : 503),
+    };
+  }
+  const principal = access.principal;
   const { can } = await import('../permissions');
   if (!can(principal, permission)) {
     return { ok: false, response: json({ ok: false, error: 'You do not have permission to do this.', code: 'insufficient_permission' }, 403) };

@@ -9,9 +9,11 @@
 // Everything shown is decided in this frontmatter. The markup maps over arrays and reads strings —
 // no Record indexed inside JSX, and no arrow characters in JSX text, both of which break parsing.
 import AdminLayout from '@/layouts/AdminLayout.astro';
-import { platformAuth } from '@/lib/mailplatform/adapters/auth-platform';
+import MailNoticeBox from './_MailNotice.astro';
+import { resolveMailAccess } from '@/lib/mailplatform/adapters/auth-platform';
+import { accessNotice, loadNotice, type MailNotice } from '@/lib/mailplatform/access-notice';
 import { domainView, WIZARD_STEPS } from '@/lib/mailplatform/domains/service';
-import { listAudit } from '@/lib/mailplatform/domains/store';
+import { listAudit, readDomain } from '@/lib/mailplatform/domains/store';
 import { can } from '@/lib/mailplatform/permissions';
 import { quotedTxt } from '@/lib/mailplatform/domains/dkim';
 
@@ -22,20 +24,27 @@ if (user.role === 'applicant') return Astro.redirect('/portal');
 const causeOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
 const domainId = String(Astro.params.id || '');
 
-const principal = await platformAuth().authenticate({ request: Astro.request, locals: Astro.locals });
+const access = await resolveMailAccess({ request: Astro.request, locals: Astro.locals });
+const principal = access.state === 'ok' ? access.principal : null;
+const orgName = access.state === 'ok' ? access.orgName : null;
+const refusal = access.state === 'ok' ? null : accessNotice(access);
 const mayRead = can(principal, 'domains.read');
 const mayManage = can(principal, 'domains.manage');
 
 let view: Awaited<ReturnType<typeof domainView>> = null;
-let loadError = '';
+let loadError: MailNotice | null = null;
 let auditRows: any[] = [];
 if (principal && mayRead) {
   try {
-    view = await domainView({ principal }, domainId);
+    // readDomain() throws when the read fails; domainView() answers null for that and for "no such
+    // domain" alike. Asking first is what lets this page say which one it is.
+    const exists = await readDomain(principal.orgId, domainId);
+    if (exists) view = await domainView({ principal }, domainId);
+    if (exists && !view) loadError = loadNotice('This domain', new Error('The second read of this domain failed.'));
     if (view) auditRows = await listAudit(principal.orgId, domainId, 15);
   } catch (e: any) {
-    loadError = causeOf(e);
-    console.error('[admin/mail/domains/:id] load failed -', loadError);
+    loadError = loadNotice('This domain', e);
+    console.error('[admin/mail/domains/:id] load failed -', causeOf(e));
   }
 }
 
@@ -127,21 +136,20 @@ const pageTitle = d ? d.domain : 'Domain';
       <div class="admin-page-eyebrow"><a href="/admin/mail/domains" style="color:#8a8a94;text-decoration:none;">Mail / Domains</a></div>
       <h1 class="admin-page-title" style="font-family:'Geist Mono',monospace;">{pageTitle}</h1>
       {view && <p class="admin-page-sub">{view.stepReason}</p>}
+      {orgName && <p class="admin-page-sub">Organization: <strong>{orgName}</strong></p>}
     </div>
   </div>
 
-  {!principal && (
+  {refusal && <MailNoticeBox notice={refusal} />}
+
+  {principal && !mayRead && (
     <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;">
-      <p style="font-size:12.5px;color:#fca5a5;margin:0;font-weight:700;">This account is not a member of a mail organization.</p>
+      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">Your role does not let you view domains.</p>
+      <p style="font-size:12px;color:#d8d8de;margin:0;line-height:1.6;">Ask the super administrator to change your role. They can do it from Mail, then Tenants and teams.</p>
     </div>
   )}
 
-  {principal && loadError && (
-    <div style="background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:14px 16px;">
-      <p style="font-size:12.5px;font-weight:700;color:#fca5a5;margin:0 0 4px;">This domain could not be read.</p>
-      <p style="font-size:11.5px;color:#fca5a5;margin:0;font-family:'Geist Mono',monospace;">{loadError}</p>
-    </div>
-  )}
+  {loadError && <MailNoticeBox notice={loadError} />}
 
   {principal && mayRead && !view && !loadError && (
     <div class="admin-card">

@@ -156,7 +156,7 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
     } catch (_) { /* the module itself logs the reason */ }
     if (opts.waiverGranted) {
       const orderId = 'WAIVER-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-      const notes = JSON.stringify({ waiver: true, waiverReason: opts.waiverReason || 'Application fee waived' });
+      const notes = JSON.stringify({ waiver: true, waiverReason: opts.waiverReason || 'Application fee waived', breakdown: { baseInrPaise: 0, offerDiscountPaise: 0, netInrPaise: 0 } });
       await db.execute(sql`
         INSERT INTO payments (order_id, amount_paise, currency, status, purpose, reference_type, reference_id, user_id, email, notes)
         VALUES (${orderId}, 0, 'INR', 'paid', 'application_fee_waived', 'application', ${newId}, ${userIdSafe}, ${d.email || intent.email || null}, ${notes}::jsonb)
@@ -175,7 +175,7 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
         education, field_of_study, institution, experience_band, experience_description,
         duolingo_score, duolingo_screenshot_url, tech_skills,
         why_era, why_role, why_ai_edu, intersection, ambitious,
-        ethics_experience, ethics_ideal, availability, engagement_type, remote_comfort,
+        ethics_experience, ethics_ideal, availability, engagement_type_pref, remote_comfort,
         compensation, source, status, raw_submission, ip_address, user_agent,
         fee_paid, fee_paid_at, fee_waiver_granted, fee_waiver_reason
       ) VALUES (
@@ -187,7 +187,7 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
         ${d.education || null}, ${d.fieldOfStudy || null}, ${d.institution || null}, ${d.experienceBand || null}, ${d.experienceDescription || null},
         ${d.duolingoScore || null}, ${d.duolingoScreenshotUrl || null}, ${JSON.stringify(d.techSkills || {})}::jsonb,
         ${d.whyERA || null}, ${d.whyRole || null}, ${d.whyAIEdu || null}, ${d.intersection || null}, ${d.ambitious || null},
-        ${d.ethicsExperience || null}, ${d.ethicsIdeal || null}, ${d.availability || null}, ${d.engagementType || null}, ${d.remoteComfort || null},
+        ${d.ethicsExperience || null}, ${d.ethicsIdeal || null}, ${d.availability || null}, ${cut(d.engagementType, 100)}, ${cut(d.remoteComfort, 100)},
         ${d.compensation || null}, ${d.source || null}, 'submitted', ${JSON.stringify(d.rawSubmission || {})}::jsonb,
         ${d.ipAddress || null}, ${d.userAgent || null},
         ${opts.paid}, ${opts.paid || opts.waiverGranted ? sql`NOW()` : sql`NULL`},
@@ -195,20 +195,10 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
       ) RETURNING id
     `));
     const newId = ins[0]?.id as string | undefined;
-    if (newId) {
-      await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
-      // A waived application still gets a receipt: record a 0-value "paid" row
-      // flagged as a waiver so /receipt/[order] can render it and say so.
-      if (opts.waiverGranted) {
-        const orderId = 'WAIVER-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-        const notes = JSON.stringify({ waiver: true, waiverReason: opts.waiverReason || 'Application fee waived', breakdown: { baseInrPaise: 0, offerDiscountPaise: 0, netInrPaise: 0 } }).replace(/'/g, "''");
-        await db.execute(sql`
-          INSERT INTO payments (order_id, amount_paise, currency, status, purpose, reference_type, reference_id, user_id, email, notes)
-          VALUES (${orderId}, 0, 'INR', 'paid', 'application_fee_waived', 'application', ${newId}, ${intent.user_id}, ${d.email || intent.email || ''}, ${sql.raw("'" + notes + "'::jsonb")})
-        `).catch(() => {});
-      }
-    }
-    return newId || null;
+    // The same closing work as the two fallbacks below: drop the intent, spend the invitation, write
+    // the 0-value receipt. This path had its own copy without the invitation step, which went unseen
+    // because this insert named a column that does not exist and always fell through to a fallback.
+    return newId ? await finalise(newId) : null;
   } catch (e: any) {
     _lastError = String(e?.cause?.message || e?.message || e || 'unknown error').slice(0, 300);
     // FALLBACK 1 (minimal): mirrors payment-effects. `level` is dropped on purpose —

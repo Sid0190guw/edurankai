@@ -14,7 +14,8 @@
 // while something is broken.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,10 +46,32 @@ let passed = 0;
 let failedFiles = [];
 let totalAssertions = 0;
 
-for (const f of suites) {
+// Each suite is its own process and shares nothing with the others, so several run at once. Half the
+// processors, because the other checks usually run beside this one. A suite whose process never ends
+// is stopped and reported as a failure, not waited for.
+const AT_ONCE = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
+const LIMIT_MS = 120_000;
+const TSX = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+function run(file) {
+  return new Promise((resolve) => {
+    let out = '';
+    let late = false;
+    const child = spawn(process.execPath, [TSX, file], { cwd: ROOT, windowsHide: true });
+    const timer = setTimeout(() => { late = true; child.kill(); }, LIMIT_MS);
+    child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+    child.stderr.setEncoding('utf8').on('data', (d) => { out += d; });
+    child.on('error', (e) => { out += String(e?.message || e); });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status: late ? 1 : status, out: late ? out + `\nstopped after ${LIMIT_MS / 1000} seconds` : out });
+    });
+  });
+}
+
+function report(f, r) {
   const rel = relative(ROOT, f).split('\\').join('/');
-  const r = spawnSync('npx', ['tsx', f], { encoding: 'utf8', shell: process.platform === 'win32' });
-  const out = (r.stdout || '') + (r.stderr || '');
+  const out = r.out;
 
   // The shim's own summary line is the source of truth for counts.
   const m = out.match(/(\d+) passed, (\d+) failed/);
@@ -67,6 +90,17 @@ for (const f of suites) {
     console.log(tail.split('\n').map((l) => '        ' + l).join('\n'));
   }
 }
+
+const results = new Array(suites.length);
+let next = 0;
+await Promise.all(Array.from({ length: Math.min(AT_ONCE, suites.length) }, async () => {
+  while (next < suites.length) {
+    const i = next++;
+    results[i] = await run(suites[i]);
+  }
+}));
+// Reported in file order, so two runs can be compared line by line.
+suites.forEach((f, i) => report(f, results[i]));
 
 console.log(`\n${passed}/${suites.length} shim suites passed, ${totalAssertions} assertions`);
 if (failedFiles.length > 0) {

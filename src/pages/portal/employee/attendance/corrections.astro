@@ -55,8 +55,9 @@ import { composeWorkspace } from '@/lib/workforce/composer';
 import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
 import {
   requestCorrection,
+  resendCorrection,
   withdrawCorrection,
-  correctionsFor,
+  correctionsForRead,
   correctionById,
   applyApprovedCorrections,
   applyCorrection,
@@ -159,13 +160,20 @@ if (Astro.request.method === 'POST') {
         requestedByUserId: String(user.id),
       });
       if (res.ok) {
-        flash = 'Your correction has been sent for approval.';
         // The engine halted it because routing could not name anybody. Its sentence is shown as it
         // is, rather than being softened into "pending" — which would be a lie about who is looking.
+        // It is shown INSTEAD of "sent", not under it: nothing was sent to anybody.
         if (res.state === 'halted') halted = res.haltReason || 'Routing could not name an approver.';
+        else flash = 'Your correction has been sent for approval.';
       } else {
         flashError = res.error || 'That could not be sent.';
       }
+    } else if (action === 'resend' && employeeId) {
+      const res = await resendCorrection(String(form.get('correction_id') || ''), employeeId, String(user.id));
+      if (!res.ok) flashError = res.error || 'That could not be sent.';
+      else if (res.state === 'halted') halted = res.haltReason || 'Routing could not name an approver.';
+      else if (res.state === 'pending') flash = 'Your correction has been sent for approval.';
+      else flash = 'That request has already been decided.';
     } else if (action === 'withdraw' && employeeId) {
       const correctionId = String(form.get('correction_id') || '');
       const res = await withdrawCorrection(correctionId, employeeId);
@@ -226,7 +234,14 @@ if (Astro.request.method === 'POST') {
 if (employeeId) await applyApprovedCorrections(employeeId);
 
 const now = await attendanceToday();
-const mine = employeeId ? await correctionsFor(employeeId) : [];
+const mineRead = employeeId ? await correctionsForRead(employeeId) : { ok: true, list: [] };
+const mine = mineRead.list;
+
+/** Saved, but with nobody: the approval stopped, or it was never started. */
+function withNobody(c: any): boolean {
+  if (c.withdrawnAt || c.appliedAt || c.approvalUnread) return false;
+  return !c.workflow || c.workflow.state === 'halted';
+}
 
 // WHAT IS WAITING ON THIS PERSON. pendingForApprover returns ROUTED AND DELEGATED steps only — a
 // standing capability does not put every request in the company on somebody's personal list, and
@@ -286,9 +301,9 @@ try {
     {flash && <p class="ok">{flash}</p>}
     {halted && (
       <p class="notice">
-        Your request was saved and it is not waiting on anybody yet: {halted} Once that relationship
-        is recorded on the organization graph, the request carries on from where it stopped. Nothing
-        was approved and nothing was guessed.
+        Your request is saved, but nobody has it yet: {halted} Ask HR to record your reporting
+        manager, then press "Send again" beside the request below. Nothing was approved and nothing
+        was guessed.
       </p>
     )}
     {flashError && <p class="bad">{flashError}</p>}
@@ -339,7 +354,7 @@ try {
         <h2>Ask for a correction</h2>
         <p>
           It goes to your reporting manager, resolved from the organization graph. You can ask about
-          a day in the last {CORRECTION_WINDOW_DAYS} days.
+          a day in the last {CORRECTION_WINDOW_DAYS} days. Times are Indian Standard Time.
         </p>
         <form method="POST" action={PATH}>
           <input type="hidden" name="action" value="request" />
@@ -377,7 +392,10 @@ try {
     {gate.ok && (
       <section class="card">
         <h2>Your requests</h2>
-        {mine.length === 0 && (
+        {!mineRead.ok && (
+          <p>Your requests could not be read just now. They are still saved. Reload in a moment.</p>
+        )}
+        {mineRead.ok && mine.length === 0 && (
           <p>You have not asked for any day to be corrected. That is the ordinary state of things.</p>
         )}
         <ul class="rows">
@@ -397,8 +415,13 @@ try {
                 : c.workflow && c.workflow.state === 'halted' ? 'chip chip-halt'
                 : 'chip chip-wait'
               }>
-                {c.withdrawnAt ? 'Withdrawn' : stateLabel(c.workflow ? c.workflow.state : null)}
+                {c.withdrawnAt ? 'Withdrawn'
+                  : c.approvalUnread ? 'Approval not readable just now'
+                  : stateLabel(c.workflow ? c.workflow.state : null)}
               </span>
+              {c.approvalUnread && !c.withdrawnAt && !c.appliedAt && (
+                <small>Your request is saved. Reload in a moment to see where it has got to.</small>
+              )}
               {c.workflow && c.workflow.state === 'halted' && c.workflow.haltReason && (
                 <small>{c.workflow.haltReason}</small>
               )}
@@ -406,12 +429,14 @@ try {
                 <small>Approved. The day is being updated; reload in a moment if it still shows the old numbers.</small>
               )}
               {c.appliedAt && <small>The day has been updated.</small>}
-              {!c.withdrawnAt && !c.appliedAt && c.workflow && c.workflow.state === 'pending' && (
+              {!c.withdrawnAt && !c.appliedAt && (withNobody(c) || c.workflow?.state === 'pending') && (
                 <form method="POST" action={PATH}>
-                  <input type="hidden" name="action" value="withdraw" />
                   <input type="hidden" name="correction_id" value={c.id} />
                   <div class="acts">
-                    <button class="act act--soft" type="submit">Withdraw this request</button>
+                    {withNobody(c) && (
+                      <button class="act" type="submit" name="action" value="resend">Send again</button>
+                    )}
+                    <button class="act act--soft" type="submit" name="action" value="withdraw">Withdraw this request</button>
                   </div>
                 </form>
               )}

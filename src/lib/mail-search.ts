@@ -40,7 +40,8 @@
 // search is a read of one person's mailbox and there is no parameter here that can make it anything
 // else.
 import { db } from '@/lib/db';
-import { sql } from 'drizzle-orm';
+import { uuidIn } from '@/lib/pg-array';
+import { sql, type SQL } from 'drizzle-orm';
 
 // Declared before anything that uses them — `const` is not hoisted, and a handler reaching a later
 // declaration has taken pages down on this project.
@@ -53,6 +54,15 @@ const rowsOf = <T = any>(r: any): T[] => (Array.isArray(r) ? r : (r?.rows || [])
 const PAGE_SCAN_FACTOR = 4;
 /** The ceiling on `estimatedTotal`. An exact count over a large mailbox is a table scan. */
 export const COUNT_CAP = 10000;
+
+// THE TWO THINGS A PAGE OF RESULTS MAY HAVE TO ADMIT TO. Both reach the reader through `degraded`,
+// so they are written for the reader: what is different about this list, and what to do about it.
+/** The roll-up failed. Every conversation is still listed; the rows carry rollUpFromPage()'s floor. */
+export const ROLLUP_FAILED_NOTE = 'Some conversation details did not load. Message counts may be too low, '
+  + 'and some unread or starred conversations may not be marked. Reload the page to try again.';
+/** No full-text column, so words were matched letter for letter instead of by word. */
+export const PLAIN_MATCH_NOTE = 'This search matched the letters you typed, not other forms of a word. '
+  + 'If something is missing, try a shorter form.';
 
 // =================================================================================================
 // THE QUERY — engine-neutral
@@ -500,6 +510,42 @@ async function bootstrapSearchSchema(): Promise<{ fts: boolean }> {
   return { fts };
 }
 
+// DID THE COLUMN REALLY LAND? `fts: true` above only means the ALTER did not throw. In production
+// that proves nothing: src/lib/db refuses request-time DDL and answers with an empty result, and the
+// ALTER is the only thing in this repository that creates `search_tsv`. Taken on trust, a search for
+// any ordinary word named a column that may not exist, and the whole list failed with it instead of
+// using the substring match written for exactly that case.
+//
+// So the catalogue is asked: once per process, and only when there are words to search for, which
+// keeps opening a folder at the same number of round trips. A read that FAILED is not remembered.
+let fullTextColumn: Promise<boolean> | null = null;
+
+function hasFullTextColumn(): Promise<boolean> {
+  if (!fullTextColumn) {
+    // Started from a resolved promise so a throw of any kind lands in the catch, AFTER the
+    // assignment it has to undo.
+    fullTextColumn = Promise.resolve()
+      .then(() => db.execute(sql`
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'mail_messages' AND column_name = 'search_tsv'
+        LIMIT 1`))
+      .then((r: any) => rowsOf(r).length > 0)
+      .catch((e: any) => {
+        console.error('[mail-search] could not check for the full-text column, matching by substring:', reasonOf(e));
+        fullTextColumn = null;
+        return false;
+      });
+  }
+  return fullTextColumn;
+}
+
+/** What this database can do for THIS query. Only a query with words in it needs the column. */
+async function capabilitiesFor(q: SearchQuery): Promise<{ fts: boolean }> {
+  const schema = await ensureSearchSchema();
+  if (!schema.fts || !q.text.some((t) => !t.negate)) return schema;
+  return { fts: await hasFullTextColumn() };
+}
+
 // =================================================================================================
 // POSTGRES PROVIDER
 // =================================================================================================
@@ -529,7 +575,7 @@ class PostgresSearchProvider implements MailSearchProvider {
 
   async search(q: SearchQuery, ctx: SearchContext): Promise<SearchPage> {
     const started = Date.now();
-    const caps = await ensureSearchSchema();
+    const caps = await capabilitiesFor(q);
     const limit = Math.min(Math.max(Number(ctx.limit) || 50, 1), 200);
     const scope = ctx.scope || {};
     const degraded: string[] = [];
@@ -622,7 +668,11 @@ class PostgresSearchProvider implements MailSearchProvider {
       rank: row.rank == null ? null : Number(row.rank),
     }));
 
-    await decorateThreads(ctx.userId, hits);
+    // The floor first, then the exact answer over the top of it. When the second read fails the rows
+    // keep the floor and the reader is told, instead of being shown every conversation as a single
+    // message from its latest sender.
+    rollUpFromPage(hits, msgRows);
+    if (!(await decorateThreads(ctx.userId, hits))) degraded.push(ROLLUP_FAILED_NOTE);
 
     let total: number | undefined;
     let totalIsCapped: boolean | undefined;
@@ -647,19 +697,47 @@ class PostgresSearchProvider implements MailSearchProvider {
 }
 
 /**
- * Per-conversation counts, participants and roll-up flags for ONE PAGE of results.
+ * What the messages already read for this page say about each conversation on it.
  *
- * This is the query the old listing did with a window function over the entire filtered mailbox.
- * Keyed by thread id and indexed by mail_box(user_id, thread_id), it reads only the conversations
- * on screen. A failure here degrades the row (count 1, sender as participant) rather than throwing
- * the page away — a thread list with imperfect counts is worth more than an error page.
+ * A FLOOR, NOT A TOTAL. The page walked at most `limit * PAGE_SCAN_FACTOR` messages, and only ones
+ * that match the search and the folder, so a conversation can hold more than is counted here and a
+ * message outside the scan can be unread. decorateThreads() replaces all of it with the exact
+ * figures; these are what the rows carry when that read fails.
  */
-async function decorateThreads(userId: string, hits: SearchHit[]): Promise<void> {
-  if (!hits.length) return;
-  const ids = hits.map((h) => h.threadId).filter((t) => UUID_RE.test(t));
-  if (!ids.length) return;
-  try {
-    const r = await db.execute(sql`
+export function rollUpFromPage(hits: SearchHit[], messages: readonly any[]): void {
+  const byThread = new Map<string, any[]>();
+  for (const m of messages) {
+    const key = String(m.thread_id);
+    const list = byThread.get(key);
+    if (list) list.push(m); else byThread.set(key, [m]);
+  }
+  for (const h of hits) {
+    const mine = byThread.get(h.threadId);
+    if (!mine) continue;
+    h.threadCount = mine.length;
+    h.isRead = mine.every((m) => !!m.is_read);
+    h.isStarred = mine.some((m) => !!m.is_starred);
+    h.hasAttachments = mine.some((m) => !!m.has_attachments);
+    const names = Array.from(new Set(mine.map((m) => String(m.from_name || m.from_email || '')).filter(Boolean)));
+    h.participants = names.sort((a, b) => a.localeCompare(b)).join(', ') || h.participants;
+  }
+}
+
+/**
+ * The per-conversation roll-up for a set of conversations, as one statement.
+ *
+ * `IN ${uuidIn(ids)}`, NEVER `ANY((SELECT array_agg(...)))`. The second form is what this said from
+ * the day it was written, and it never ran once. The extra brackets do not make it an array: Postgres
+ * folds them into the sub-select, so it is still the ANY that compares the column with each ROW the
+ * select returns. There is one row and it holds a uuid[], hence "operator does not exist: uuid =
+ * uuid[]" on every mailbox page. See src/lib/pg-array.ts for why the ids travel as one JSON string.
+ *
+ * Exported, and separate from the read below, so a test can check the exact text and parameters. No
+ * ids is a question about the empty list: valid SQL that matches nothing, never `IN ()`.
+ */
+export function threadRollupQuery(userId: string, threadIds: readonly string[]): SQL {
+  const ids = Array.from(new Set(threadIds.filter((t) => UUID_RE.test(t))));
+  return sql`
       SELECT b.thread_id,
              COUNT(*)::int AS thread_count,
              bool_and(b.is_read) AS all_read,
@@ -669,9 +747,27 @@ async function decorateThreads(userId: string, hits: SearchHit[]): Promise<void>
       FROM mail_box b
       JOIN mail_messages m ON m.id = b.message_id
       WHERE b.user_id = ${userId}
-        AND b.thread_id = ANY((SELECT array_agg(t.x::uuid) FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) AS t(x)))
+        AND b.thread_id IN ${uuidIn(ids)}
       GROUP BY b.thread_id
-    `);
+    `;
+}
+
+/**
+ * Per-conversation counts, participants and roll-up flags for ONE PAGE of results.
+ *
+ * This is the query the old listing did with a window function over the entire filtered mailbox.
+ * Keyed by thread id and indexed by mail_box(user_id, thread_id), it reads only the conversations
+ * on screen.
+ *
+ * Returns false when it could not be read. The page is not thrown away for it (a thread list with
+ * imperfect counts is worth more than an error page), and it is not passed off as complete either:
+ * search() turns the false into a sentence above the list.
+ */
+async function decorateThreads(userId: string, hits: SearchHit[]): Promise<boolean> {
+  const ids = hits.map((h) => h.threadId).filter((t) => UUID_RE.test(t));
+  if (!ids.length) return true;
+  try {
+    const r = await db.execute(threadRollupQuery(userId, ids));
     const by: Record<string, any> = {};
     for (const row of rowsOf(r)) by[String(row.thread_id)] = row;
     for (const h of hits) {
@@ -683,8 +779,10 @@ async function decorateThreads(userId: string, hits: SearchHit[]): Promise<void>
       h.hasAttachments = h.hasAttachments || !!d.any_attach;
       h.participants = d.names || h.participants;
     }
+    return true;
   } catch (e: any) {
     console.error('[mail-search] conversation roll-up failed:', reasonOf(e));
+    return false;
   }
 }
 
@@ -835,7 +933,7 @@ export function buildWhere(
     if (caps.fts) {
       where = sql`${where} AND m.search_tsv @@ websearch_to_tsquery('english', ${ftsExpression(positive)})`;
     } else {
-      degraded.push('Full-text search is not available on this database, so this was matched as plain substrings.');
+      degraded.push(PLAIN_MATCH_NOTE);
       for (const t of positive) {
         where = sql`${where} AND (
           lower(coalesce(m.subject,'')) LIKE ${like(t.value)} ESCAPE '\\'
@@ -980,8 +1078,8 @@ export async function searchMailbox(userId: string, opts: {
  * exactly the drift this file was written to end.
  */
 export async function compileSelection(userId: string, rawQuery: string, scope: SearchScope): Promise<{ where: any; query: SearchQuery; degraded: string[] }> {
-  const caps = await ensureSearchSchema();
   const q = parseSearchQuery(rawQuery || '');
+  const caps = await capabilitiesFor(q);
   const degraded: string[] = [];
   const { where } = buildWhere(q, userId, scope || {}, caps, degraded);
   return { where, query: q, degraded };

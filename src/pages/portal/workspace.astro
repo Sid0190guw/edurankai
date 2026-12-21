@@ -34,7 +34,7 @@ import { requireEmployee, employeeFilter } from '@/lib/auth/workspace-access';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { civilToday } from '@/lib/page-safety';
-import { ledgerFor, termsFor, reviewsFor } from '@/lib/credit-ledger';
+import { ledgerFor, termsFor, reviewsForDetailed } from '@/lib/credit-ledger';
 import { remainingWeeks } from '@/lib/credit-hours';
 import { getBalances, listLeave } from '@/lib/hr-leave';
 import { listDocs, progress as docProgress, docTypeLabel, MAX_DOCS } from '@/lib/hr-onboarding';
@@ -382,21 +382,38 @@ if (ws && viewerId) {
 const docStats = docProgress(docs as any);
 
 let reviews: any[] = [];
+// "Nobody has reviewed you" is a statement about a person, so it is only made when both places a
+// review can live were actually read.
+let reviewsUnread = false;
 if (ws) {
-  try { reviews = await reviewsFor(ws.employeeId); }
-  catch (e: any) { console.error('[portal/workspace] reviews', e?.cause?.message || e?.message); }
+  const read = await reviewsForDetailed(ws.employeeId);
+  reviews = read.reviews;
+  reviewsUnread = !read.ok;
 }
 // Formal review cycles, but only once SUBMITTED, and only the parts written to be given to the
 // person: the score, what went well, what to improve, what is next. reviewer_comments is left out
 // on purpose — it is the reviewer's own working note, and a half-finished draft is not feedback.
-const perfReviews = ws ? await q(sql`
-  SELECT pr.overall_rating, pr.strengths, pr.improvements, pr.goals_next, pr.submitted_at,
-         c.title AS cycle_title, c.period_start, c.period_end
-    FROM hr_performance_reviews pr
-    LEFT JOIN hr_review_cycles c ON c.id = pr.cycle_id
-   WHERE ${employeeFilter(ws, sql`pr.employee_id`)} AND pr.status = 'submitted'
-   ORDER BY pr.submitted_at DESC NULLS LAST
-   LIMIT 10`) : [];
+//
+// READ OFF THE ROW, NOT BY COLUMN NAME: the live table is older than the code and was missing
+// overall_rating, which refused the whole read and showed everybody "No review has been written".
+let perfReviews: any[] = [];
+if (ws) {
+  try {
+    perfReviews = rowsOf(await db.execute(sql`
+      SELECT to_jsonb(pr)->>'overall_rating' AS overall_rating, to_jsonb(pr)->>'strengths' AS strengths,
+             to_jsonb(pr)->>'improvements' AS improvements, to_jsonb(pr)->>'goals_next' AS goals_next,
+             to_jsonb(c)->>'title' AS cycle_title, to_jsonb(c)->>'period_start' AS period_start,
+             to_jsonb(c)->>'period_end' AS period_end
+        FROM hr_performance_reviews pr
+        LEFT JOIN hr_review_cycles c ON c.id::text = to_jsonb(pr)->>'cycle_id'
+       WHERE ${employeeFilter(ws, sql`pr.employee_id`)} AND to_jsonb(pr)->>'status' = 'submitted'
+       ORDER BY to_jsonb(pr)->>'submitted_at' DESC NULLS LAST
+       LIMIT 10`));
+  } catch (e: any) {
+    reviewsUnread = true;
+    console.error('[portal/workspace] performance reviews', e?.cause?.message || e?.message);
+  }
+}
 
 const msg = Astro.url.searchParams.get('msg') || '';
 // Days offered for a backfilled hour block: today and the six before it.
@@ -1051,7 +1068,13 @@ const onboardingDone = !!ws && (ws.onboardingStatus === 'submitted' || ws.onboar
         <section class="ws-card">
           <div class="ws-card-head"><h2>Your reviews</h2></div>
 
-          {reviews.length === 0 && perfReviews.length === 0 && (
+          {reviewsUnread && (
+            <p class="ws-muted">
+              Your reviews could not all be read just now, so this list may be missing some. Open the
+              page again in a moment. If this keeps appearing, tell HR.
+            </p>
+          )}
+          {!reviewsUnread && reviews.length === 0 && perfReviews.length === 0 && (
             <p class="ws-muted">
               No review has been written about you yet. When one is, it appears here for you to read
               - the same words that go into your completion report.

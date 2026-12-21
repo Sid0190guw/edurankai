@@ -19,6 +19,7 @@
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { textArray } from '@/lib/pg-array';
 import { randomBytes } from 'node:crypto';
 import { ensureMailPlatformSchema } from '../schema';
 import { can } from '../permissions';
@@ -131,6 +132,28 @@ export const DOMAIN_DDL: string[] = [
      payload JSONB NOT NULL DEFAULT '{}'::jsonb
    )`,
 ];
+
+/**
+ * The same statements as one .sql file, for the operator to run by hand after
+ * db/mail-platform-schema.sql. In production nothing creates these tables from a request.
+ * ./domains-schema.sql is this string, and a test fails if the two ever differ.
+ */
+export function domainSchemaSql(): string {
+  return [
+    '-- src/lib/mailplatform/domains/domains-schema.sql',
+    '-- GENERATED from DOMAIN_DDL in ./store.ts (domainSchemaSql). Do not edit by hand.',
+    '--',
+    '-- Run AFTER db/mail-platform-schema.sql: every table here refers to a table created there.',
+    '-- Additive and safe to run twice.',
+    '',
+    'BEGIN;',
+    '',
+    DOMAIN_DDL.map((stmt) => stmt.trim() + ';').join('\n\n'),
+    '',
+    'COMMIT;',
+    '',
+  ].join('\n');
+}
 
 let domainSchemaReady: Promise<{ ok: boolean; error?: string }> | null = null;
 
@@ -310,13 +333,23 @@ export async function listDomains(orgId: UUID): Promise<DomainRow[]> {
   }
 }
 
-export async function getDomain(orgId: UUID, id: string): Promise<DomainRow | null> {
+/**
+ * One domain, or null when there is none. THROWS when it could not be read.
+ *
+ * getDomain() below answers null for both, which is safe for a write and wrong for a screen: it told
+ * people their domain did not exist whenever the database was slow.
+ */
+export async function readDomain(orgId: UUID, id: string): Promise<DomainRow | null> {
   await ensureDomainSchema();
-  if (!id) return null;
+  // Not an id at all, so it names no domain. Postgres would raise an error for it instead.
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || '')) return null;
+  const row = rows(await db.execute(sql`${domainSelect(orgId)} AND d.id = ${id} LIMIT 1`))[0];
+  return row ? toDomainRow(row) : null;
+}
+
+export async function getDomain(orgId: UUID, id: string): Promise<DomainRow | null> {
   try {
-    const r = await db.execute(sql`${domainSelect(orgId)} AND d.id = ${id} LIMIT 1`);
-    const row = rows(r)[0];
-    return row ? toDomainRow(row) : null;
+    return await readDomain(orgId, id);
   } catch (e: any) {
     console.error('[mailplatform/domains] getDomain failed -', causeOf(e));
     return null;
@@ -1150,26 +1183,31 @@ export const EMPTY_MAILBOX_SETTINGS = (mailboxId: string): MailboxSettingsRow =>
   autoReplyExternal: true, autoReplyInternal: true, signatureText: null, signatureHtml: null,
 });
 
+/** The stored settings, or the empty ones when there is no row yet. THROWS when it cannot be read. */
+export async function readMailboxSettings(orgId: UUID, mailboxId: string): Promise<MailboxSettingsRow> {
+  const r = rows(await db.execute(sql`SELECT * FROM mp_mailbox_settings WHERE mailbox_id = ${mailboxId} AND org_id = ${orgId} LIMIT 1`))[0];
+  if (!r) return EMPTY_MAILBOX_SETTINGS(mailboxId);
+  return {
+    mailboxId: r.mailbox_id,
+    forwardTo: Array.isArray(r.forward_to) ? r.forward_to : [],
+    forwardKeepCopy: r.forward_keep_copy !== false,
+    autoReplyEnabled: r.auto_reply_enabled === true,
+    autoReplySubject: r.auto_reply_subject,
+    autoReplyBody: r.auto_reply_body,
+    autoReplyStartsAt: r.auto_reply_starts_at ? new Date(r.auto_reply_starts_at).toISOString() : null,
+    autoReplyEndsAt: r.auto_reply_ends_at ? new Date(r.auto_reply_ends_at).toISOString() : null,
+    autoReplyIntervalDays: Number(r.auto_reply_interval_days ?? 7),
+    autoReplyExternal: r.auto_reply_external !== false,
+    autoReplyInternal: r.auto_reply_internal !== false,
+    signatureText: r.signature_text,
+    signatureHtml: r.signature_html,
+  };
+}
+
 export async function getMailboxSettings(orgId: UUID, mailboxId: string): Promise<MailboxSettingsRow> {
   await ensureDomainSchema();
   try {
-    const r = rows(await db.execute(sql`SELECT * FROM mp_mailbox_settings WHERE mailbox_id = ${mailboxId} AND org_id = ${orgId} LIMIT 1`))[0];
-    if (!r) return EMPTY_MAILBOX_SETTINGS(mailboxId);
-    return {
-      mailboxId: r.mailbox_id,
-      forwardTo: Array.isArray(r.forward_to) ? r.forward_to : [],
-      forwardKeepCopy: r.forward_keep_copy !== false,
-      autoReplyEnabled: r.auto_reply_enabled === true,
-      autoReplySubject: r.auto_reply_subject,
-      autoReplyBody: r.auto_reply_body,
-      autoReplyStartsAt: r.auto_reply_starts_at ? new Date(r.auto_reply_starts_at).toISOString() : null,
-      autoReplyEndsAt: r.auto_reply_ends_at ? new Date(r.auto_reply_ends_at).toISOString() : null,
-      autoReplyIntervalDays: Number(r.auto_reply_interval_days ?? 7),
-      autoReplyExternal: r.auto_reply_external !== false,
-      autoReplyInternal: r.auto_reply_internal !== false,
-      signatureText: r.signature_text,
-      signatureHtml: r.signature_html,
-    };
+    return await readMailboxSettings(orgId, mailboxId);
   } catch (e: any) {
     console.error('[mailplatform/domains] getMailboxSettings failed -', causeOf(e));
     return EMPTY_MAILBOX_SETTINGS(mailboxId);
@@ -1187,8 +1225,20 @@ export async function saveMailboxSettings(
   const boxes = await listMailboxes(ctx.principal.orgId);
   const box = boxes.find((m) => m.id === mailboxId);
   if (!box) return fail('Mailbox not found.', 'not_found');
-  const before = await getMailboxSettings(ctx.principal.orgId, mailboxId);
-  const next = { ...before, ...patch };
+
+  // THE WRITE BELOW REPLACES THE WHOLE ROW, so two things must not slip into it. A failed read:
+  // getMailboxSettings() answers "no settings" for that, and saving on top of it would blank what is
+  // stored. And a field nobody sent: the endpoint passes `undefined` for those, and a plain spread
+  // would put them over the stored values.
+  let before: MailboxSettingsRow;
+  try {
+    before = await readMailboxSettings(ctx.principal.orgId, mailboxId);
+  } catch (e: any) {
+    console.error('[mailplatform/domains] saveMailboxSettings could not read the current settings -', causeOf(e));
+    return fail('The current settings could not be read, so nothing was changed. Try again in a few minutes.', 'db_error');
+  }
+  const sent = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as typeof patch;
+  const next: MailboxSettingsRow = { ...before, ...sent };
 
   // Forwarding is part of the same graph as aliases, so the same loop check applies. A mailbox
   // forwarding to an address that aliases back to it is the identical cycle with a different table
@@ -1218,7 +1268,7 @@ export async function saveMailboxSettings(
       INSERT INTO mp_mailbox_settings (mailbox_id, org_id, forward_to, forward_keep_copy, auto_reply_enabled, auto_reply_subject,
         auto_reply_body, auto_reply_starts_at, auto_reply_ends_at, auto_reply_interval_days, auto_reply_external,
         auto_reply_internal, signature_text, signature_html)
-      VALUES (${mailboxId}, ${ctx.principal.orgId}, ${next.forwardTo}, ${next.forwardKeepCopy}, ${next.autoReplyEnabled},
+      VALUES (${mailboxId}, ${ctx.principal.orgId}, ${textArray(next.forwardTo)}, ${next.forwardKeepCopy}, ${next.autoReplyEnabled},
         ${next.autoReplySubject}, ${next.autoReplyBody}, ${next.autoReplyStartsAt}, ${next.autoReplyEndsAt},
         ${next.autoReplyIntervalDays}, ${next.autoReplyExternal}, ${next.autoReplyInternal},
         ${next.signatureText}, ${next.signatureHtml})

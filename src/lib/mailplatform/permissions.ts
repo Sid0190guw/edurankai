@@ -127,13 +127,15 @@ export function mailRoleForInternalUser(
 ): OrgMemberRole | null {
   if (!user || user.isActive === false) return null;
   const role = String(user.role || '').toLowerCase();
-  if (!role) return null;
   if (role === 'super_admin' || role === 'admin') return 'admin';
   if (role === 'analyst' || role === 'auditor' || role === 'reviewer') return 'analyst';
-  // Every other internal role that reaches the mail platform at all is an ordinary member. The
-  // question of whether they reach it is answered by canUseMailbox() in src/lib/auth/mail-access.ts,
-  // which this does not duplicate or override.
-  return 'member';
+  // NAMED, NOT "EVERYBODY ELSE". The role column also holds people who do not work here: partner,
+  // teacher, technical_moderator and institution_admin belong to other organizations, applicant is
+  // anybody who registered, and editor is given to a candidate with the offer letter, before they have
+  // accepted it. "Everybody else is a member" let all of them read the contact list and every mailbox
+  // address. Somebody not named here is added on /admin/mail/tenants, by a person, on the record.
+  if (role === 'hr' || role === 'recruiter' || role === 'department_head' || role === 'marketing') return 'member';
+  return null;
 }
 
 /** A one-line refusal an API can return without telling an unauthorised caller what to go find. */

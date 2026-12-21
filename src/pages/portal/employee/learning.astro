@@ -32,6 +32,9 @@
 //                               first, which is how an unconfigured surface became indistinguishable
 //                               from a broken one across this whole product.
 //
+// EVERY TAB KEEPS TO THIS, NOT ONLY THE FIRST. Completed and Skills are built from the same read as
+// the path, and the calendar has its own. Each says so when its list did not load.
+//
 // EduRankAI IS THE TECHNOLOGY PLATFORM. A completion here is a record of work done on this platform.
 // Accredited partners award credentials; no string on this page says or implies otherwise.
 //
@@ -51,12 +54,12 @@ import { resolvePerfViewer, LEARNING_ASSIGN, SKILLS_MANAGE } from '@/lib/perform
 import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
 import {
   learningPathRead,
-  learningForEmployees,
+  learningForEmployeesRead,
   certificatesRead,
-  listTrainingEvents,
+  listTrainingEventsRead,
   setTrainingSignup,
   assignCourse,
-  courseOptions,
+  courseOptionsRead,
   TRAINING_MODE_LABELS,
   type LearningItem,
   type CertificateRow,
@@ -70,8 +73,8 @@ import {
   type AssessmentPass,
 } from '@/lib/learning-doors';
 import {
-  listSkills,
-  skillsForEmployee,
+  listSkillsRead,
+  skillsForEmployeeRead,
   setEmployeeSkill,
   removeEmployeeSkill,
   SKILL_LEVELS,
@@ -155,7 +158,8 @@ if (Astro.request.method === 'POST') {
   const view = String(fd.get('view') || 'path');
 
   if (!viewer.employeeId) {
-    return back('This account has no employee record, so there is nothing to save against it.', view);
+    // The explanation knows "no employee record" from "we could not read it". This page does not.
+    return back('Nothing was saved. ' + viewer.explanation, view);
   }
 
   if (action === 'set_skill') {
@@ -215,7 +219,8 @@ if (Astro.request.method === 'POST') {
       reason: String(fd.get('reason') || ''),
       orgWide: canAssignOrg,
     });
-    return back(r.ok ? 'Course assigned.' : (r.error || 'Could not assign that.'), 'path');
+    // `warning` means the assignment was saved but the enrolment was not. Not a plain success.
+    return back(r.ok ? (r.warning || 'Course assigned.') : (r.error || 'Could not assign that.'), 'path');
   }
 
   return back('That action is not one this page performs.', view);
@@ -232,15 +237,21 @@ const msg = String(params.get('msg') || '').slice(0, 300);
 // THE READ STATE TRAVELS WITH THE LIST. An empty array is two different facts and this page has to
 // tell them apart before it writes a sentence about them.
 let pathRead: 'ok' | 'unreadable' = 'ok';
+// False when the lessons were not counted, which includes a list that did not load at all.
+let pathCounted = true;
 let path: LearningItem[] = [];
 let ordered: LearningItem[] = [];
 let doors: Record<string, CourseDoor> = {};
+let teamRead: 'ok' | 'unreadable' = 'ok';
 let teamPath: LearningItem[] = [];
+let teamCounted = true;
+let coursesRead: 'ok' | 'unreadable' = 'ok';
 let courses: CourseOption[] = [];
 
 if ((view === 'path' || view === 'records' || view === 'skills') && viewer.employeeId) {
   const r = await learningPathRead(viewer.employeeId);
   pathRead = r.read;
+  pathCounted = r.counted;
   path = r.items;
   ordered = path.slice().sort((a, b) => {
     const d = rankOf(a) - rankOf(b);
@@ -251,8 +262,17 @@ if ((view === 'path' || view === 'records' || view === 'skills') && viewer.emplo
 
 if (view === 'path' && viewer.employeeId) {
   doors = await doorsFor(viewer.userId, ordered.map((i) => i.courseId));
-  if (viewer.reportIds.length > 0) teamPath = await learningForEmployees(viewer.reportIds);
-  if (viewer.reportIds.length > 0 || canAssignOrg) courses = await courseOptions();
+  if (viewer.reportIds.length > 0) {
+    const t = await learningForEmployeesRead(viewer.reportIds);
+    teamRead = t.read;
+    teamPath = t.items;
+    teamCounted = t.counted;
+  }
+  if (viewer.reportIds.length > 0 || canAssignOrg) {
+    const c = await courseOptionsRead();
+    coursesRead = c.read;
+    courses = c.items;
+  }
 }
 
 let certRead: 'ok' | 'unreadable' = 'ok';
@@ -285,12 +305,12 @@ const completions = ordered
       lessons: i.totalLessons > 0 ? i.lessonsCompleted + ' of ' + i.totalLessons + ' lessons' : null,
       number: cert ? cert.certNumber : null,
       verifyUrl: cert && cert.certNumber ? '/verify/' + cert.certNumber : null,
-      assigned: true,
+      origin: ', from a course assigned to you',
     };
   });
 
 // Completions from courses nobody assigned — somebody started them themselves, and they are just as
-// much theirs.
+// much theirs. When the assignments did not load, nobody can say which of the two a record is.
 for (const c of certificates) {
   if (c.courseId && completions.some((x) => x.key === c.courseId)) continue;
   completions.push({
@@ -301,36 +321,47 @@ for (const c of certificates) {
     lessons: null,
     number: c.certNumber,
     verifyUrl: c.certNumber ? '/verify/' + c.certNumber : null,
-    assigned: false,
+    origin: pathRead === 'ok' ? ', from a course you started yourself' : '',
   });
 }
 
 let catalogue: Skill[] = [];
 let mySkills: EmployeeSkill[] = [];
+let catalogueRead: 'ok' | 'unreadable' = 'ok';
+let skillsRead: 'ok' | 'unreadable' = 'ok';
 if (view === 'skills' && viewer.employeeId) {
-  catalogue = await listSkills();
-  mySkills = await skillsForEmployee(viewer.employeeId);
+  const [all, mine] = await Promise.all([listSkillsRead(), skillsForEmployeeRead(viewer.employeeId)]);
+  catalogue = all.items;
+  catalogueRead = all.read;
+  mySkills = mine.items;
+  skillsRead = mine.read;
 }
 
+let eventsRead: 'ok' | 'unreadable' = 'ok';
 let events: TrainingEvent[] = [];
 if (view === 'calendar') {
-  events = await listTrainingEvents({ forEmployeeId: viewer.employeeId });
+  const ev = await listTrainingEventsRead({ forEmployeeId: viewer.employeeId });
+  eventsRead = ev.read;
+  events = ev.items;
 }
 
 const recorded = new Set(mySkills.map((s) => s.skillId));
-const unrecorded = catalogue.filter((s) => !recorded.has(s.id));
+// Nothing is offered as "not recorded yet" when the person's own list could not be read.
+const unrecorded = skillsRead === 'ok' ? catalogue.filter((s) => !recorded.has(s.id)) : [];
 const hrefFor = (v: string) => PATH + '?view=' + v;
 
 // The one item to begin with, and the count of what is outstanding.
 const outstanding = ordered.filter((i) => i.state !== 'complete');
 const nextUpId = outstanding.length > 0 ? outstanding[0].assignmentId : '';
-const noneStarted = ordered.length > 0 && ordered.every((i) => i.state === 'not_started');
+const noneStarted = pathCounted && ordered.length > 0 && ordered.every((i) => i.state === 'not_started');
 const evidencedSkills = mySkills.filter((s) => isEvidenced(s.source));
 const statedSkills = mySkills.filter((s) => !isEvidenced(s.source));
 // Evidence a level can be hung on. Only a completion that names a COURSE can be offered: the check
 // in skills.ts re-reads the completion by course id, and a record without one has nothing to re-read.
 const evidenceCourses = completions.filter((c) => !!c.courseId);
 const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
+// "You have nothing to show" is only true when everything it could come from was read.
+const evidenceReadInFull = pathCounted && certRead === 'ok' && assessRead !== 'unreadable';
 ---
 
 <EmployeeShell title="Learning" person={viewer.fullName || (user as any).name} width={640} bottomPad={48} bare>
@@ -346,10 +377,9 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
 
   {!viewer.employeeId && (
     <div class="empty">
-      <b>There is no employee record on this account</b>
-      <p class="muted">A learning path, a skill record and a training sign-up are all attached to an
-        employee record, and this account does not have one. The course catalogue is still open to
-        you at <a href="/portal/courses">/portal/courses</a>.</p>
+      <b>There is no training list to show</b>
+      <p class="muted">{viewer.explanation} The course catalogue is still open to you at
+        <a href="/portal/courses">/portal/courses</a>.</p>
     </div>
   )}
 
@@ -359,11 +389,16 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
       {/* EMPTY STATE 3 OF 3: our fault, and it does not pretend to be either of the other two. */}
       {pathRead === 'unreadable' && (
         <div class="broke">
-          <b>We could not read your learning just now</b>
-          <p class="muted">This is a fault on our side, not an empty path. Nothing has been lost and
-            nothing has been marked late because of it. Please reload in a moment; if it keeps
-            happening, tell the people team what this page says.</p>
+          <b>Your training list could not be loaded</b>
+          <p class="muted">This is a problem on our side. It does not mean that nothing is assigned to
+            you. Reload this page in a minute. If it happens again, tell the people team.</p>
         </div>
+      )}
+
+      {/* The list is here, the lesson counts are not. */}
+      {pathRead === 'ok' && !pathCounted && ordered.length > 0 && (
+        <p class="note" style="margin:0 0 13px">Your lessons could not be counted just now. The
+          percentages below are the last ones saved and may be out of date.</p>
       )}
 
       {/* EMPTY STATE 1 OF 3: nothing has been asked of you. */}
@@ -414,7 +449,7 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
             <a href={doors[i.courseId].href}>{doors[i.courseId].label}</a>
           )}
 
-          {doors[i.courseId] && doors[i.courseId].note && (
+          {doors[i.courseId] && doors[i.courseId].read === 'ok' && doors[i.courseId].note && (
             <p class="note">{doors[i.courseId].note}</p>
           )}
 
@@ -428,11 +463,16 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
         </div>
       ))}
 
-      {ordered.length > 0 && (
+      {ordered.length > 0 && pathCounted && (
         <p class="muted" style="margin:2px 0 14px">
           The percentage here counts each lesson once, wherever you finished it — the course player
           and this page read the same completions, so the two numbers cannot drift apart.
         </p>
+      )}
+
+      {coursesRead === 'unreadable' && (
+        <p class="note" style="margin:0 0 13px">The course list could not be loaded, so you cannot
+          assign a course right now. Reload this page in a minute.</p>
       )}
 
       {(viewer.reportIds.length > 0 || canAssignOrg) && courses.length > 0 && (
@@ -483,9 +523,21 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
         </details>
       )}
 
+      {teamRead === 'unreadable' && (
+        <div class="broke">
+          <b>Your team's training could not be loaded</b>
+          <p class="muted">This is a problem on our side. It does not mean that nothing is assigned to
+            them. Reload this page in a minute.</p>
+        </div>
+      )}
+
       {teamPath.length > 0 && (
         <div class="card">
           <h3>Your team's learning</h3>
+          {!teamCounted && (
+            <p class="note" style="margin:0 0 10px">Their finished lessons could not be counted just now.
+              The percentages are the last ones saved and may be out of date.</p>
+          )}
           {teamPath.map((i) => (
             <div class="kv">
               <span>{i.employeeName || 'A colleague'}</span>
@@ -508,7 +560,15 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
         </div>
       )}
 
-      {certRead === 'ok' && completions.length === 0 && (
+      {!pathCounted && (
+        <div class="broke">
+          <b>Some completed courses may be missing here</b>
+          <p class="muted">Your assigned training could not be loaded in full. This is a problem on our
+            side. Reload this page in a minute.</p>
+        </div>
+      )}
+
+      {certRead === 'ok' && pathCounted && completions.length === 0 && (
         <div class="empty">
           <b>Nothing completed yet</b>
           <p class="muted">Finishing every lesson of a course records a completion against your
@@ -526,13 +586,16 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
           <p class="muted" style="margin-top:6px">
             {/* WHAT IT RESTS ON, in plain words rather than a badge. */}
             {c.when ? 'Recorded on ' + fmtDate(c.when) : 'Recorded on this platform'}
-            {c.lessons ? ', after ' + c.lessons + ' were finished' : ''}
-            {c.assigned ? ', from a course assigned to you' : ', from a course you started yourself'}.
+            {c.lessons ? ', after ' + c.lessons + ' were finished' : ''}{c.origin}.
           </p>
-          {c.number
-            ? <p class="muted" style="margin-top:5px">Record number {c.number}.</p>
-            : <p class="muted" style="margin-top:5px">No record number has been written for this course
-                yet. The completion itself is counted from your finished lessons.</p>}
+          {c.number && <p class="muted" style="margin-top:5px">Record number {c.number}.</p>}
+          {!c.number && certRead === 'ok' && (
+            <p class="muted" style="margin-top:5px">No record number has been written for this course
+              yet. The completion itself is counted from your finished lessons.</p>
+          )}
+          {!c.number && certRead === 'unreadable' && (
+            <p class="muted" style="margin-top:5px">Its record number could not be loaded just now.</p>
+          )}
           {c.verifyUrl && <a href={c.verifyUrl}>Confirm this record</a>}
         </div>
       ))}
@@ -577,7 +640,15 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
           worth being able to see.</p>
       </div>
 
-      {catalogue.length === 0 && (
+      {(skillsRead === 'unreadable' || catalogueRead === 'unreadable') && (
+        <div class="empty" role="alert">
+          <b>{skillsRead === 'unreadable' ? 'Your skills could not be loaded' : 'The list of skills could not be loaded'}</b>
+          <p class="muted">This is a problem on our side, not a statement about your record. Nothing
+            you have saved is lost. Open this page again in a moment.</p>
+        </div>
+      )}
+
+      {catalogue.length === 0 && catalogueRead === 'ok' && (
         <div class="empty">
           <b>The skill catalogue is empty</b>
           <p class="muted">Skills are added by the people team before anybody can record a level
@@ -640,7 +711,7 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
         </div>
       )}
 
-      {mySkills.length === 0 && catalogue.length > 0 && (
+      {mySkills.length === 0 && catalogue.length > 0 && skillsRead === 'ok' && (
         <div class="empty">
           <b>No skills recorded yet</b>
           <p class="muted">Nothing has been recorded against you, by you or by anybody else. If you
@@ -711,7 +782,12 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
         </div>
       )}
 
-      {!hasEvidence && (
+      {!evidenceReadInFull && (
+        <p class="note">Some of your completed courses or assessments could not be loaded, so you may
+          not be able to choose them as evidence. Reload this page in a minute.</p>
+      )}
+
+      {evidenceReadInFull && !hasEvidence && (
         <p class="muted">Nothing you have completed here can back a level yet. Finish an assigned
           course or pass an assessment and it becomes available above.</p>
       )}
@@ -726,7 +802,15 @@ const hasEvidence = evidenceCourses.length > 0 || assessments.length > 0;
   {/* ---------------------------------------------------------------- CALENDAR */}
   {view === 'calendar' && (
     <>
-      {events.length === 0 && (
+      {eventsRead === 'unreadable' && (
+        <div class="broke">
+          <b>The training calendar could not be loaded</b>
+          <p class="muted">This is a problem on our side. It does not mean that nothing is scheduled.
+            Reload this page in a minute. If it happens again, tell the people team.</p>
+        </div>
+      )}
+
+      {eventsRead === 'ok' && events.length === 0 && (
         <div class="empty">
           <b>Nothing is scheduled</b>
           <p class="muted">Training sessions appear here once the people team schedules them. This is

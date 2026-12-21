@@ -399,14 +399,15 @@ export async function personalFacts(
         const required = res.items.filter((i) => i.required);
         const names = res.items.slice(0, 4).map((i) => i.courseTitle
           + (i.dueOn ? ' (due ' + i.dueOn + ')' : '')
-          + (i.progressPct == null ? '' : ' — ' + i.progressPct + '% done'));
+          + (!res.counted || i.progressPct == null ? '' : ' — ' + i.progressPct + '% done'));
         facts.push({
           key: 'learning',
           label: 'Assigned training',
           read: 'ok',
           sentence: 'The learning register lists ' + res.items.length + ' item(s) assigned to you'
             + (required.length ? ', of which ' + required.length + ' are required' : '')
-            + ': ' + names.join('; ') + '.',
+            + ': ' + names.join('; ') + '.'
+            + (res.counted ? '' : ' Your finished lessons could not be counted just now, so this does not say how far you have got.'),
           href: '/portal/employee/learning',
           sourceLabel: 'the learning register',
         });

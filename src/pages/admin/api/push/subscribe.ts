@@ -6,6 +6,7 @@ import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { pushSubscriptions } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
+import { acceptableEndpoint } from '@/lib/push-delivery';
 
 export const POST: APIRoute = async ({ request, locals }) => {
   const user = locals.user;
@@ -16,7 +17,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   try {
     const body = await request.json();
     const { endpoint, keys } = body;
-    if (!endpoint || !keys?.p256dh || !keys?.auth) {
+    if (!acceptableEndpoint(endpoint) || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string') {
       return new Response(JSON.stringify({ ok: false, error: 'Invalid subscription data' }), { status: 400 });
     }
 

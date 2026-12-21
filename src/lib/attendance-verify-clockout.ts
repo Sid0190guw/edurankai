@@ -75,7 +75,7 @@ import { logAudit } from '@/lib/audit';
 import { sendPushToUser } from '@/lib/push';
 import {
   punch,
-  punchesOn,
+  punchesOnRead,
   computeDay,
   punchRefusal,
   today as attendanceToday,
@@ -786,8 +786,16 @@ export async function completeClockOut(input: CompleteClockOutInput): Promise<Co
   // Step 2. Told before anything is written, so a stale tab does not file a report for a day it
   // cannot clock out of.
   try {
-    const before = computeDay(await punchesOn(employeeId, dateIso));
-    const refusal = punchRefusal('clock_out', before);
+    const read = await punchesOnRead(employeeId, dateIso);
+    // A day that could not be read is not a day without a check-in, so do not say it is.
+    if (!read.ok) {
+      return {
+        ...failResult('We could not read today\'s punches just now, so nothing has been recorded. '
+          + 'What you typed is still here - try again in a moment.'),
+        dateIso,
+      };
+    }
+    const refusal = punchRefusal('clock_out', computeDay(read.punches));
     if (refusal) return { ...failResult(refusal), dateIso };
   } catch (e: any) {
     logFail('completeClockOut.precheck', e);

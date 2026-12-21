@@ -16,6 +16,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { textArray } from '@/lib/pg-array';
 import { providers } from './providers';
 import type { UUID, WebhookEndpoint } from './types';
 
@@ -126,7 +127,7 @@ export async function createEndpoint(input: {
   try {
     const r = rows(await db.execute(sql`
       INSERT INTO mp_webhook_endpoints (org_id, url, description, event_types, secret_hash, secret_prefix)
-      VALUES (${input.orgId}, ${check.url}, ${input.description || null}, ${input.eventTypes},
+      VALUES (${input.orgId}, ${check.url}, ${input.description || null}, ${textArray(input.eventTypes)},
               ${sha256(secret)}, ${secret.slice(0, 12)})
       RETURNING *`));
     return { ok: true, endpoint: toEndpoint(r[0]), secret };

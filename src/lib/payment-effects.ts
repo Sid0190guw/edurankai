@@ -278,6 +278,24 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       }
     }
 
+    // THE NUMBER ON THE FORM MAY BE TAKEN BY NOW. It was worked out from the applications that existed
+    // when the person reached the last step, so two people paying around the same time hold the same
+    // one. The column is unique, so the second insert failed and that person's application was saved
+    // in the reduced form below, without their education, dates or links. Same check as fee-waiver.ts.
+    let appNumber = cut(d.applicationNumber, 20);
+    const numberTaken = !appNumber || rows(await db.execute(sql`
+      SELECT 1 FROM applications WHERE application_number = ${appNumber} LIMIT 1`).catch(() => [])).length > 0;
+    if (numberTaken) {
+      appNumber = 'ERA-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase();
+    }
+    // Somebody who was invited has now applied. Bookkeeping: it never costs a person their application.
+    const spendInvitation = async (applicationId: string) => {
+      try {
+        const { markAppliedForEmail } = await import('@/lib/hiring/invitations');
+        await markAppliedForEmail(String(d.email || intent.email || ''), applicationId);
+      } catch (_) { /* the module logs its own reason */ }
+    };
+
     try {
       const inserted = rows(await db.execute(sql`
         INSERT INTO applications (
@@ -288,12 +306,12 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           education, field_of_study, institution, experience_band, experience_description,
           duolingo_score, duolingo_screenshot_url, tech_skills,
           why_era, why_role, why_ai_edu, intersection, ambitious,
-          ethics_experience, ethics_ideal, availability, engagement_type, remote_comfort,
+          ethics_experience, ethics_ideal, availability, engagement_type_pref, remote_comfort,
           compensation, source, status, raw_submission, ip_address, user_agent,
           fee_paid, fee_payment_id, fee_paid_at,
           programme_choice, programme_engagement_note, programme_engagement_url
         ) VALUES (
-          ${cut(d.applicationNumber, 20)}, ${roleIdSafe}, ${userIdSafe},
+          ${appNumber}, ${roleIdSafe}, ${userIdSafe},
           ${cut(d.firstName, 100) || ''}, ${cut(d.lastName, 100) || ''}, ${cut(d.email || intent.email, 255) || ''}, ${cut(d.phone, 50) || ''},
           ${cut(d.city, 200) || ''}, ${d.linkedin || null},
           ${d.portfolioUrl || ''}, ${d.photoUrl || null}, ${cut(d.dob, 20)}, ${cut(d.birthTime, 20)}, ${cut(d.birthPlace, 200)},
@@ -314,6 +332,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       if (newAppId) {
         await db.execute(sql`UPDATE payments SET reference_id = ${newAppId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
         await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
+        await spendInvitation(newAppId);
       }
       // Notify admins now that the application is real.
       try {
@@ -377,6 +396,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
         if (minId) {
           await db.execute(sql`UPDATE payments SET reference_id = ${minId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
           await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
+          await spendInvitation(minId);
           try {
             const { sendPushToAdmins } = await import('@/lib/push');
             const nm = ((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant';
@@ -406,6 +426,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           if (bareId) {
             await db.execute(sql`UPDATE payments SET reference_id = ${bareId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
             await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
+            await spendInvitation(bareId);
             try { const { sendPushToAdmins } = await import('@/lib/push'); await sendPushToAdmins({ type: 'application_recovered', title: 'Paid application saved (recovered)', body: (((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant') + ' is now in review (recovered - a few fields need backfill).', url: '/admin/applications/' + bareId, tag: 'recovered-' + bareId }); } catch (_) {}
             return { applicationId: bareId };
           }

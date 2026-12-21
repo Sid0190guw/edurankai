@@ -36,7 +36,7 @@
 // EduRankAI is the technology platform. Courses here are internal training; accredited partners
 // award credentials, and no copy in this module says otherwise.
 import { db } from '@/lib/db';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { logAudit } from '@/lib/audit';
 import { notifyUser } from '@/lib/notify';
 import { getCertificatesForUser } from '@/lib/certificates';
@@ -131,6 +131,20 @@ export interface LearningItem {
   createdAt: string | null;
 }
 
+/** A list, and whether it was really read. An empty `items` means "none" only when `read` is 'ok'. */
+export interface ReadList<T> {
+  read: 'ok' | 'unreadable';
+  items: T[];
+}
+
+export interface LearningList extends ReadList<LearningItem> {
+  /**
+   * False when the lessons could not be counted. Each percentage is then the last one saved on the
+   * enrolment, so a screen should say it may be out of date.
+   */
+  counted: boolean;
+}
+
 export interface CertificateRow {
   id: string;
   courseId: string | null;
@@ -158,6 +172,13 @@ export interface TrainingEvent {
   signups: number;
   /** Has the person this list was read for already signed up? */
   iAmGoing: boolean;
+}
+
+export interface TrainingEventQuery {
+  forEmployeeId?: string | null;
+  departmentId?: string | null;
+  includePast?: boolean;
+  limit?: number;
 }
 
 export interface LearningWriteResult {
@@ -203,19 +224,24 @@ function todayIso(): string {
 }
 
 /**
- * Both ensures, in one call.
+ * Both schema checks, in one call.
  *
- * ITEM_SELECT now names training_lessons, training_lesson_completions, training_progress and
- * training_lesson_progress. A MISSING RELATION FAILS THE WHOLE QUERY, LEFT JOIN or not — it is a
- * parse-time error, not a row-level one — so a database where one of those tables had never been
- * created would take the learning path down instead of degrading it. learning-progress.ts declares
- * all four additively (CREATE TABLE IF NOT EXISTS, no DROP), and this makes sure that has run before
- * the first read. Both ensures are memoised per process, so the second call costs nothing.
+ * FROM 2026-08-09 TO 2026-12-20 THE FIRST LINE CALLED THIS FUNCTION. Every caller was moved from
+ * ensurePerformanceSchema() to this wrapper with a find-and-replace, and it renamed the call in here
+ * too. All nine functions below then ran out of stack before they sent a query, so nobody could see,
+ * assign or withdraw training. performance-learning.test.ts fails if that comes back.
+ *
+ * IT CREATES NOTHING IN PRODUCTION. src/lib/ensure-once.ts turns both checks into no-ops there, so a
+ * table nobody created by hand is simply missing, and the reads below have to cope with that.
  */
 async function ensureLearningSchema(): Promise<void> {
-  await ensureLearningSchema();
+  await ensurePerformanceSchema();
   await ensureLearningProgressSchema();
 }
+
+/** No such table, or no such column. Any other error is a failed read, and asking again is no help. */
+const isMissingSchema = (e: any): boolean =>
+  ['42P01', '42703'].includes(String(e?.cause?.code || e?.code || ''));
 
 function mapItem(r: any): LearningItem {
   // ONE derivation, shared with courseProgress() in learning-progress.ts. Two copies of this
@@ -275,8 +301,10 @@ function mapItem(r: any): LearningItem {
  * list, with two different percentages, and neither of them wrong. The lateral picks the most
  * finished row by the same rule courseProgress() uses: a second row that says nothing must never
  * erase a completion recorded on the first.
+ *
+ * `counted: false` leaves the two laterals out, and with them every lesson table. See readItems().
  */
-const ITEM_SELECT = sql`
+const itemSelect = (counted: boolean): SQL => sql`
   SELECT a.*,
          c.title AS course_title,
          c.slug AS course_slug,
@@ -285,7 +313,7 @@ const ITEM_SELECT = sql`
          en.id AS enrollment_id,
          en.progress_pct AS progress_pct,
          en.completed_at AS completed_at,
-         ${PROGRESS_SELECT_SQL},
+         ${counted ? sql`${PROGRESS_SELECT_SQL},` : sql``}
          e.full_name AS employee_name
     FROM hr_learning_assignments a
     LEFT JOIN training_courses c ON c.id = a.course_id
@@ -297,11 +325,38 @@ const ITEM_SELECT = sql`
        LIMIT 1
     ) en ON TRUE
     LEFT JOIN hr_employees e ON e.id = a.employee_id
-    ${PROGRESS_LATERAL_SQL}`;
+    ${counted ? PROGRESS_LATERAL_SQL : sql``}`;
+
+/**
+ * Run one list query. Rejects when the list itself cannot be read.
+ *
+ * A MISSING TABLE FAILS THE WHOLE QUERY, LEFT JOIN or not. The lesson counts come from three
+ * completion tables that no db/*.sql file creates, so production may not have all of them, and one
+ * absent count must not hide what somebody was asked to do. The same list is then read without the
+ * counts, and `counted` tells the screen which of the two it got.
+ */
+async function readItems(rest: (counted: boolean) => SQL): Promise<{ items: LearningItem[]; counted: boolean }> {
+  await ensureLearningSchema();
+  try {
+    const rows = rowsOf(await db.execute(sql`${itemSelect(true)} ${rest(true)}`));
+    return { items: rows.map(mapItem), counted: true };
+  } catch (e: any) {
+    if (!isMissingSchema(e)) throw e;
+    logFail(MOD, 'lessons could not be counted, reading the list without them:', e);
+  }
+  const rows = rowsOf(await db.execute(sql`${itemSelect(false)} ${rest(false)}`));
+  return { items: rows.map(mapItem), counted: false };
+}
 
 // -------------------------------------------------------------------------------------------------
 // THE LEARNING PATH
 // -------------------------------------------------------------------------------------------------
+
+/** The rows for one person. Above its callers: `const` is not hoisted. */
+const assignedTo = (employeeId: string) => (): SQL => sql`
+       WHERE a.employee_id = ${employeeId}::uuid AND a.status = 'assigned'
+       ORDER BY a.required DESC, a.due_on ASC NULLS LAST, a.created_at DESC
+       LIMIT 200`;
 
 /**
  * One person's assigned learning: required first, then whatever is due soonest — WITH the read state
@@ -313,52 +368,50 @@ const ITEM_SELECT = sql`
  * course is quietly overdue is being misled by their own tools. The list is unchanged — the caller
  * now gets to say which of the two happened.
  */
-export async function learningPathRead(
-  employeeId: string,
-): Promise<{ read: 'ok' | 'unreadable'; items: LearningItem[] }> {
-  if (!isUuid(employeeId)) return { read: 'ok', items: [] };
+export async function learningPathRead(employeeId: string): Promise<LearningList> {
+  if (!isUuid(employeeId)) return { read: 'ok', items: [], counted: true };
   try {
-    await ensureLearningSchema();
-    const rows = rowsOf(await db.execute(sql`
-      ${ITEM_SELECT}
-       WHERE a.employee_id = ${employeeId}::uuid AND a.status = 'assigned'
-       ORDER BY a.required DESC, a.due_on ASC NULLS LAST, a.created_at DESC
-       LIMIT 200`));
-    return { read: 'ok', items: rows.map(mapItem) };
+    return { read: 'ok', ...(await readItems(assignedTo(employeeId))) };
   } catch (e: any) {
     logFail(MOD, 'learningPathRead', e);
-    return { read: 'unreadable', items: [] };
+    return { read: 'unreadable', items: [], counted: false };
   }
 }
 
-/** The same read, for callers with nothing useful to do with the distinction. */
+/**
+ * The same list as a plain array, which REJECTS when it could not be read.
+ *
+ * It used to return [] instead. Its callers (digital-twin.ts, fusion/providers.ts,
+ * intelligence/sources.ts and the founder's person page) each catch a failure and say the learning
+ * record could not be read. Given [], they said nothing had been assigned.
+ */
 export async function learningPathFor(employeeId: string): Promise<LearningItem[]> {
-  return (await learningPathRead(employeeId)).items;
+  if (!isUuid(employeeId)) return [];
+  return (await readItems(assignedTo(employeeId))).items;
 }
 
-/** Assigned learning across a set of people — the manager and HR views. */
-export async function learningForEmployees(employeeIds: readonly string[]): Promise<LearningItem[]> {
+/** Assigned learning across a set of people: a manager's own reports. */
+export async function learningForEmployeesRead(employeeIds: readonly string[]): Promise<LearningList> {
   const ids = employeeIds.filter(isUuid);
-  if (ids.length === 0) return []; // never emit `IN ()`
+  if (ids.length === 0) return { read: 'ok', items: [], counted: true }; // never emit `IN ()`
   try {
-    await ensureLearningSchema();
-    const rows = rowsOf(await db.execute(sql`
-      ${ITEM_SELECT}
+    return {
+      read: 'ok',
+      ...(await readItems(() => sql`
        WHERE a.employee_id IN (${uuidList(ids)}) AND a.status = 'assigned'
        ORDER BY e.full_name ASC, a.required DESC, a.due_on ASC NULLS LAST
-       LIMIT 500`));
-    return rows.map(mapItem);
+       LIMIT 500`)),
+    };
   } catch (e: any) {
-    logFail(MOD, 'learningForEmployees', e);
-    return [];
+    logFail(MOD, 'learningForEmployeesRead', e);
+    return { read: 'unreadable', items: [], counted: false };
   }
 }
 
 /** Everything assigned, for the console. `learning.assign` territory — the caller checks. */
-export async function allAssignments(opts: { overdueOnly?: boolean; limit?: number } = {}): Promise<LearningItem[]> {
+export async function allAssignmentsRead(opts: { overdueOnly?: boolean; limit?: number } = {}): Promise<LearningList> {
   const lim = Math.min(Math.max(Number(opts.limit) || 200, 1), 500);
-  try {
-    await ensureLearningSchema();
+  const rest = (counted: boolean): SQL => {
     const overdue = opts.overdueOnly === true
       // OVERDUE AGAINST THE COMPANY'S DAY, NOT THE SERVER'S. CURRENT_DATE is the database session's
       // date; nothing sets that session's zone, so it is UTC while the learner's deadline was set in
@@ -370,20 +423,28 @@ export async function allAssignments(opts: { overdueOnly?: boolean; limit?: numb
       // wrote that column, so this filter excluded nobody: a learner who had completed every lesson
       // of a required course was still listed as overdue and still chased for it. The same lateral
       // the rest of the row reads answers it now. en.completed_at is kept in the test as well, so a
-      // course with no lessons authored still counts as finished once something sets it.
+      // course with no lessons authored still counts as finished once something sets it. Without
+      // the counts, the saved percentage decides, by the same 100 that deriveProgress() uses.
       ? sql`AND a.due_on IS NOT NULL AND a.due_on < (NOW() AT TIME ZONE 'Asia/Kolkata')::date
-            AND en.completed_at IS NULL AND NOT ${IS_COMPLETE_SQL}`
+            AND en.completed_at IS NULL
+            AND ${counted ? sql`NOT ${IS_COMPLETE_SQL}` : sql`COALESCE(en.progress_pct, 0) < 100`}`
       : sql``;
-    const rows = rowsOf(await db.execute(sql`
-      ${ITEM_SELECT}
+    return sql`
        WHERE a.status = 'assigned' ${overdue}
        ORDER BY a.due_on ASC NULLS LAST, e.full_name ASC
-       LIMIT ${lim}`));
-    return rows.map(mapItem);
+       LIMIT ${lim}`;
+  };
+  try {
+    return { read: 'ok', ...(await readItems(rest)) };
   } catch (e: any) {
-    logFail(MOD, 'allAssignments', e);
-    return [];
+    logFail(MOD, 'allAssignmentsRead', e);
+    return { read: 'unreadable', items: [], counted: false };
   }
+}
+
+/** The same list without the read state. An empty array here can also mean the read failed. */
+export async function allAssignments(opts: { overdueOnly?: boolean; limit?: number } = {}): Promise<LearningItem[]> {
+  return (await allAssignmentsRead(opts)).items;
 }
 
 /**
@@ -666,7 +727,7 @@ export async function reconcileLearnerLinks(): Promise<LearnerLinkReport> {
  * training. `isPaid` is returned rather than the row being hidden, because a company that has paid
  * for seats has a real reason to assign one.
  */
-export async function courseOptions(limit = 200): Promise<CourseOption[]> {
+export async function courseOptionsRead(limit = 200): Promise<ReadList<CourseOption>> {
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);
   try {
     const rows = rowsOf(await db.execute(sql`
@@ -677,7 +738,7 @@ export async function courseOptions(limit = 200): Promise<CourseOption[]> {
          AND (access_type IS NULL OR access_type IN ('public', 'both', 'employees'))
        ORDER BY title ASC
        LIMIT ${lim}`));
-    return rows.map((r: any) => ({
+    const items = rows.map((r: any) => ({
       id: String(r.id),
       title: r.title ? String(r.title) : 'Untitled course',
       category: r.category ? String(r.category) : null,
@@ -686,12 +747,18 @@ export async function courseOptions(limit = 200): Promise<CourseOption[]> {
       accessType: r.access_type ? String(r.access_type) : null,
       isPaid: r.is_free !== true && r.is_paid_course === true && Number(r.price_inr_paise || 0) >= 100,
     }));
+    return { read: 'ok', items };
   } catch (e: any) {
     // training_courses is created by an admin page rather than a schema file, so on a fresh database
     // it can genuinely be absent. An empty picker with an honest empty state beats a 500.
-    logFail(MOD, 'courseOptions', e);
-    return [];
+    logFail(MOD, 'courseOptionsRead', e);
+    return { read: 'unreadable', items: [] };
   }
+}
+
+/** The same courses without the read state. An empty array here can also mean the read failed. */
+export async function courseOptions(limit = 200): Promise<CourseOption[]> {
+  return (await courseOptionsRead(limit)).items;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -704,9 +771,7 @@ export async function courseOptions(limit = 200): Promise<CourseOption[]> {
  * `forEmployeeId` decides only whether `iAmGoing` is true — it never filters the list. A calendar
  * that hid sessions somebody had not signed up for would be a calendar nobody could use to sign up.
  */
-export async function listTrainingEvents(
-  opts: { forEmployeeId?: string | null; departmentId?: string | null; includePast?: boolean; limit?: number } = {},
-): Promise<TrainingEvent[]> {
+export async function listTrainingEventsRead(opts: TrainingEventQuery = {}): Promise<ReadList<TrainingEvent>> {
   const lim = Math.min(Math.max(Number(opts.limit) || 60, 1), 200);
   const me = isUuid(opts.forEmployeeId) ? String(opts.forEmployeeId) : null;
   try {
@@ -731,7 +796,7 @@ export async function listTrainingEvents(
        WHERE t.status = 'scheduled' ${timeFilter} ${deptFilter}
        ORDER BY t.starts_at ASC
        LIMIT ${lim}`));
-    return rows.map((r: any) => ({
+    const items = rows.map((r: any) => ({
       id: String(r.id),
       title: r.title ? String(r.title) : 'Training session',
       description: r.description ? String(r.description) : null,
@@ -748,10 +813,16 @@ export async function listTrainingEvents(
       signups: Number(r.signups) || 0,
       iAmGoing: r.i_am_going === true,
     }));
+    return { read: 'ok', items };
   } catch (e: any) {
-    logFail(MOD, 'listTrainingEvents', e);
-    return [];
+    logFail(MOD, 'listTrainingEventsRead', e);
+    return { read: 'unreadable', items: [] };
   }
+}
+
+/** The same sessions without the read state. An empty array here can also mean the read failed. */
+export async function listTrainingEvents(opts: TrainingEventQuery = {}): Promise<TrainingEvent[]> {
+  return (await listTrainingEventsRead(opts)).items;
 }
 
 /** Schedule a session. `learning.assign` territory — the caller checks and passes `orgWide`. */

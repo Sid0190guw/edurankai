@@ -323,6 +323,15 @@ export function normaliseLink(v: unknown): string | null {
   return s.slice(0, 1000);
 }
 
+/** A JSON object as the driver returns it: parsed, or as text. Null when it is neither. */
+function asObject(v: any): any {
+  let o: any = v;
+  if (typeof o === 'string') {
+    try { o = JSON.parse(o); } catch { o = null; }
+  }
+  return o && typeof o === 'object' && !Array.isArray(o) ? o : null;
+}
+
 /** Parse a JSONB column into entries, dropping anything that is not shaped like one. */
 function entries(v: any): ProfileEntry[] {
   let list: any = v;
@@ -366,17 +375,13 @@ export async function getProfile(employeeId: string): Promise<EmployeeProfile | 
   try {
     await ensureProfileSchema();
 
+    // THE ROW AS JSON, NOT A LIST OF COLUMNS. The live table is older than db/hr-schema.sql and has no
+    // `address`, and one name it does not know fails the whole query: in December 2026 nobody could
+    // open their own profile. Read this way, a column the table lacks is an empty field.
     const er = rows(await db.execute(sql`
-      SELECT id, full_name, employee_code, designation, work_email, personal_email, email, phone,
-             date_of_birth, nationality, address, city, state, country, photo_url,
-             emergency_contact_name, emergency_contact_phone, emergency_contact_relation,
-             bank_name, bank_holder, bank_account_number, bank_ifsc, bank_branch,
-             pan_number, uan_number, pf_number, esic_number
-        FROM hr_employees
-       WHERE id = ${employeeId}::uuid
-       LIMIT 1`));
-    if (!er.length) return null;
-    const e = er[0];
+      SELECT to_jsonb(e) AS person FROM hr_employees e WHERE e.id = ${employeeId}::uuid LIMIT 1`));
+    const e: any = er.length ? asObject(er[0].person) : null;
+    if (!e) return null;
 
     const pr = rows(await db.execute(sql`
       SELECT * FROM hr_employee_profile WHERE employee_id = ${employeeId}::uuid LIMIT 1`));
@@ -533,20 +538,36 @@ export async function savePersonal(
     return { ok: false, error: 'That date of birth is not a date we can read. Use the date picker.' };
   }
 
-  try {
-    const wrote = rows(await db.execute(sql`
+  const address = text(input?.address, MAX_TEXT);
+  const save = (withAddress: boolean) => db.execute(sql`
       UPDATE hr_employees
          SET phone = ${text(input?.phone, 40)}::text,
              personal_email = ${text(input?.personalEmail)}::text,
              date_of_birth = ${dob}::date,
              nationality = ${text(input?.nationality, 80)}::text,
-             address = ${text(input?.address, MAX_TEXT)}::text,
+             ${withAddress ? sql`address = ${address}::text,` : sql``}
              city = ${text(input?.city, 120)}::text,
              state = ${text(input?.state, 120)}::text,
              country = ${text(input?.country, 120)}::text,
              updated_at = NOW()
        WHERE id = ${employeeId}::uuid
-      RETURNING id`));
+      RETURNING id`);
+
+  try {
+    let addressKept = true;
+    let wrote: any[];
+    try {
+      wrote = rows(await save(true));
+    } catch (e: any) {
+      // The live table has no address column until db/december-2026-missing-tables.sql is run. The rest
+      // of the form is worth saving without it, as long as the person is told what was not kept.
+      const missing = String(e?.cause?.code || e?.code || '') === '42703'
+        && /\baddress\b/.test(String(e?.cause?.message || e?.message || ''));
+      if (!missing) throw e;
+      logFail('savePersonal.noAddressColumn', e);
+      addressKept = false;
+      wrote = rows(await save(false));
+    }
     if (!wrote.length) return { ok: false, error: 'That record is not available.' };
     await logAudit({
       userId: isUuid(actorUserId) ? actorUserId : null,
@@ -555,8 +576,11 @@ export async function savePersonal(
       entityId: employeeId,
       // WHAT CHANGED, NOT WHAT IT CHANGED TO. An audit row naming a person's home address and date
       // of birth turns the audit log into a second copy of the data it is supposed to be watching.
-      diff: { fields: ['phone', 'personal_email', 'date_of_birth', 'nationality', 'address', 'city', 'state', 'country'] },
+      diff: { fields: ['phone', 'personal_email', 'date_of_birth', 'nationality', ...(addressKept ? ['address'] : []), 'city', 'state', 'country'] },
     });
+    if (!addressKept && address) {
+      return { ok: false, changed: true, error: 'Everything was saved except your address, which cannot be stored yet. Please add it again in a few days.' };
+    }
     return { ok: true, changed: true };
   } catch (e: any) {
     logFail('savePersonal', e);

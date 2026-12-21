@@ -83,7 +83,9 @@ export const POST: APIRoute = async ({ request, locals }) => {
       case 'label-add': {
         const label = (body.label || '').toString().slice(0, 80);
         if (!label) return json({ ok: false, error: 'label required' }, 400);
-        await db.execute(sql`UPDATE mail_box SET labels = (SELECT ARRAY(SELECT DISTINCT unnest(labels || ${[label]}::text[]))) WHERE ${filter}`); break;
+        // ARRAY[one parameter], the form mail-bulk.ts uses. A one-item JS array arrives as `($1)`, so
+        // `${[label]}::text[]` asked Postgres to read the bare word as an array literal, and it refused.
+        await db.execute(sql`UPDATE mail_box SET labels = (SELECT ARRAY(SELECT DISTINCT unnest(labels || ARRAY[${label}]::text[]))) WHERE ${filter}`); break;
       }
       case 'label-remove': {
         const label = (body.label || '').toString();

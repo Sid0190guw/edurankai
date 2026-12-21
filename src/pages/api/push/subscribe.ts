@@ -4,6 +4,7 @@ import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { pushSubscriptions } from '@/lib/db/schema';
 import { eq, and } from 'drizzle-orm';
+import { acceptableEndpoint } from '@/lib/push-delivery';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -16,7 +17,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   try {
     const body = await request.json();
     const { endpoint, keys } = body || {};
-    if (!endpoint || !keys?.p256dh || !keys?.auth) {
+    if (!acceptableEndpoint(endpoint) || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string') {
       return json({ ok: false, error: 'Invalid subscription data' }, 400);
     }
     const ua = (request.headers.get('user-agent') || '').slice(0, 300);
@@ -37,6 +38,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     }
     return json({ ok: true });
   } catch (err: any) {
-    return json({ ok: false, error: err.message }, 500);
+    console.error('[push/subscribe]', err?.cause?.message || err?.message);
+    return json({ ok: false, error: 'This device could not be saved just now. Try again in a minute.' }, 500);
   }
 };
