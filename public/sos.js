@@ -130,7 +130,7 @@
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         </div>
         <h2 style="font-size:20px;font-weight:800;color:#fff;margin:0 0 6px;">Send SOS Alert?</h2>
-        <p style="font-size:13px;color:#8a8a94;margin:0 0 16px;">${lat ? 'Your exact location will be shared with EduRankAI admins. Nearby users will be identified.' : 'Location not available. Alert will be sent without coordinates.'}</p>
+        <p style="font-size:13px;color:#8a8a94;margin:0 0 16px;">${lat ? 'Your exact location will be sent to HR and the administrators.' : 'Your location is not available, so the alert will be sent without it. Say where you are below if you can.'}</p>
         <textarea id="sosMessage" placeholder="What's happening? (optional)" rows="3" style="width:100%;background:#15151a;border:1px solid rgba(239,68,68,0.3);border-radius:8px;padding:10px 12px;color:#fff;font-size:13px;outline:none;resize:none;margin-bottom:14px;"></textarea>
         <div style="display:flex;gap:8px;">
           <button onclick="this.closest('div[style*=fixed]').remove()" style="flex:1;background:#15151a;border:1px solid #1a1a1f;color:#d8d8de;font-size:13px;font-weight:600;padding:12px;border-radius:10px;cursor:pointer;">Cancel</button>
@@ -200,14 +200,13 @@
         var toast = document.createElement('div');
         toast.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);background:#ef4444;color:#fff;font-size:13px;font-weight:700;padding:12px 24px;border-radius:100px;z-index:99999;text-align:center;max-width:90vw;';
         var head = document.createElement('span');
-        head.textContent = 'SOS recorded. Admins have been alerted.';
+        var told = typeof res.data.alerted === 'number' ? res.data.alerted : null;
+        head.textContent = told === null ? 'Your SOS was sent.'
+          : 'Your SOS was sent to ' + told + (told === 1 ? ' person.' : ' people.');
         var sub = document.createElement('span');
         sub.style.cssText = 'display:block;font-size:11px;font-weight:400;';
-        sub.textContent = count === null
-          ? 'Nearby users could not be counted.'
-          : count === 0
-            ? 'No one nearby was sharing a location.'
-            : count + (count === 1 ? ' nearby user identified' : ' nearby users identified');
+        sub.textContent = 'If you are in danger now, also call the emergency services.'
+          + (count ? ' ' + count + (count === 1 ? ' colleague is' : ' colleagues are') + ' nearby.' : '');
         toast.appendChild(head);
         toast.appendChild(sub);
         document.body.appendChild(toast);

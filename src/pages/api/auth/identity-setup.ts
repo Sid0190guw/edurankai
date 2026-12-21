@@ -44,6 +44,11 @@
 //      on the identity_verifications row, which is where the reviewer reads them from.
 //   6. Rate limited per account and per IP through the shared Postgres limiter, and every response
 //      about a possibly-unknown account is uniform.
+//   7. IT SAYS "SUBMITTED" ONLY WHEN SOMETHING WAS STORED. The rows meant for a reviewer were written
+//      with a word the table refuses ('pending'), the refusal was logged and stepped over, and the
+//      person was told their documents had been securely submitted. Nothing had. recordIdentity()
+//      (src/lib/auth/identity-review.ts) now returns whether the row was stored, HR is told somebody
+//      is waiting, and a failure to store is said to the person's face.
 
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
@@ -51,6 +56,7 @@ import { sql } from 'drizzle-orm';
 import { verifyIdNumber, isIdType } from '@/lib/id-verify';
 import { euclid, parseLiveDescriptor, causeOf, DESCRIPTOR_DIMS } from '@/lib/auth/face';
 import { overRecoveryLimit, clearRecoveryLimit, issueAndMailReset, RECOVERY_TTL_MINUTES } from '@/lib/auth/recovery';
+import { announceRequest, realDay, recordIdentity } from '@/lib/auth/identity-review';
 
 export const prerender = false;
 
@@ -69,6 +75,9 @@ const FACE_MATCH_THRESHOLD = 0.50;
 
 /** One answer for "no such account", so this route is not an enumeration oracle. */
 const UNIFORM_SUBMITTED = 'Your documents have been submitted. If they match an account, you will hear from us by email.';
+
+/** Said whenever the request could not be stored, whoever it was about. */
+const NOT_SAVED = 'We could not save your documents just now, so nothing has been submitted. Please try again in a few minutes, or email hr@edurankai.in and a person will help you sign in.';
 
 function normaliseName(n: string): string {
   return (n || '').toLowerCase().replace(/[^a-z\s]/g, '').replace(/\s+/g, ' ').trim();
@@ -113,7 +122,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   // ===== Basic validation =====
   if (!email || !email.includes('@')) return json({ ok: false, error: 'Valid email required' }, 400);
   if (!claimedName || claimedName.length < 2) return json({ ok: false, error: 'Name required' }, 400);
-  if (!claimedDob || !/^\d{4}-\d{2}-\d{2}$/.test(claimedDob)) return json({ ok: false, error: 'DOB must be YYYY-MM-DD' }, 400);
+  if (!realDay(claimedDob)) return json({ ok: false, error: 'Enter your date of birth as a real date (YYYY-MM-DD)' }, 400);
 
   // parseLiveDescriptor enforces what "a descriptor" means: exactly 128 finite numbers, not all
   // zeros. All-zero is a "no face found" result, not a face.
@@ -145,12 +154,13 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   try {
     const uRows = rowsOf(await db.execute(sql`SELECT id, email, name, role, identity_verified FROM users WHERE LOWER(email) = ${email} LIMIT 1`));
     if (uRows.length === 0) {
-      await db.execute(sql`
-        INSERT INTO identity_verifications (email, claimed_name, claimed_dob, id_card_type, face_match_distance, face_match_passed, verdict, reject_reason, ip_address, user_agent)
-        VALUES (${email}, ${claimedName}, ${claimedDob}, ${idCardType || null}, ${measured}, ${autoMatched}, 'rejected', 'no user with that email', ${ip || null}, ${ua})
-      `).catch((e: any) => console.error('[api/auth/identity-setup] audit(no-user)', causeOf(e)));
+      const kept = await recordIdentity({
+        userId: null, email, verdict: 'rejected', method: 'id_face', reason: 'no user with that email',
+        claimedName, claimedDob, idCardType, distance: measured, faceMatched: autoMatched, ip, userAgent: ua,
+      });
       // Same shape and status as a successful submission: whether the address exists is not
-      // something this route should confirm.
+      // something this route should confirm. The same is true of a failure to store it.
+      if (!kept.ok) return json({ ok: false, error: NOT_SAVED }, 503);
       return json({ ok: true, reviewPending: true, message: UNIFORM_SUBMITTED });
     }
     const user = uRows[0] as any;
@@ -168,29 +178,41 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       clientClaimedDistance: body?.matchDistance == null ? null : String(body.matchDistance).slice(0, 32),
     };
 
+    const request = {
+      userId: String(user.id), email, method: 'id_face', claimedName, claimedDob, idCardType,
+      idDocUrl: idCardBlobUrl, distance: measured, ip, userAgent: ua,
+    };
+
     if (!nameMatches(claimedName, user.name || '')) {
-      await db.execute(sql`
-        INSERT INTO identity_verifications (user_id, email, claimed_name, claimed_dob, id_card_type, id_card_blob_url, face_match_distance, face_match_passed, verdict, reject_reason, metadata, ip_address, user_agent)
-        VALUES (${user.id}, ${email}, ${claimedName}, ${claimedDob}, ${idCardType || null}, ${idCardBlobUrl}, ${measured}, ${autoMatched}, 'pending', 'name does not match account - manual review', ${JSON.stringify(metaBase)}::jsonb, ${ip || null}, ${ua})
-      `).catch((e: any) => console.error('[api/auth/identity-setup] audit(name)', causeOf(e)));
+      const kept = await recordIdentity({
+        ...request, verdict: 'pending_review', faceMatched: autoMatched,
+        reason: 'The name typed does not match the name on the account', metadata: metaBase,
+      });
+      if (!kept.ok) return json({ ok: false, error: NOT_SAVED }, 503);
+      await announceRequest();
       return json({ ok: true, reviewPending: true, message: UNIFORM_SUBMITTED });
     }
 
     // ── NOT an automatic match: manual review, exactly as before ──────────────
     if (!autoMatched) {
-      await db.execute(sql`
-        INSERT INTO identity_verifications (user_id, email, claimed_name, claimed_dob, id_card_type, id_card_blob_url, face_match_distance, face_match_passed, verdict, reject_reason, metadata, ip_address, user_agent)
-        VALUES (${user.id}, ${email}, ${claimedName}, ${claimedDob}, ${idCardType || null}, ${idCardBlobUrl}, ${measured}, false, 'pending',
-                ${idDescriptor ? 'auto-match below threshold - manual review' : 'no auto-match - manual review'},
-                ${JSON.stringify(metaBase)}::jsonb, ${ip || null}, ${ua})
-      `).catch((e: any) => console.error('[api/auth/identity-setup] audit(no-match)', causeOf(e)));
+      const kept = await recordIdentity({
+        ...request, verdict: 'pending_review', faceMatched: false, metadata: metaBase,
+        reason: idDescriptor ? 'The automatic check did not match the selfie to the ID' : 'The automatic face check could not run',
+      });
+      if (!kept.ok) return json({ ok: false, error: NOT_SAVED }, 503);
+      await announceRequest();
       const why = idDescriptor
         ? 'We could not automatically match your face to the ID.'
         : 'We could not run the automatic face match.';
+      // WHAT ACTUALLY REACHED US, and not more. The photo of the ID is matched on the person's own
+      // device; the reviewer sees it only if a link was pasted or the upload worked.
       return json({
         ok: true,
         reviewPending: true,
-        message: why + ' Your documents have been securely submitted for manual review - our team will verify and email you. You can also retry with brighter, even lighting and no glasses or mask.',
+        message: why + (idCardBlobUrl
+          ? ' Your ID and selfie have been sent to our team. A person will check them and email you a sign-in link.'
+          : ' Your selfie and details have been sent to our team, but the picture of your ID did not reach us. Please email a link to it to hr@edurankai.in, from the address on your account, so we can finish the check.')
+          + ' You can also try again with brighter, even lighting and no glasses or mask.',
       });
     }
 
@@ -201,18 +223,24 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     // mailbox is what finally binds the request to the account.
     const outcome = await issueAndMailReset(user, { ip, method: 'id_face_match' });
 
-    await db.execute(sql`
-      INSERT INTO identity_verifications (user_id, email, claimed_name, claimed_dob, id_card_type, id_card_blob_url, face_match_distance, face_match_passed, verdict, reject_reason, metadata, ip_address, user_agent)
-      VALUES (${user.id}, ${email}, ${claimedName}, ${claimedDob}, ${idCardType || null}, ${idCardBlobUrl}, ${measured}, true, 'pending',
-              'auto-match passed - reset link mailed, awaiting human sign-off for identity_verified',
-              ${JSON.stringify({ ...metaBase, delivery: outcome })}::jsonb, ${ip || null}, ${ua})
-    `).catch((e: any) => console.error('[api/auth/identity-setup] audit(match)', causeOf(e)));
+    // The link has gone, so this person is not waiting on anybody. It is stored for a person to
+    // confirm the identity later, and nobody is paged for it unless the mail failed.
+    const kept = await recordIdentity({
+      ...request, verdict: 'pending_review', faceMatched: true, metadata: { ...metaBase, delivery: outcome },
+      reason: outcome === 'sent' ? 'The automatic check matched and a link was emailed' : 'The automatic check matched, but the link could not be emailed',
+    });
+    if (outcome !== 'sent' && kept.ok) await announceRequest();
 
     if (outcome === 'no-address') {
       return json({ ok: false, error: 'That account has no email address on file, so a link cannot be delivered. Email hr@edurankai.in to recover it manually.' }, 409);
     }
     if (outcome === 'no-transport') {
-      return json({ ok: false, error: 'We could not send the email just now. Your documents are saved and nothing on your account has changed. Try again shortly, or email hr@edurankai.in.' }, 503);
+      return json({
+        ok: false,
+        error: 'We could not send the email just now. Nothing on your account has changed. '
+          + (kept.ok ? 'Your documents are saved and our team has been told, so a person can send you the link. ' : '')
+          + 'You can also try again shortly, or email hr@edurankai.in.',
+      }, 503);
     }
 
     await clearRecoveryLimit(email, ip, 'password-reset');

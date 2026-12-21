@@ -40,6 +40,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   overRecoveryLimit, clearRecoveryLimit, issueAndMailReset, RECOVERY_TTL_MINUTES, causeOf,
 } from '@/lib/auth/recovery';
+import { recordIdentity, type Verdict } from '@/lib/auth/identity-review';
 
 export const prerender = false;
 
@@ -236,16 +237,18 @@ async function consumeChallenge(token: string, userId: string): Promise<string[]
   return Array.isArray(parsed) ? parsed.map(String) : null;
 }
 
-async function audit(userId: string | null, verdict: string, meta: any) {
-  try {
-    await db.execute(sql`
-      INSERT INTO identity_verifications (user_id, method, verdict, metadata)
-      VALUES (${userId}, 'question_set', ${verdict}, ${JSON.stringify(meta)}::jsonb)
-    `);
-  } catch (e: any) {
-    // Not swallowed silently: an unrecorded recovery attempt is the row an investigation needs.
-    console.error('[verify-by-questions] audit', causeOf(e));
-  }
+/**
+ * The record of an attempt. It left out the email address, which the table requires, and wrote
+ * 'question_verified', a word the verdict column refuses, so not one attempt was ever kept. A pass is
+ * 'verified' with method 'question_set', which is how the review screens tell the two kinds apart.
+ * A failure to store it is logged by recordIdentity() and never changes the answer given here.
+ */
+async function audit(usr: any, verdict: Verdict, meta: any) {
+  await recordIdentity({
+    userId: String(usr.id), email: String(usr.email || ''), claimedName: usr.name || null,
+    verdict, method: 'question_set', score: typeof meta?.score === 'number' ? meta.score : null,
+    reason: verdict === 'rejected' ? 'The answers did not match closely enough' : null, metadata: meta,
+  });
 }
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
@@ -312,12 +315,12 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       if (!passed) {
         // The score is written to the audit row, where an investigator can see it, and is NOT in the
         // response. That single move is what turns this back from an oracle into a check.
-        await audit(String(ctx.usr.id), 'rejected', { reason: 'below_threshold', score: Number(aggregate.toFixed(3)), threshold: PASS_THRESHOLD, asked: askedIds });
+        await audit(ctx.usr, 'rejected', { reason: 'below_threshold', score: Number(aggregate.toFixed(3)), threshold: PASS_THRESHOLD, asked: askedIds });
         return json({ ok: false, error: UNIFORM_FAIL }, 401);
       }
 
       const outcome = await issueAndMailReset(ctx.usr as any, { ip, method: 'question_set' });
-      await audit(String(ctx.usr.id), 'question_verified', { score: Number(aggregate.toFixed(3)), threshold: PASS_THRESHOLD, asked: askedIds, delivery: outcome });
+      await audit(ctx.usr, 'verified', { score: Number(aggregate.toFixed(3)), threshold: PASS_THRESHOLD, asked: askedIds, delivery: outcome });
 
       if (outcome === 'no-address') {
         return json({ ok: false, error: 'That account has no email address on file, so a reset link cannot be delivered. Email hr@edurankai.in to recover it manually.' }, 409);

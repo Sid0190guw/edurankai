@@ -359,7 +359,7 @@ export async function listPaths(): Promise<Read<Path[]>> {
     SELECT p.*, d.name AS department_name,
            (SELECT COUNT(*)::int FROM xl_path_members m WHERE m.path_id = p.id) AS member_count,
            (SELECT COUNT(*)::int FROM xl_path_items i WHERE i.path_id = p.id) AS item_count
-      FROM xl_paths p LEFT JOIN departments d ON d.id = p.department_id
+      FROM xl_paths p LEFT JOIN departments d ON d.id = p.department_id::text
      ORDER BY p.status ASC, p.name ASC LIMIT 500`)).map((r) => ({
     id: String(r.id), name: String(r.name || ''), description: String(r.description || ''), kind: String(r.kind || 'path'), audience: String(r.audience || 'members'),
     departmentId: r.department_id ? String(r.department_id) : null, departmentName: String(r.department_name || ''), status: r.status === 'disabled' ? 'disabled' as const : 'enabled' as const,
@@ -473,7 +473,7 @@ export async function libraryFor(userId: string, role: string): Promise<Read<Lea
   return read('your library', async () => {
     const facts = await userFacts(userId, role);
     const paths = rows(await db.execute(sql`
-      SELECT p.*, d.name AS department_name FROM xl_paths p LEFT JOIN departments d ON d.id = p.department_id
+      SELECT p.*, d.name AS department_name FROM xl_paths p LEFT JOIN departments d ON d.id = p.department_id::text
        WHERE p.status = 'enabled' ORDER BY p.name ASC LIMIT 200`)).filter((p) => pathVisibleTo(
       { audience: String(p.audience), department_id: p.department_id ? String(p.department_id) : null, status: String(p.status) },
       { isEmployee: facts.isEmployee, departmentId: facts.departmentId, isMember: facts.memberOf.has(String(p.id)) },

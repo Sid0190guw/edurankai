@@ -1,9 +1,14 @@
 // POST /api/auth/save-id-doc  { url, idType?, idNumber? }
-// Saves a self-uploaded government-ID document on the signed-in user and queues
-// it for human review (shows up in the moderator / identity-verifications queue).
+// Saves a self-uploaded government-ID document on the signed-in user and queues it for a person to
+// check, at /admin/hr/sign-in-help and in the AquinTutor moderation console.
+//
+// The queue entry used to be written with a verdict the table refuses and a bare catch around it, so
+// the page said "our team will verify it" about a request no screen ever showed. The document itself
+// was saved, on the account. Both halves are reported now.
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { recordIdentity, SELF_UPLOAD } from '@/lib/auth/identity-review';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 
@@ -23,12 +28,14 @@ export const POST: APIRoute = async ({ request, locals }) => {
         id_number = COALESCE(${idNumber || null}, id_number), updated_at = NOW()
       WHERE id = ${user.id}
     `);
-    // Queue a pending verification for the reviewer (best-effort; columns self-heal).
-    await db.execute(sql`ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS id_card_blob_url TEXT`).catch(() => {});
-    await db.execute(sql`
-      INSERT INTO identity_verifications (user_id, email, claimed_name, id_card_type, id_card_blob_url, verdict, method, created_at)
-      VALUES (${user.id}, ${(user.email || '').toString()}, ${(user.name || '').toString()}, ${idType || null}, ${url}, 'pending', 'self_upload', NOW())
-    `).catch(() => {});
+    const queued = await recordIdentity({
+      userId: String(user.id), email: (user.email || '').toString(), claimedName: (user.name || '').toString(),
+      idCardType: idType, idDocUrl: url, verdict: 'pending_review', method: SELF_UPLOAD,
+      reason: 'Added by the person from their own account', metadata: idNumber ? { idNumber } : null,
+    });
+    if (!queued.ok) {
+      return json({ ok: false, error: 'Your link is saved on your account, but the request to check it could not be sent. Please press Save again in a few minutes.' }, 503);
+    }
     return json({ ok: true });
   } catch (e: any) {
     // NEITHER SWALLOWED NOR ECHOED. This was the one endpoint in the folder still returning

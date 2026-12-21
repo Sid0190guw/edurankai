@@ -43,6 +43,22 @@ export const causeOf = (e: any): string => String(e?.cause?.message || e?.messag
 export const RECOVERY_TTL_MINUTES = 30;
 
 /**
+ * How long a link sent BY A MEMBER OF STAFF stays usable.
+ *
+ * The person is not sitting at the form waiting for it: their documents were checked hours after
+ * they sent them, or they wrote to HR and went back to their day. A thirty-minute link sent at that
+ * point is expired by the time it is read, and the person starts again from nothing. It is still one
+ * use, still hashed at rest, and still goes only to the address already on the account.
+ */
+export const STAFF_LINK_TTL_MINUTES = 24 * 60;
+
+/** "30 minutes", "24 hours": what the mail says must be what the row says. */
+export function ttlWords(minutes: number): string {
+  if (minutes >= 120 && minutes % 60 === 0) return (minutes / 60) + ' hours';
+  return minutes + ' minutes';
+}
+
+/**
  * Purpose binding. A token minted by the DOB flow must not be redeemable by anything else, and vice
  * versa; the purpose is stored with the row and compared on consumption.
  */
@@ -145,9 +161,10 @@ const hashToken = (t: string): string => createHash('sha256').update(t).digest('
  * link" click invalidates the first link rather than leaving two live doors.
  */
 export async function issueRecoveryToken(
-  userId: string, purpose: RecoveryPurpose, opts: { ip?: string; method?: string } = {},
+  userId: string, purpose: RecoveryPurpose, opts: { ip?: string; method?: string; ttlMinutes?: number } = {},
 ): Promise<string> {
   await ensureRecoverySchema();
+  const ttl = Math.min(STAFF_LINK_TTL_MINUTES, Math.max(5, Math.floor(opts.ttlMinutes || RECOVERY_TTL_MINUTES)));
   const token = randomBytes(32).toString('base64url');
   await db.execute(sql`
     DELETE FROM auth_recovery_token
@@ -156,7 +173,7 @@ export async function issueRecoveryToken(
   await db.execute(sql`
     INSERT INTO auth_recovery_token (token_hash, user_id, purpose, method, created_ip, expires_at)
     VALUES (${hashToken(token)}, ${userId}, ${purpose}, ${opts.method || null}, ${opts.ip || null},
-            now() + make_interval(mins => ${RECOVERY_TTL_MINUTES}))
+            now() + make_interval(mins => ${ttl}))
   `);
   return token;
 }
@@ -278,33 +295,37 @@ const escapeHtml = (v: string): string => String(v || '')
  */
 export async function sendRecoveryMail(
   to: string | null, name: string | null, link: string,
+  opts: { ttlMinutes?: number; byStaff?: boolean } = {},
 ): Promise<DeliveryOutcome> {
   if (!to || !to.includes('@')) return 'no-address';
   const greeting = name ? 'Hello ' + name + ',' : 'Hello,';
-  const text = [
-    greeting,
-    '',
-    'Someone asked to reset the password on your EduRankAI account.',
-    'If that was you, open this link within ' + RECOVERY_TTL_MINUTES + ' minutes and choose a new password:',
-    '',
-    link,
-    '',
-    'The link can be used once and then stops working.',
-    'If this was not you, no action is needed — your password has not changed. Tell hr@edurankai.in so we can look at it.',
-  ].join('\n');
+  const within = ttlWords(opts.ttlMinutes || RECOVERY_TTL_MINUTES);
+  // Two people get this mail: one who has just asked for it on the site, and one whose documents or
+  // message a colleague has just dealt with. "Someone asked to reset your password" is the wrong
+  // sentence for the second and reads like a warning.
+  const why = opts.byStaff
+    ? 'Our team has sent you this link so you can get back into your EduRankAI account.'
+    : 'Someone asked to reset the password on your EduRankAI account.';
+  const act = opts.byStaff
+    ? 'Open it within ' + within + ' and choose a new password:'
+    : 'If that was you, open this link within ' + within + ' and choose a new password:';
+  const notYou = opts.byStaff
+    ? 'If you did not ask us for help signing in, you do not need to do anything: your password has not changed. Please tell hr@edurankai.in so we can look at it.'
+    : 'If this was not you, no action is needed: your password has not changed. Tell hr@edurankai.in so we can look at it.';
+  const text = [greeting, '', why, act, '', link, '', 'The link can be used once and then stops working.', notYou].join('\n');
   const html = '<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6;color:#111;">'
     + '<p>' + escapeHtml(greeting) + '</p>'
-    + '<p>Someone asked to reset the password on your EduRankAI account.</p>'
-    + '<p>If that was you, open this link within ' + RECOVERY_TTL_MINUTES + ' minutes and choose a new password:</p>'
+    + '<p>' + escapeHtml(why) + '</p>'
+    + '<p>' + escapeHtml(act) + '</p>'
     + '<p><a href="' + escapeHtml(link) + '">' + escapeHtml(link) + '</a></p>'
     + '<p>The link can be used once and then stops working.</p>'
-    + '<p>If this was not you, no action is needed &mdash; your password has not changed. Tell hr@edurankai.in so we can look at it.</p>'
+    + '<p>' + escapeHtml(notYou) + '</p>'
     + '</div>';
   try {
     const mod: any = await import('@/lib/email');
     const res = await mod.sendEmail({
       to,
-      subject: 'Reset your EduRankAI password',
+      subject: opts.byStaff ? 'Your EduRankAI sign-in link' : 'Reset your EduRankAI password',
       html,
       text,
     });
@@ -326,7 +347,7 @@ export async function sendRecoveryMail(
  */
 export async function issueAndMailReset(
   user: { id: string; email?: string | null; name?: string | null },
-  opts: { ip?: string; method?: string } = {},
+  opts: { ip?: string; method?: string; ttlMinutes?: number; byStaff?: boolean } = {},
 ): Promise<DeliveryOutcome> {
   const token = await issueRecoveryToken(user.id, 'password-reset', opts);
   // THE ORIGIN USED TO BE A PARAMETER, and all three callers passed
@@ -335,7 +356,8 @@ export async function issueAndMailReset(
   // recovery method carried a link nobody could open, with a valid token inside it and nothing in
   // any log to say so, because nothing failed. Resolved here now: no caller can get it wrong, and
   // src/lib/public-origin.ts explains why reading the Host header is not the repair either.
-  return await sendRecoveryMail(user.email || null, user.name || null, recoveryLink(publicOrigin(), token));
+  return await sendRecoveryMail(user.email || null, user.name || null, recoveryLink(publicOrigin(), token),
+    { ttlMinutes: opts.ttlMinutes, byStaff: opts.byStaff });
 }
 
 /**

@@ -1,7 +1,11 @@
-// Campus Ambassador programme. CA applies via /careers/campus-ambassador,
-// admin reviews + approves at /admin/campus-ambassadors, approved CAs get
-// user.role = 'campus_ambassador' which unlocks the CA-specific submission
-// flow in /portal/submissions.
+// Campus Ambassador programme. Somebody applies at /careers/campus-ambassador, an admin decides at
+// /admin/campus-ambassadors, and an approved ambassador gets the ambassador form in
+// /portal/submissions/new.
+//
+// AN AMBASSADOR IS A ROW IN campus_ambassadors, NOT A USER ROLE. Approving used to write
+// users.role = 'campus_ambassador' as well. That word is not in the user_role list, so Postgres
+// refused it every time, and the admin was told the form "will still be closed to them", which was
+// not true: activeAmbassadorFor() below has read this table since the form was fixed.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -71,10 +75,6 @@ export async function applyAsAmbassador(opts: any) {
  *  3. IT ANSWERED `{ ok: true }` WHATEVER HAPPENED. No UPDATE read its own result, so a stale list,
  *     a second click or a deleted row printed "Ambassador approved." over a statement that matched
  *     nothing. RETURNING makes the difference visible.
- *
- * The role promotion keeps its own try/catch because it is a separate write with a separate failure
- * — but it is no longer a bare `catch (_) {}`: an ambassador who was approved without their account
- * being promoted cannot use the ambassador form, and that has to be sayable on screen.
  */
 export async function decideAmbassador(opts: {
   id: string;
@@ -96,18 +96,6 @@ export async function decideAmbassador(opts: {
           updated_at = NOW()
         WHERE id = ${opts.id}
         RETURNING id, user_id, applicant_name`));
-      if (changed.length) {
-        try {
-          await db.execute(sql`
-            UPDATE users SET role = 'campus_ambassador', updated_at = NOW()
-             WHERE id IN (SELECT user_id FROM campus_ambassadors WHERE id = ${opts.id})
-               AND role = 'applicant'`);
-        } catch (e: any) {
-          console.error('[campus-ambassadors] role promotion FAILED for', opts.id, '-', why(e));
-          warning = 'they are approved, but their portal account was not promoted, so the ambassador '
-            + 'form will still be closed to them (' + why(e) + ')';
-        }
-      }
     } else if (opts.status === 'revoked' || opts.status === 'inactive' || opts.status === 'rejected') {
       // 'rejected' joins this branch precisely so the reason is STORED. revoked_at/revoked_by read
       // as "when and by whom this was closed", which is true of a refusal as much as of a
@@ -202,10 +190,8 @@ export async function decideAmbassador(opts: {
  * permanently false, so no approved ambassador ever saw the CA form and EVERY submission in the
  * product was filed as 'applicant'.
  *
- * Matched on user_id first (written when the application was made from a signed-in session) and
- * then on the application email, because decideAmbassador() only promotes the role `WHERE role =
- * 'applicant'` — an ambassador who is also an intern keeps their other role and would otherwise be
- * invisible here.
+ * Matched on user_id (written when the application was made from a signed-in session) or on the
+ * application email, for somebody who applied before they had an account.
  *
  * Returns null when there is no record. THROWS if the query fails: the caller must be able to tell
  * "not an ambassador" from "we could not find out", and a swallowed error here silently downgrades

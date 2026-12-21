@@ -381,6 +381,9 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // strictly narrower than the section. A link is a disclosure even when the page behind it is
       // locked; this one reveals only that a signal queue exists.
       { id: 'hr-signals', label: 'Signals', href: '/admin/hr/signals', icon: 'chart', section: 'hr' },
+      // Somebody writes in because they cannot sign in: find them, send a one-time link, or decide on
+      // the ID they sent. The page asks can(identity.manage), which `hr` holds with this section.
+      { id: 'hr-sign-in-help', label: 'Sign-in help', href: '/admin/hr/sign-in-help', icon: 'shield', section: 'hr' },
       { id: 'hr-onboarding',  label: 'Joining documents', href: '/admin/hr/onboarding',          icon: 'document', section: 'employees' },
       // THE ONBOARDING JOURNEY — the tracked sequence a joiner works through (equipment, accounts,
       // introductions, first-week reading, policy acknowledgements), each step with an owner resolved

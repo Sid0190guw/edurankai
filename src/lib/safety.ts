@@ -96,6 +96,105 @@ export function ensureSafetySchema(): Promise<void> {
   });
 }
 
+/** Where somebody was when they asked for help, or null when the phone gave nothing usable. */
+export function sosPosition(lat: unknown, lon: unknown): { lat: number; lon: number } | null {
+  // Zero is a real coordinate, so "is it a number in range" and never "is it truthy".
+  if (lat === null || lat === undefined || lat === '' || lon === null || lon === undefined || lon === '') return null;
+  const a = Number(lat), b = Number(lon);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 90 || Math.abs(b) > 180) return null;
+  return { lat: a, lon: b };
+}
+
+export type RaiseResult =
+  | { ok: true; alerted: number; eventId: string | null; nearbyCount: number | null }
+  | { ok: false; error: string };
+
+/**
+ * Somebody pressed Emergency SOS.
+ *
+ * ALERTING PEOPLE IS THE POINT, AND IT IS THE ONE STEP THAT MAY NOT FAIL QUIETLY. The old route did
+ * three things in order inside one try: count who was nearby, record the event, tell the staff. The
+ * last named a role that is not in the user_role list ('admin'). Postgres refuses such a query with an
+ * error, it does not read it as "matches nobody", so the call failed and nobody was told. It also
+ * refused outright when the phone gave no location, although the button had just promised the alert
+ * would be sent without one.
+ *
+ * Now: the neighbour count and the record are each allowed to fail on their own. `ok` means at least
+ * one responder has the alert, and nothing else does.
+ */
+export async function raiseSos(o: {
+  user: { id: string; name?: string | null; email?: string | null };
+  lat?: unknown; lon?: unknown; accuracy?: unknown; message?: unknown;
+}): Promise<RaiseResult> {
+  const at = sosPosition(o.lat, o.lon);
+  const accuracy = Number(o.accuracy) > 0 && Number.isFinite(Number(o.accuracy)) ? Math.round(Number(o.accuracy)) : null;
+  const message = String(o.message ?? '').trim().slice(0, 1000);
+  const name = String(o.user.name || o.user.email || 'Somebody').slice(0, 160);
+
+  // 1. Who else was close by. The names go on the record for the responder and never back to the
+  //    person's browser. LEAST/GREATEST: rounding can push the cosine a hair past 1, and acos()
+  //    raises an error there, for two people standing at the same spot.
+  let nearby: any[] | null = null;
+  if (at) {
+    try {
+      nearby = toRows<any>(await db.execute(sql`
+        SELECT * FROM (
+          SELECT ul.user_id::text AS user_id, u.name, u.email, u.role::text AS role,
+                 6371000 * acos(LEAST(1, GREATEST(-1,
+                   cos(radians(${at.lat}::float8)) * cos(radians(ul.lat)) * cos(radians(ul.lon) - radians(${at.lon}::float8))
+                   + sin(radians(${at.lat}::float8)) * sin(radians(ul.lat))))) AS distance_m
+            FROM user_locations ul JOIN users u ON u.id = ul.user_id
+           WHERE ul.user_id <> ${o.user.id}::uuid AND ul.updated_at >= NOW() - INTERVAL '10 minutes') d
+         WHERE d.distance_m <= 100 ORDER BY d.distance_m ASC LIMIT 20`));
+    } catch (e: any) {
+      console.error('[safety] SOS: people nearby could not be counted -', dbReason(e));
+    }
+  }
+
+  // 2. The record the console works from.
+  let eventId: string | null = null;
+  try {
+    await ensureSafetySchema();
+    eventId = toRows<{ id: string }>(await db.execute(sql`
+      INSERT INTO sos_events (user_id, lat, lon, accuracy, message, nearby_users, status)
+      VALUES (${o.user.id}::uuid, ${at ? at.lat : null}, ${at ? at.lon : null}, ${accuracy}, ${message || null},
+              ${JSON.stringify(nearby || [])}::jsonb, 'active')
+      RETURNING id::text AS id`))[0]?.id || null;
+  } catch (e: any) {
+    console.error('[safety] SOS: the alert could not be recorded, and is still being sent -', dbReason(e));
+  }
+
+  // 3. The people who answer: exactly the built-in roles holding `safety.respond`. Everything they
+  //    need is in the alert itself, because the console has nothing to show if step 2 failed.
+  const clock = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const title = 'EMERGENCY: ' + name + ' needs help';
+  const body = 'Sent ' + clock + ' IST.'
+    + (at ? ' Location: ' + at.lat.toFixed(5) + ', ' + at.lon.toFixed(5) + (accuracy ? ' (within about ' + accuracy + ' m).' : '.') : ' No location was available.')
+    + (message ? ' They wrote: ' + message.slice(0, 300) : '')
+    + (eventId ? '' : ' This alert could not be added to the SOS page, so please contact them directly.');
+  let alerted = 0;
+  try {
+    alerted = toRows<{ user_id: string }>(await db.execute(sql`
+      INSERT INTO notifications (user_id, title, body, type, action_url, category, priority)
+      SELECT u.id, ${title}, ${body}, 'sos_alert', '/admin/sos', 'people', 'critical'
+        FROM users u WHERE u.role::text IN ('super_admin', 'hr') AND u.is_active = true
+      RETURNING user_id`)).length;
+  } catch (e: any) {
+    console.error('[safety] SOS: NOBODY COULD BE ALERTED -', dbReason(e));
+  }
+  if (!alerted) return { ok: false, error: 'the alert could not be delivered to anybody' };
+
+  // 4. The same alert on their phones. It is already in their notifications, so this never decides
+  //    the answer. The push sender skips a copy of a notification stored in the last two minutes.
+  try {
+    const { sendPushToAdmins } = await import('@/lib/push');
+    await sendPushToAdmins({ title, body, type: 'sos_alert', url: '/admin/sos', category: 'people', priority: 'critical' });
+  } catch (e: any) {
+    console.error('[safety] SOS: phones were not reached, the alert is in notifications -', dbReason(e));
+  }
+  return { ok: true, alerted, eventId, nearbyCount: nearby ? nearby.length : null };
+}
+
 export type SosEvent = {
   id: string;
   user_id: string;
