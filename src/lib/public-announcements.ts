@@ -176,7 +176,7 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
     kicker: 'ANANTA',
     issuedBy: 'EduRankAI',
     title: 'The first ANANTA model is planned for release by September 2027',
-    dek: 'ANANTA is EduRankAI\'s foundation model research programme. Its first model is planned for release by September 2027. EVS, the existing experimental model programme, continues to develop the capabilities that contribute to it.',
+    dek: 'ANANTA is EduRankAI\'s model research programme. Its first model is planned for release by September 2027. EVS, the existing experimental model programme, continues to develop the capabilities that contribute to it.',
     published: '2026-12-13',
     cover: 'ananta',
     facts: [
@@ -227,6 +227,7 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
     versions: [
       { version: 1, date: '2026-12-13', note: 'Original publication.', sha256: '820d431034384681821e5290bb92238aa9633c29866ed4564f5cc1748fa51b98' },
       { version: 2, date: '2026-12-13', note: 'Revised on the day of publication. The opening analogy was replaced by a statement of what the programme studies; the section on education now describes evaluation across domains, of which education is one; links to the ANANTA and EVS programme pages were added. The facts announced are unchanged.', sha256: '36e8d438fb7dcccf823ade8154f73109dbe5aaf7ec1d1db43d673a28618032ef' },
+      { version: 3, date: '2026-12-22', note: 'ANANTA is now described as EduRankAI\'s model research programme; the term foundation model is no longer used. The facts announced are unchanged.', sha256: '9c0dd6decf4483151a4fff0a1790618f463d0dcbf222762d5a732a66744e3126' },
     ],
   },
 ];

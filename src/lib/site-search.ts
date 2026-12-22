@@ -22,12 +22,12 @@ export interface SearchResult {
 export interface SitePage { title: string; href: string; text: string; section: string; keywords?: string }
 
 export const SITE_PAGES: readonly SitePage[] = [
-  { section: 'EduRankAI', title: 'Home', href: '/', text: 'Consulting, education and research: SAMARTH, careers, HEI, AquinTutor and the research programme.', keywords: 'edurankai home consulting consultancy careers jobs education research' },
+  { section: 'EduRankAI', title: 'Home', href: '/', text: 'Working towards artificial superintelligence: the research programme, SAMARTH consulting, careers and HEI.', keywords: 'edurankai home artificial superintelligence asi research consulting consultancy careers jobs education' },
   { section: 'Research', title: 'Research', href: '/research', text: 'How intelligent systems learn, reason and generalise; the ANANTA and EVS programmes.', keywords: 'artificial superintelligence asi reasoning learning generalisation publications' },
-  { section: 'Research', title: 'ANANTA, the foundation model programme', href: '/research/ananta', text: 'The first ANANTA model is planned for release by September 2027.', keywords: 'foundation model llm language model release 2027' },
+  { section: 'Research', title: 'ANANTA, the model programme', href: '/research/ananta', text: 'The first ANANTA model is planned for release by September 2027.', keywords: 'model llm language model reasoning release 2027' },
   { section: 'Research', title: 'EVS, the experimental programme', href: '/research/evs', text: 'Architectures, learning methods, optimisation and evaluation.', keywords: 'experiments experimental model' },
   { section: 'Research', title: 'Announcements', href: '/announcements', text: 'Official records with permanent identifiers, versions and SHA-256 hashes.', keywords: 'news records publications press' },
-  { section: 'EduRankAI', title: 'About EduRankAI', href: '/about', text: 'A consulting, education and research organisation based in India.', keywords: 'company organisation mission principles founder' },
+  { section: 'EduRankAI', title: 'About EduRankAI', href: '/about', text: 'A research, consulting and education organisation based in India, working towards artificial superintelligence as a long-term objective.', keywords: 'company organisation mission principles founder' },
   { section: 'EduRankAI', title: 'Careers and open roles', href: '/careers', text: 'Research, engineering and operations roles at every level.', keywords: 'jobs hiring internship apply vacancies work' },
   { section: 'EduRankAI', title: 'Events', href: '/events', text: 'Talks, workshops and events.' },
   { section: 'EduRankAI', title: 'Contact', href: '/contact', text: 'How to reach EduRankAI.', keywords: 'email phone address support help' },
@@ -52,7 +52,7 @@ export const SITE_PAGES: readonly SitePage[] = [
   { section: 'SAMARTH', title: 'Consulting jobs at SAMARTH', href: '/samarth/careers', text: 'Associate and Principal Consultant positions in every practice, Pan India, open to everybody.', keywords: 'careers jobs hiring consultant associate principal positions vacancies' },
   { section: 'SAMARTH X', title: 'SAMARTH X, venture building', href: '/samarth/x', text: 'For founders: teams, resources and planned founder sustenance stipends.', keywords: 'startup founder venture incubator stipend' },
   { section: 'SAMARTH X', title: 'Apply to SAMARTH X', href: '/samarth/x/apply', text: 'Apply as a founder.' },
-  { section: 'AquinTutor', title: 'AquinTutor', href: '/aquintutor', text: 'The learning platform used in EduRankAI\'s education work.', keywords: 'courses learning tutor assessments' },
+  { section: 'AquinTutor', title: 'AquinTutor', href: '/aquintutor', text: 'The learning platform. It is not open yet.', keywords: 'courses learning tutor assessments' },
   { section: 'Policies', title: 'Policies', href: '/policy', text: 'EduRankAI policies.', keywords: 'policy rules' },
   { section: 'Policies', title: 'Privacy', href: '/p/privacy', text: 'How EduRankAI handles personal data.', keywords: 'data protection personal information' },
   { section: 'Policies', title: 'Terms', href: '/p/terms', text: 'Terms of use.' },
