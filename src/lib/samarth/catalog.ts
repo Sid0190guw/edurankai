@@ -19,7 +19,7 @@ export const SAMARTH = {
     'We bring together advanced technologies, research, engineering capabilities and specialised talent to help businesses, governments, manufacturers and institutions conceptualise, develop and implement the intelligent systems and infrastructure of tomorrow.',
   philosophy: 'We identify the opportunity, understand the challenge, mobilise the best expertise and engineer the future.',
   description:
-    'SAMARTH is the research, technology consulting, engineering, technology transfer, intelligent infrastructure and venture-building initiative of EduRankAI. It works with governments, public bodies, businesses, manufacturers, universities, research institutions and individuals worldwide.',
+    'SAMARTH is the consulting practice of EduRankAI: management consulting, technology consulting, research, engineering, technology transfer, intelligent infrastructure and venture building. It works with governments, public bodies, businesses, manufacturers, universities, research institutions and individuals worldwide.',
   reach: 'Based in India. Open to organisations in every country.',
 };
 
@@ -574,7 +574,230 @@ export const TOPICS: readonly Topic[] = [
     ],
     related: ['research-infrastructure', 'technology-transfer', 'gpu-computing'],
   },
+
+  // MANAGEMENT CONSULTING. One page per practice SAMARTH hires consultants for (the practices in
+  // src/data/samarth-positions.ts); the technology practices already have their pages above. Each
+  // page states the regulated work it leaves to registered professionals.
+  {
+    slug: 'strategy-consulting',
+    title: 'Strategy consulting',
+    description: 'Strategy and corporate development consulting: growth choices, market entry, portfolio and capital allocation, and the case for mergers and partnerships.',
+    lead: 'A strategy is a small number of choices an organisation commits to: where to compete, how to win there and what to stop doing. SAMARTH strategy consultants help boards, founders and leadership teams make those choices on evidence, and set out what it takes to carry them through.',
+    problems: ['Growth that has stalled in the core business', 'A board asked to approve a move it cannot yet evaluate', 'More opportunities than capital or management time to pursue them', 'A proposed acquisition or partnership with an untested commercial case'],
+    scope: ['Growth and portfolio strategy', 'Market entry and expansion into new countries, regions and channels', 'Capital allocation across businesses and projects', 'Business-model design and unit economics', 'Commercial due diligence of acquisitions, investments and partners', 'Decision support for boards and investment committees'],
+    approach: [DISCOVERY_STEP, { step: 'Framing', detail: 'The decision is written down with the people who will take it, together with the evidence that would change their mind.' }, { step: 'Analysis', detail: 'Market, customer, competitor and financial analysis aimed at that decision, with every source dated and every assumption visible.' }, { step: 'Recommendation', detail: 'Options compared on value, risk and what each demands of the organisation, ending in a recommendation and a plan for the first year.' }],
+    deliverables: ['Decision paper for the board or leadership team', 'Market and competitor evidence base', 'Financial and scenario model you can rerun', 'Implementation plan with owners and milestones'],
+    boundaries: ['Legal, tax, accounting and securities opinions are given only by the registered professionals the law requires. SAMARTH works alongside your advisers, not in their place.', 'SAMARTH does not arrange finance, deal in securities or act as a broker in any transaction.'],
+    faq: [
+      { q: 'Is strategy consulting only for large companies?', a: 'No. Founders, family businesses, growing companies, public enterprises and non-profits all face strategic choices. The engagement is scoped to the size of the decision.' },
+      { q: 'Can you assess an acquisition target?', a: 'SAMARTH carries out commercial due diligence: the market, the customers, the competitive position and the business plan of the target. Financial, legal and tax due diligence are done by the qualified firms you appoint.' },
+      { q: 'Will you help carry the strategy out?', a: 'If you want that. Implementation support is proposed separately after the strategy work, with its own scope and price.' },
+    ],
+    related: ['financial-advisory', 'marketing-consulting', 'technology-consultancy'],
+  },
+  {
+    slug: 'operations-consulting',
+    title: 'Operations and supply chain consulting',
+    description: 'Operations and supply chain consulting: process and cost improvement, procurement, inventory, logistics networks, plants and service operations.',
+    lead: 'Most operating problems are visible on the floor before they show in the accounts: queues, rework, stock that does not move and suppliers who miss dates. SAMARTH operations consultants measure where time, cost and quality are lost, fix the causes with the people who run the work, and leave behind the routines that keep the gains.',
+    problems: ['Costs rising faster than volume', 'Orders delivered late or incomplete', 'Inventory tying up cash while shortages continue', 'A supplier base that is concentrated, slow or hard to see'],
+    scope: ['Process mapping and lean improvement', 'Procurement and supplier strategy', 'Inventory, demand and production planning', 'Logistics, warehousing and distribution network design', 'Service operations, contact centres and back offices', 'Operating models, performance measures and daily management routines'],
+    approach: [DISCOVERY_STEP, { step: 'Diagnostic', detail: 'Time on site or inside the service operation, with data from your systems, to measure where losses occur and size each one.' }, { step: 'Pilot', detail: 'Changes tested on one line, site or process with the team that runs it, against a measured baseline.' }, { step: 'Roll-out', detail: 'Proven changes extended in phases, with the measures and routines that hold the gains after SAMARTH leaves.' }],
+    deliverables: ['Loss and cost baseline', 'Improvement plan with each opportunity sized', 'Redesigned processes and standard work', 'Performance dashboard and management routines'],
+    boundaries: ['Savings are reported against the measured baseline, never estimated after the fact.', 'Changes to safety-critical equipment, statutory inspections and certified processes stay with your qualified staff and the certifying bodies.'],
+    faq: [
+      { q: 'Do your consultants work on site?', a: 'Yes. Operations work is done where the work happens: on the plant floor, in the warehouse or alongside the service team, as agreed in the quotation.' },
+      { q: 'Can operations work be combined with automation?', a: 'Yes. Where a process is stable and worth automating, SAMARTH engineers can quote the automation or software separately. Fixing the process comes first.' },
+    ],
+    related: ['manufacturing-transformation', 'business-process-automation', 'strategy-consulting'],
+  },
+  {
+    slug: 'financial-advisory',
+    title: 'Financial advisory and transactions',
+    description: 'Financial advisory: business plans and financial models, valuation support, transaction preparation, working capital, cost reduction and turnaround plans.',
+    lead: 'Financial decisions turn on a few numbers that someone has to stand behind: what a business is worth, how much cash it needs and when, and what happens if the plan slips. SAMARTH consultants build the models and plans those decisions rest on, and work alongside your auditors, lawyers and bankers rather than in their place.',
+    problems: ['A fundraising, sale or acquisition that needs a plan investors can test', 'Cash that runs short even while the business grows', 'Lenders or investors asking for a turnaround plan', 'A finance function that reports too late for anyone to act on the numbers'],
+    scope: ['Business plans and integrated financial models', 'Valuation support and scenario analysis', 'Transaction preparation and post-merger integration', 'Working capital and cash management', 'Cost reduction and turnaround planning', 'Finance function design, reporting and planning processes'],
+    approach: [DISCOVERY_STEP, { step: 'Baseline', detail: 'Historical results, cash flows and commitments reconciled with your accountants, so every later number starts from agreed figures.' }, { step: 'Model and plan', detail: 'An integrated model of profit, cash and balance sheet with explicit assumptions, and a plan tested against the scenarios lenders and investors will ask about.' }, QUOTE_STEP],
+    deliverables: ['Integrated financial model with documented assumptions', 'Business plan or turnaround plan', 'Cash and working-capital improvement plan', 'Board, lender and investor materials'],
+    boundaries: ['SAMARTH does not audit accounts, sign statutory valuation reports, give legal or tax opinions, or give regulated investment advice. Those come from the registered professionals the law requires.', 'SAMARTH does not raise money, place securities or act as a broker. It prepares the analysis that you and your appointed advisers use.'],
+    faq: [
+      { q: 'Can you prepare a valuation for a regulatory filing?', a: 'No. A valuation for a statutory or regulatory purpose must be signed by a registered valuer. SAMARTH can build the model and analysis that supports the valuer\'s work, if you appoint one.' },
+      { q: 'Do you work with our existing auditors and bankers?', a: 'Yes. SAMARTH work is designed to sit alongside your auditors, lawyers, bankers and tax advisers, with each party\'s responsibility written into the quotation.' },
+    ],
+    related: ['strategy-consulting', 'risk-and-compliance', 'financial-services-consulting'],
+  },
+  {
+    slug: 'hr-consulting',
+    title: 'HR and organisation consulting',
+    description: 'People and organisation consulting: organisation design, workforce planning, roles and grades, performance and pay frameworks, and change management.',
+    lead: 'An organisation chart is the visible part of how decisions, responsibility and pay actually work. SAMARTH people and organisation consultants redesign structures, roles and HR processes so that people know what they own, how they are measured and how they can progress.',
+    problems: ['Unclear roles and duplicated decisions after growth or a merger', 'Hiring that cannot keep pace with the plan', 'Pay and grades that staff see as inconsistent', 'A major change that people are not adopting'],
+    scope: ['Organisation design and spans of control', 'Workforce planning and capability assessment', 'Role architecture, job descriptions and grading', 'Performance management and pay frameworks', 'Hiring, onboarding and learning processes', 'Change management and communication for transformations'],
+    approach: [DISCOVERY_STEP, { step: 'Diagnosis', detail: 'Interviews, a review of structures and HR data, and a map of how decisions are actually taken today.' }, { step: 'Design', detail: 'Options for structure, roles and processes tested with leaders and, where you choose, with employee representatives.' }, { step: 'Transition', detail: 'A phased plan for moving people, systems and policies to the new design, with communication at each step.' }],
+    deliverables: ['Current organisation and decision-rights map', 'Target organisation design with role descriptions', 'Grading, performance or pay framework', 'Transition and communication plan'],
+    boundaries: ['Employment-law advice, statutory compliance opinions and representation in disputes come from qualified employment lawyers.', 'Data about individual employees is used only for the agreed purpose, seen only by the people who need it, and kept only for the agreed period.'],
+    faq: [
+      { q: 'Can you help a small company set up HR for the first time?', a: 'Yes. A small company can start with job descriptions, a simple grading structure and its core HR processes, scoped as one fixed assignment.' },
+      { q: 'Do you make decisions about individual employees?', a: 'No. SAMARTH designs structures, frameworks and processes. Decisions about individual people stay with your management, under your policies and the law.' },
+    ],
+    related: ['strategy-consulting', 'operations-consulting', 'risk-and-compliance'],
+  },
+  {
+    slug: 'marketing-consulting',
+    title: 'Marketing, sales and pricing consulting',
+    description: 'Marketing, sales and pricing consulting: customer research, segmentation, go-to-market plans, pricing, sales effectiveness and channel strategy.',
+    lead: 'Revenue grows when an organisation knows which customers it serves best, what they will pay for and how to reach them at a sensible cost. SAMARTH consultants build that understanding from customer evidence and turn it into pricing, channel and sales decisions that can be measured.',
+    problems: ['Marketing spend with no clear link to revenue', 'Prices set by habit or by matching competitors', 'A sales team that wins deals unevenly', 'A new product or market with no tested route to customers'],
+    scope: ['Customer research and segmentation', 'Go-to-market and launch planning', 'Pricing strategy, discount policy and price testing', 'Sales process, coverage and incentive design', 'Channel and distribution strategy', 'Marketing measurement and budget allocation'],
+    approach: [DISCOVERY_STEP, { step: 'Customer evidence', detail: 'Interviews, surveys and your own sales and pricing data, to learn who buys, why and at what price.' }, { step: 'Decisions and tests', detail: 'Segments, prices, offers and channels proposed with a way to test each one before a full roll-out.' }, { step: 'Roll-out', detail: 'Measures, targets and routines handed to the teams who will run them.' }],
+    deliverables: ['Customer segmentation and research findings', 'Go-to-market or pricing plan', 'Sales process and coverage design', 'Marketing and sales measurement framework'],
+    boundaries: ['Customer research follows the consent and privacy rules of each country concerned, and personal data is used only for the agreed study.', 'Advertising and promotional claims are checked against the rules of each market by your legal advisers before use.'],
+    faq: [
+      { q: 'Do you run advertising campaigns?', a: 'No. SAMARTH advises on strategy, pricing, channels and measurement. Campaigns are run by your team or the agencies you choose, against the plan.' },
+      { q: 'Can a new price be tested before everyone pays it?', a: 'Often, yes: with one segment, region or channel first. Where a test is not possible, the plan says so and sets out how the change will be monitored.' },
+    ],
+    related: ['strategy-consulting', 'data-and-analytics', 'websites'],
+  },
+  {
+    slug: 'risk-and-compliance',
+    title: 'Risk and compliance consulting',
+    description: 'Risk and compliance consulting: enterprise risk frameworks, internal controls, regulatory readiness, data protection programmes and governance.',
+    lead: 'Regulators, lenders and boards increasingly ask an organisation to show how it knows its risks are under control. SAMARTH consultants design risk frameworks, controls and compliance programmes that fit how the organisation actually works, so that evidence of control comes from everyday operations rather than being assembled before an inspection.',
+    problems: ['A new regulation with an approaching deadline', 'Audit findings that keep coming back', 'A board that cannot see the organisation\'s main risks in one place', 'Data protection obligations that nobody owns'],
+    scope: ['Enterprise risk management frameworks and risk registers', 'Internal control design and testing', 'Regulatory readiness and compliance programmes', 'Data protection and privacy programmes', 'Governance, policies and board reporting', 'Third-party and supplier risk'],
+    approach: [DISCOVERY_STEP, { step: 'Assessment', detail: 'Obligations and risks mapped to the processes, systems and people that carry them, with the gaps ranked by consequence.' }, { step: 'Design', detail: 'Controls, policies and reporting built into existing processes, with an owner named for each.' }, { step: 'Readiness', detail: 'Controls tested on samples and evidence organised before any external review, with a plan for what remains.' }],
+    deliverables: ['Register of obligations and risks', 'Control framework with owners and tests', 'Policies and procedures', 'Board risk report and remediation plan'],
+    boundaries: ['SAMARTH does not give legal opinions, statutory audit opinions or certifications. Those come from qualified lawyers, auditors and accredited certification bodies.', 'A readiness review is not a certification. Whether an organisation complies is decided by the regulator, auditor or certifying body concerned.'],
+    faq: [
+      { q: 'Can you certify us against a standard?', a: 'No. Certification is granted by accredited certification bodies. SAMARTH helps you prepare, so that the certifying body finds the controls in place and working.' },
+      { q: 'Do you work for regulated financial institutions?', a: 'Yes, within the same limit: SAMARTH designs and tests controls and programmes, and legal, audit and regulatory opinions remain with the professionals and bodies the law names.' },
+    ],
+    related: ['cybersecurity-architecture', 'financial-advisory', 'financial-services-consulting'],
+  },
+  {
+    slug: 'sustainability-consulting',
+    title: 'Sustainability and climate consulting',
+    description: 'Sustainability and climate consulting: emissions baselines, decarbonisation plans, climate risk, sustainability reporting readiness and energy transition.',
+    lead: 'Customers, lenders and regulators now ask for the emissions and climate exposure of a business, and expect a plan to reduce them that holds up to scrutiny. SAMARTH consultants measure the baseline, cost the options and build a transition plan that an organisation can fund and run.',
+    problems: ['A customer or lender asking for emissions data the organisation does not have', 'Reduction targets announced without a costed plan', 'Physical climate risk to sites, suppliers or crops', 'Sustainability reporting obligations with unclear data sources'],
+    scope: ['Emissions inventories and baselines', 'Decarbonisation and energy transition plans', 'Climate risk and resilience assessment', 'Sustainability reporting readiness and data systems', 'Circular economy, waste and water strategies', 'Sustainable procurement and supplier engagement'],
+    approach: [DISCOVERY_STEP, { step: 'Baseline', detail: 'Energy, fuel, materials and supplier data collected and checked against a recognised accounting method, with gaps and estimates marked.' }, { step: 'Options', detail: 'Reduction and adaptation measures costed, with their effect on emissions, risk and operating cost.' }, { step: 'Plan', detail: 'A transition plan with milestones, owners and the data systems needed to report progress.' }],
+    deliverables: ['Emissions baseline with a documented method', 'Costed reduction and adaptation options', 'Transition plan with milestones', 'Reporting data map and readiness assessment'],
+    boundaries: ['SAMARTH does not issue assurance or verification statements on sustainability reports. Independent assurance providers do.', 'Offsets and credits are never presented as reductions, and every estimate is labelled as an estimate.'],
+    faq: [
+      { q: 'Can you verify our sustainability report?', a: 'No. Assurance is given by independent providers. SAMARTH helps build the data, methods and controls so that the report can be assured.' },
+      { q: 'Do you also engineer energy projects?', a: 'SAMARTH engineers can quote energy technology work separately, and regulated energy work goes only through licensed partners.' },
+    ],
+    related: ['energy-technology', 'operations-consulting', 'risk-and-compliance'],
+  },
+  {
+    slug: 'infrastructure-advisory',
+    title: 'Infrastructure and transport advisory',
+    description: 'Infrastructure and transport advisory: feasibility and demand studies, project structuring support, programme management and urban mobility planning.',
+    lead: 'Infrastructure commits public and private money for decades, so the decisions taken before construction matter most. SAMARTH consultants help project owners test whether a project is needed, what form it should take and how it can be delivered, and then help them manage delivery against the plan.',
+    problems: ['A proposed project whose demand and cost have not been tested', 'A programme running late with no clear view of why', 'Several agencies that must agree before anything moves', 'A city planning transport without reliable travel data'],
+    scope: ['Pre-feasibility and feasibility studies', 'Demand and traffic studies', 'Project structuring and procurement strategy support', 'Programme and project management offices', 'Urban mobility and logistics planning', 'Asset management and maintenance planning'],
+    approach: [DISCOVERY_STEP, { step: 'Need and options', detail: 'Demand, alternatives and constraints set out, so that the project owner can see whether to proceed and in what form.' }, { step: 'Structuring', detail: 'Costs, risks, phasing and delivery models compared, in a form the approving authority and financiers can review.' }, { step: 'Delivery support', detail: 'Programme management, reporting and coordination of designers and contractors, if the owner wants it.' }],
+    deliverables: ['Feasibility or pre-feasibility report', 'Demand study and options appraisal', 'Procurement and delivery strategy', 'Programme dashboard and progress reports'],
+    boundaries: ['Engineering design, structural certification and statutory approvals are provided by licensed engineers and the authorities concerned, not by SAMARTH consultants.', 'Detailed project reports and tender documents follow the formats and rules of the approving authority.'],
+    faq: [
+      { q: 'Do you design or build infrastructure?', a: 'No. SAMARTH advises on need, options, structure and delivery, and can manage a programme for the owner. Design and construction are done by licensed engineers and contractors.' },
+      { q: 'Can a public authority engage SAMARTH?', a: 'Yes, under that authority\'s procurement and contracting rules. The government page explains how public-sector engagements are structured.' },
+    ],
+    related: ['intelligent-infrastructure', 'government-digital-infrastructure', 'public-policy-consulting'],
+  },
+  {
+    slug: 'healthcare-consulting',
+    title: 'Healthcare consulting',
+    description: 'Healthcare and life sciences consulting: hospital strategy and operations, health system planning, health economics and market access support.',
+    lead: 'Hospitals, health departments and makers of medicines and devices share one constraint: more need than money, staff and beds. SAMARTH healthcare consultants help them decide where to invest, how to run services better and how to show the value of a treatment or product, working alongside the clinicians who make every clinical judgement.',
+    problems: ['A hospital with long waits even though its beds and theatres are full', 'A health department planning facilities and staff without reliable demand data', 'A new medicine, device or diagnostic that payers do not yet fund', 'A cost per patient that nobody can explain'],
+    scope: ['Hospital and clinic strategy and service planning', 'Patient flow, theatre and bed operations', 'Health system and facility planning', 'Health economics and costing', 'Market access and launch planning for medicines, devices and diagnostics', 'Digital health and health information planning'],
+    approach: [DISCOVERY_STEP, { step: 'Evidence', detail: 'Activity, cost and outcome data reviewed with clinical and management staff, with privacy controls agreed before any patient-level data is seen.' }, { step: 'Options', detail: 'Service, investment or access options assessed on cost, capacity and the outcomes that matter to patients and payers.' }, { step: 'Implementation', detail: 'Changes planned and tested with the clinical teams who will run them.' }],
+    deliverables: ['Service or investment strategy', 'Demand, capacity and costing model', 'Health economic or value analysis', 'Implementation plan agreed with clinical leads'],
+    boundaries: ['Every clinical judgement is made by registered medical and health professionals. SAMARTH consultants do not give medical advice.', 'Regulatory submissions are signed by the qualified persons the law requires, and patient data is used only under the consent and privacy rules that apply.'],
+    faq: [
+      { q: 'Do you need access to patient records?', a: 'Aggregate or anonymised data is often enough. Where patient-level data is needed, access is agreed with the data owner first, under the privacy rules that apply.' },
+      { q: 'Do you work with makers of medicines and devices?', a: 'Yes, on strategy, costing, market access and launch planning. Regulatory and clinical decisions stay with the company\'s qualified people and the regulator.' },
+    ],
+    related: ['data-and-analytics', 'operations-consulting', 'public-policy-consulting'],
+  },
+  {
+    slug: 'agriculture-consulting',
+    title: 'Agriculture and food consulting',
+    description: 'Agriculture and food systems consulting: agribusiness strategy, value chains, farmer organisations, food processing, storage and rural programmes.',
+    lead: 'Farming and food businesses work with thin margins, uncertain weather and long chains between the field and the buyer. SAMARTH consultants help producers, processors, cooperatives, lenders and public agencies decide what to grow, process and sell, and how to reach the people at either end of the chain.',
+    problems: ['Farmers receiving a small share of the final price', 'Processing plants running well below capacity', 'Produce lost between harvest and market', 'Public agricultural programmes that are hard to monitor'],
+    scope: ['Agribusiness and food company strategy', 'Value-chain analysis and market linkages', 'Farmer producer organisations and cooperatives', 'Food processing, storage and cold-chain planning', 'Agricultural programme design and monitoring', 'Food safety and quality system readiness'],
+    approach: [DISCOVERY_STEP, { step: 'Field evidence', detail: 'Visits to farms, markets and plants, with price, yield and cost data collected along the chain.' }, { step: 'Options', detail: 'Changes in crops, processing, storage, contracts or channels assessed on income, risk and cost for each party.' }, { step: 'Plan', detail: 'A business plan or programme design, with the measures used to monitor it.' }],
+    deliverables: ['Value-chain map with costs and margins', 'Business plan or feasibility study', 'Programme design and monitoring framework', 'Market linkage and procurement plan'],
+    boundaries: ['Agronomic, veterinary and food-safety certifications are given by qualified experts and accredited bodies.', 'Data about individual farmers is collected with their consent and used only for the agreed purpose.'],
+    faq: [
+      { q: 'Do you work with farmer groups and cooperatives?', a: 'Yes. Farmer producer organisations, cooperatives and the agencies that support them are among the organisations this work is for.' },
+      { q: 'Can technology be part of the work?', a: 'Where field monitoring, traceability or forecasting would help, SAMARTH engineers can quote that work separately.' },
+    ],
+    related: ['operations-consulting', 'intelligent-systems', 'public-policy-consulting'],
+  },
+  {
+    slug: 'public-policy-consulting',
+    title: 'Public policy and economic consulting',
+    description: 'Public policy and economic consulting: policy design, programme evaluation, economic impact and cost-benefit studies, and public finance analysis.',
+    lead: 'Public programmes are judged by what changes for the people they serve, not by how much was spent. SAMARTH consultants help governments, public bodies, development organisations and the businesses that deal with them design policies, estimate economic effects and evaluate programmes with methods that others can check.',
+    problems: ['A policy proposal that needs evidence before a cabinet or board decision', 'A programme whose results nobody can measure', 'An economic impact claim that has to withstand scrutiny', 'A regulation whose costs and benefits are disputed'],
+    scope: ['Policy design and option appraisal', 'Programme monitoring and evaluation', 'Economic impact and cost-benefit studies', 'Regulatory impact assessment', 'Public finance and budget analysis', 'Industrial, regional and investment promotion strategy'],
+    approach: [DISCOVERY_STEP, { step: 'Question and method', detail: 'The policy question and the evaluation or modelling method are agreed before any analysis, including what evidence would show that the policy is not working.' }, { step: 'Evidence', detail: 'Official statistics, administrative data and field surveys analysed with documented methods and stated uncertainty.' }, { step: 'Advice', detail: 'Findings and options written for decision-makers, with technical annexes that others can reproduce.' }],
+    deliverables: ['Policy or option appraisal paper', 'Evaluation framework and report', 'Economic or cost-benefit model', 'Technical annex with data and methods'],
+    boundaries: ['Findings are reported as the evidence shows them, including findings the commissioning body did not expect.', 'SAMARTH advises. It does not represent clients before legislatures or regulators.'],
+    faq: [
+      { q: 'Can a government department engage SAMARTH directly?', a: 'Yes, under its own procurement and contracting rules. The government page explains how public-sector engagements are structured.' },
+      { q: 'Will the results be published?', a: 'Publication is the client\'s decision, set out in the contract. SAMARTH never presents a client\'s findings as its own research without permission.' },
+    ],
+    related: ['government-digital-infrastructure', 'infrastructure-advisory', 'data-and-analytics'],
+  },
+  {
+    slug: 'financial-services-consulting',
+    title: 'Financial services consulting',
+    description: 'Consulting for banks, lenders, insurers and payment companies: strategy, operating models, credit and claims processes, digital channels and controls.',
+    lead: 'Banks, lenders, insurers and payment companies change under close supervision: every new product, channel or process must also satisfy a regulator. SAMARTH consultants help them redesign products, processes and operating models so that growth, cost and control improve together.',
+    problems: ['Loan or claim decisions that take too long', 'Digital journeys that customers abandon part-way', 'A rising cost per account or per policy', 'Supervisory findings on processes or controls'],
+    scope: ['Strategy and product design for banking, lending, insurance and payments', 'Credit, underwriting and claims process redesign', 'Operating model and cost transformation', 'Digital channels and customer journeys', 'Risk, compliance and controls in operations', 'Data, analytics and model governance'],
+    approach: [DISCOVERY_STEP, { step: 'Diagnostic', detail: 'Products, journeys and processes measured from application to decision, with the regulatory obligations attached to each step.' }, { step: 'Redesign', detail: 'Changes designed with your risk and compliance teams, so that each one meets the applicable rules before launch.' }, QUOTE_STEP],
+    deliverables: ['Diagnostic of products, journeys and costs', 'Target operating model', 'Redesigned processes with their controls', 'Implementation roadmap'],
+    boundaries: ['SAMARTH does not give investment, credit or insurance advice to consumers, and does not act as an intermediary.', 'Regulatory approvals, actuarial sign-offs and legal opinions remain with your regulators, appointed actuaries and lawyers.'],
+    faq: [
+      { q: 'Do you work with small lenders and new financial companies?', a: 'Yes. Smaller lenders, cooperatives, insurers and new payment companies can start with one product or process, scoped as a fixed assignment.' },
+      { q: 'Can you help with a finding from a regulatory inspection?', a: 'SAMARTH can redesign the process and controls behind a finding and help you assemble the evidence. The response to the regulator is yours, prepared with your legal and compliance teams.' },
+    ],
+    related: ['risk-and-compliance', 'financial-advisory', 'data-and-analytics'],
+  },
+  {
+    slug: 'aerospace-consulting',
+    title: 'Aerospace and space consulting',
+    description: 'Aerospace and space consulting: market and programme strategy, supplier development, maintenance operations and satellite data applications.',
+    lead: 'Aerospace and space programmes run for years under strict qualification rules, so a wrong early choice of market, partner or design approach is costly to undo. SAMARTH consultants help manufacturers, suppliers, operators and public agencies make those choices on evidence, and plan how to qualify, produce and sell.',
+    problems: ['A supplier aiming to qualify for aerospace programmes', 'A space or satellite venture with an untested business case', 'Maintenance turnaround times that keep aircraft on the ground', 'An agency planning how to use satellite data for public services'],
+    scope: ['Market and programme strategy for aerospace and space', 'Supplier development and qualification readiness', 'Maintenance, repair and overhaul operations', 'Satellite data and earth observation applications', 'Mission and business-case economics', 'Technology roadmaps for advanced materials and systems'],
+    approach: [DISCOVERY_STEP, { step: 'Assessment', detail: 'Markets, programme requirements and your current capabilities compared, including the qualification and certification steps that apply.' }, { step: 'Plan', detail: 'A sequenced plan for capability, partners, qualification and investment, with decision points.' }, QUOTE_STEP],
+    deliverables: ['Market and programme assessment', 'Qualification readiness plan', 'Business case and mission economics', 'Technology and capability roadmap'],
+    boundaries: ['Airworthiness, launch and spectrum approvals are granted by the competent authorities, and certification work is done by approved organisations.', 'Export-controlled technology and data are handled only under the licences and rules of the countries concerned.'],
+    faq: [
+      { q: 'Can you help an engineering company enter aerospace supply chains?', a: 'Yes. Supplier development and qualification readiness are part of this work: what the programmes require, the gap to close and the order to close it in.' },
+      { q: 'Do you build satellites or launch systems?', a: 'No. SAMARTH advises on strategy, economics and applications, and can build software for satellite data. Hardware and launch work are done by qualified manufacturers and operators.' },
+    ],
+    related: ['applied-research', 'manufacturing-transformation', 'strategy-consulting'],
+  },
 ];
+
+/** Slugs of the management-consulting pages, in the order the practices are listed. */
+export const MANAGEMENT_TOPIC_SLUGS: readonly string[] = [
+  'strategy-consulting', 'operations-consulting', 'financial-advisory', 'hr-consulting', 'marketing-consulting',
+  'risk-and-compliance', 'sustainability-consulting', 'healthcare-consulting', 'financial-services-consulting',
+  'agriculture-consulting', 'infrastructure-advisory', 'public-policy-consulting', 'aerospace-consulting',
+];
+
+/** The functional practices: decisions every organisation faces. The rest are sector practices. */
+export const FUNCTIONAL_PRACTICE_SLUGS: readonly string[] = MANAGEMENT_TOPIC_SLUGS.slice(0, 7);
 
 export function topicBySlug(slug: unknown): Topic | null {
   return TOPICS.find((t) => t.slug === slug) || null;
@@ -605,13 +828,14 @@ export const AI_ASSISTANCE_NOTICE =
 // quoted. No amount is stated here.
 
 export type SegmentId = 'individuals' | 'startups' | 'small-businesses' | 'growing-companies' | 'enterprises' | 'institutions' | 'nonprofits' | 'government';
-export type TopicGroup = 'advice' | 'build' | 'ai' | 'industry' | 'infrastructure' | 'public';
+export type TopicGroup = 'management' | 'advice' | 'build' | 'ai' | 'industry' | 'infrastructure' | 'public';
 export type EngagementId = 'consultation' | 'focused' | 'fixed_scope' | 'phased' | 'milestones' | 'support' | 'package' | 'contract';
 
 export const TOPIC_GROUPS: readonly { id: TopicGroup; title: string; lead: string }[] = [
+  { id: 'management', title: 'Management consulting', lead: 'Strategy, operations, finance, people, marketing, risk and sustainability, and sector practices from healthcare and financial services to infrastructure and aerospace.' },
   { id: 'build', title: 'Software, cloud and security', lead: 'Websites, applications, first products, enterprise systems, cloud and security.' },
   { id: 'ai', title: 'AI, data and automation', lead: 'AI systems, automation of repetitive work, data platforms and decision support.' },
-  { id: 'advice', title: 'Consulting and strategy', lead: 'Independent advice, assessments, roadmaps and technology transfer.' },
+  { id: 'advice', title: 'Technology advice', lead: 'Independent technology advice, assessments, roadmaps and technology transfer.' },
   { id: 'industry', title: 'Industry and manufacturing', lead: 'Automation, robotics and transformation for plants and industrial operations.' },
   { id: 'infrastructure', title: 'Infrastructure, computing and energy', lead: 'GPU computing, data centres, intelligent facilities and energy technology.' },
   { id: 'public', title: 'Government, education and research', lead: 'Public digital infrastructure, institutional systems and research capability.' },
@@ -667,6 +891,19 @@ export const TOPIC_PROFILES: Readonly<Record<string, TopicProfile>> = {
   'data-and-analytics': { group: 'ai', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The decisions or reports that matter most', 'Where the data lives today', 'Who will use the dashboards'], engagement: ['consultation', 'fixed_scope', 'phased', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A first trusted report is a fixed-scope assignment; the platform grows in phases.', team: 'Data engineers and analysts from EduRankAI engineering.' },
   'cybersecurity-architecture': { group: 'build', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['Your systems and who uses them', 'Any security requirement from a customer or regulator', 'Incidents you know about'], engagement: ['consultation', 'fixed_scope', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A review is a fixed-scope assignment; fixes are quoted separately if you want us to make them.', team: 'Security-minded software and infrastructure engineers, with accredited partners for formal audits.' },
   'education-technology': { group: 'public', audiences: ['institutions', 'government', 'nonprofits'], prepare: ['How admissions, teaching, examinations and records run today', 'The systems already in use', 'Regulatory reporting you must produce'], engagement: ['consultation', 'package', 'phased', 'milestones', 'support', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. An institution assessment can be a published package; systems are delivered in phases, under contract where your rules require it.', team: 'Engineers who build EduRankAI\'s own learning and assessment platforms.' },
+  'strategy-consulting': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The decision you face, in a few sentences', 'Recent financial statements or management accounts, shared as links', 'Plans, board papers or market studies you already have'], engagement: ['consultation', 'focused', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A strategy question is usually a fixed-scope assignment; support in carrying it out is quoted in phases.', team: 'SAMARTH strategy consultants, with a Principal Consultant leading each engagement and sector specialists where the decision needs them.' },
+  'operations-consulting': { group: 'management', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['A description of the operation and its main processes', 'Volumes, lead times and costs you already track', 'Where you see delays, waste or complaints today'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones'], commercial: PRICED_AFTER_CONSULTATION + '. A diagnostic is a fixed-scope assignment; pilots and roll-outs are quoted in phases with milestone payments.', team: 'SAMARTH operations and supply chain consultants, with SAMARTH engineers where a change needs automation or software.' },
+  'financial-advisory': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'nonprofits'], prepare: ['The last two or three years of financial statements, shared as links', 'The current budget, plan or forecast', 'The transaction, lender or investor question you need to answer'], engagement: ['consultation', 'focused', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A model or plan is a fixed-scope assignment; turnaround and integration support is quoted in phases.', team: 'SAMARTH finance and transaction consultants, working alongside the auditors, lawyers and registered advisers you appoint.' },
+  'hr-consulting': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['Your current organisation chart, shared as a link', 'Headcount by team and the roles you plan to hire', 'The people problem you most want solved'], engagement: ['consultation', 'focused', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A design or framework is a fixed-scope assignment; transition support is quoted in phases.', team: 'SAMARTH people and organisation consultants, with qualified employment lawyers, appointed by you, for legal questions.' },
+  'marketing-consulting': { group: 'management', audiences: ['individuals', 'startups', 'small-businesses', 'growing-companies', 'enterprises', 'nonprofits'], prepare: ['Who your customers are and what they buy', 'Sales, pricing and marketing spend data, shared as links', 'The growth target or launch you are planning for'], engagement: ['consultation', 'focused', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A pricing or go-to-market question is usually a fixed-scope assignment.', team: 'SAMARTH marketing, sales and pricing consultants, with SAMARTH data engineers for measurement work.' },
+  'risk-and-compliance': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The regulations, standards or audit findings you need to address', 'Existing policies and risk registers, shared as links', 'Any deadline set by a regulator, customer or lender'], engagement: ['consultation', 'fixed_scope', 'phased', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. An assessment is a fixed-scope assignment; programmes are quoted in phases, with ongoing support if you want it.', team: 'SAMARTH risk and compliance consultants, with security engineers for technology controls, and the lawyers and auditors you appoint.' },
+  'sustainability-consulting': { group: 'management', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['Energy bills, fuel use and production volumes, shared as links', 'Any targets, customer requests or reporting obligations', 'Your sites, fleets and main suppliers'], engagement: ['consultation', 'fixed_scope', 'phased', 'support'], commercial: PRICED_AFTER_CONSULTATION + '. A baseline is a fixed-scope assignment; transition planning and reporting support are quoted in phases.', team: 'SAMARTH sustainability and energy consultants, with SAMARTH engineers for technical measures and the independent assurance providers you choose.' },
+  'infrastructure-advisory': { group: 'management', audiences: ['enterprises', 'institutions', 'government'], prepare: ['The project, its location and its sponsoring body', 'Studies, drawings or reports already prepared, shared as links', 'The approval or funding decision the work must support'], engagement: ['consultation', 'fixed_scope', 'phased', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. A feasibility study is a fixed-scope assignment; programme support is quoted in phases, under contract where your rules require it.', team: 'SAMARTH infrastructure and transport consultants, with licensed engineers and specialist partners for design and technical certification.' },
+  'healthcare-consulting': { group: 'management', audiences: ['small-businesses', 'growing-companies', 'enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The services, facilities or products concerned', 'Activity, capacity and cost data you already hold, shared as links', 'The decision or approval the work must support'], engagement: ['consultation', 'fixed_scope', 'phased', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. A study or model is a fixed-scope assignment; implementation support is quoted in phases.', team: 'SAMARTH healthcare consultants, working with your clinicians, and with registered health professionals for every clinical question.' },
+  'agriculture-consulting': { group: 'management', audiences: ['individuals', 'small-businesses', 'growing-companies', 'enterprises', 'nonprofits', 'government'], prepare: ['The crops, products or programme concerned', 'Volumes, prices and costs you already record', 'The buyers, suppliers or agencies involved'], engagement: ['consultation', 'fixed_scope', 'phased', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. A value-chain study or business plan is a fixed-scope assignment; programme support is quoted in phases.', team: 'SAMARTH agriculture and food consultants, with agronomists and food-safety specialists where the work needs them.' },
+  'public-policy-consulting': { group: 'management', audiences: ['enterprises', 'institutions', 'nonprofits', 'government'], prepare: ['The policy or programme and the decision it informs', 'Data, reports and evaluations already available, shared as links', 'When the decision will be taken, and by whom'], engagement: ['consultation', 'fixed_scope', 'phased', 'contract'], commercial: PRICED_AFTER_CONSULTATION + '. A study or evaluation is a fixed-scope assignment; longer programmes are quoted in phases, under contract where your rules require it.', team: 'SAMARTH public policy consultants and economists, with statisticians and field partners where data must be collected.' },
+  'financial-services-consulting': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises'], prepare: ['The products, channels or processes concerned', 'Volumes, turnaround times and costs, shared as links', 'Any regulatory findings or obligations that apply'], engagement: ['consultation', 'fixed_scope', 'phased', 'milestones'], commercial: PRICED_AFTER_CONSULTATION + '. A diagnostic is a fixed-scope assignment; redesign and implementation are quoted in phases with milestone payments.', team: 'SAMARTH financial services consultants, with SAMARTH risk, data and technology specialists, and your appointed actuaries and lawyers for regulated questions.' },
+  'aerospace-consulting': { group: 'management', audiences: ['startups', 'small-businesses', 'growing-companies', 'enterprises', 'institutions', 'government'], prepare: ['Your products, capabilities and any qualifications already held', 'The programmes, customers or missions you are aiming for', 'Plans or studies already prepared, shared as links'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. An assessment or business case is a fixed-scope assignment; capability programmes are quoted in phases.', team: 'SAMARTH aerospace and space consultants, with SAMARTH engineers for software and data work, and approved organisations for any certification.' },
   'applied-research': { group: 'public', audiences: ['individuals', 'startups', 'growing-companies', 'enterprises', 'institutions'], prepare: ['The research question and what decision it informs', 'Existing data, code or papers, shared as links', 'Constraints on time, data and publication'], engagement: ['consultation', 'fixed_scope', 'phased'], commercial: PRICED_AFTER_CONSULTATION + '. A feasibility study is a fixed-scope assignment; longer research is quoted in phases.', team: 'Researchers and research software engineers from EduRankAI research.' },
 };
 

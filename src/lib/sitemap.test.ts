@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
-  FIXED_PAGES, JOB_PAGES_REBUILT, SITEMAP_FILES, fixedEntries, jobEntries, laterOf, learningEntries,
+  CAREERS_PAGE_ROUTES, FIXED_PAGES, JOB_PAGES_REBUILT, SITEMAP_FILES, fixedEntries, jobEntries, laterOf, learningEntries,
   sitemapDate, sitemapIndexXml, teamEntries, urlsetXml, xmlResponse,
 } from './sitemap';
 
@@ -58,6 +58,16 @@ describe('the jobs', () => {
   it('dates each job by its last change, and never earlier than the day the pages were rebuilt', async () => {
     const r = await jobEntries(answering([{ slug: 'old', updated_at: '2026-08-01T00:00:00Z' }, { slug: 'new', updated_at: '2027-01-05T00:00:00Z' }]));
     expect(r).toEqual({ complete: true, entries: [{ path: '/careers/old', lastmod: JOB_PAGES_REBUILT }, { path: '/careers/new', lastmod: '2027-01-05' }] });
+  });
+
+  it('leaves out a role whose address a page of its own answers', async () => {
+    const r = await jobEntries(answering([{ slug: 'campus-ambassador', updated_at: '2027-01-05T00:00:00Z' }, { slug: 'data-analyst', updated_at: '2027-01-05T00:00:00Z' }]));
+    expect(r.entries.map((e) => e.path)).toEqual(['/careers/data-analyst']);
+  });
+
+  it('knows every page of its own under /careers', () => {
+    const routes = readdirSync('src/pages/careers').filter((n) => n !== '[slug].astro').map((n) => n.replace(/\.astro$/, '')).sort();
+    expect([...CAREERS_PAGE_ROUTES].sort()).toEqual(routes);
   });
 
   it('asks only for jobs that accept applications now', () => {

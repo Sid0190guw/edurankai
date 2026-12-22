@@ -303,7 +303,7 @@ describe('copy and governance rules', () => {
     expect(GOVERNMENT_LEVELS.map((l) => l.value)).toContain('international');
   });
   it('gives every capability page substance and unique slugs', () => {
-    expect(catalog.TOPICS.length).toBe(23);
+    expect(catalog.TOPICS.length).toBe(36);
     expect(new Set(catalog.TOPICS.map((t) => t.slug)).size).toBe(catalog.TOPICS.length);
     for (const t of catalog.TOPICS) {
       expect(t.description.length, t.slug).toBeLessThanOrEqual(160);

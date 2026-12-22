@@ -22,7 +22,7 @@ import type { SegmentId } from '@/lib/samarth/catalog';
 import { segmentById } from '@/lib/samarth/audiences';
 
 export type NeedKind =
-  | 'advice' | 'assessment' | 'website' | 'app' | 'mvp' | 'automation' | 'ai' | 'data'
+  | 'advice' | 'assessment' | 'business' | 'website' | 'app' | 'mvp' | 'automation' | 'ai' | 'data'
   | 'modernise' | 'security' | 'research' | 'infrastructure' | 'industrial' | 'government' | 'venture';
 
 export type Scale = 'one_question' | 'one_deliverable' | 'several_systems' | 'organisation';
@@ -32,6 +32,7 @@ export type Urgency = 'not_said' | 'weeks' | 'quarter' | 'planning';
 export const NEEDS: readonly { value: NeedKind; label: string }[] = [
   { value: 'advice', label: 'Advice or a second opinion on a technology question' },
   { value: 'assessment', label: 'An assessment of our technology and a roadmap' },
+  { value: 'business', label: 'Strategy, operations, finance, people, marketing, risk or sustainability' },
   { value: 'website', label: 'A website' },
   { value: 'app', label: 'A web or mobile application, portal or internal tool' },
   { value: 'mvp', label: 'A first product (prototype or MVP) for a new venture' },
@@ -109,6 +110,7 @@ const BUILD_NEEDS: readonly NeedKind[] = ['website', 'app', 'mvp', 'automation',
 const TOPICS_FOR: Readonly<Record<NeedKind, string[]>> = {
   advice: ['technology-consultancy'],
   assessment: ['technology-consultancy'],
+  business: ['strategy-consulting', 'operations-consulting', 'financial-advisory', 'marketing-consulting'],
   website: ['websites'],
   app: ['web-and-mobile-applications', 'enterprise-software'],
   mvp: ['mvp-development', 'web-and-mobile-applications'],
@@ -208,6 +210,14 @@ export function recommendStartingPoint(input: StartingPointInput): StartingPoint
     why.push(...p.reasons);
     for (const alt of p.alternatives) { const a = packageByCode(alt); if (a) later.push('If the scope turns out wider: ' + a.label + ' (' + priceLabel(a) + ').'); }
     return result({ title: 'An assessment and roadmap from the published packages', detail: 'After the consultation, the assessment package that fits your category and size, at its published price. Its scope is confirmed by a consultant before you pay.', model: 'fixed_fee' }, { code: p.code, label: p.label, price: p.price });
+  }
+
+  // Management consulting: a diagnostic first, quoted on its own (one question went to the
+  // consultation above). Never a technology package: those are priced for technology assessments.
+  if (need === 'business') {
+    why.push('A management question larger than one decision starts with a diagnostic: the problem measured and the options set out, quoted at a fixed price after the consultation.');
+    later.push('Help in carrying out the chosen option is quoted in phases, only if you want it, and you can stop after any phase.');
+    return result({ title: 'A diagnostic first, quoted after the consultation', detail: 'A bounded piece of work that measures the problem and compares the options, before any larger engagement is proposed.', model: 'fixed_scope' }, null);
   }
 
   // Research: a scoped proposal, feasibility first.

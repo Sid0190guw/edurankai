@@ -124,18 +124,29 @@ async function read(db: Db, what: string, query: any, map: (row: any) => Sitemap
 }
 
 /**
+ * Addresses under /careers that a page of its own answers (src/pages/careers). A role whose slug is
+ * one of these can never be reached at /careers/<slug>: the page is served instead, with no job markup,
+ * so the address is left out of the jobs file (the page itself is listed among the fixed pages where it
+ * belongs there). sitemap.test.ts keeps this list in step with the folder.
+ */
+export const CAREERS_PAGE_ROUTES: readonly string[] = [
+  'campus-ambassador', 'department', 'departments', 'division', 'fee-waiver', 'hr-support', 'membership', 'opportunities',
+];
+
+/**
  * Jobs that accept applications now. The published-status column is read through to_jsonb because it
  * is an added column: asked for by name it fails the whole read on a database that does not have it,
  * and a sitemap with no jobs in it still looks valid.
  */
 export async function jobEntries(db: Db): Promise<SitemapRead> {
-  return read(db, 'open jobs', sql`
+  const jobs = await read(db, 'open jobs', sql`
     SELECT r.slug, r.updated_at FROM roles r
      WHERE r.is_open = TRUE
        AND COALESCE(to_jsonb(r)->>'job_status', 'PUBLISHED') = 'PUBLISHED'
        AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
      ORDER BY r.updated_at DESC LIMIT 45000`,
     (x) => ({ path: '/careers/' + String(x.slug), lastmod: laterOf(x.updated_at, JOB_PAGES_REBUILT) }));
+  return { ...jobs, entries: jobs.entries.filter((e) => !CAREERS_PAGE_ROUTES.includes(e.path.slice('/careers/'.length))) };
 }
 
 /** Teams and research divisions that have something open, dated by their newest job. */
