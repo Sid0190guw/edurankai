@@ -22,7 +22,7 @@ function env(v: Partial<Record<(typeof KEYS)[number], string | undefined>>) {
 describe('publicOrigin', () => {
   it('falls back to the site constant when nothing is configured', () => {
     env({});
-    expect(publicOrigin()).toBe('https://edurankai.in');
+    expect(publicOrigin()).toBe('https://www.edurankai.in');
   });
 
   it('prefers PUBLIC_SITE_URL, then SITE_URL', () => {
@@ -44,7 +44,7 @@ describe('publicOrigin', () => {
   it('refuses a loopback host in production, whatever is configured', () => {
     for (const bad of ['http://localhost:4321', 'http://127.0.0.1:3000', 'http://0.0.0.0:8080']) {
       env({ PUBLIC_SITE_URL: bad, NODE_ENV: 'production' });
-      expect(publicOrigin()).toBe('https://edurankai.in');
+      expect(publicOrigin()).toBe('https://www.edurankai.in');
     }
   });
 
@@ -53,9 +53,9 @@ describe('publicOrigin', () => {
   // they can open.
   it('still refuses loopback when NODE_ENV is unset or unrecognised', () => {
     env({ PUBLIC_SITE_URL: 'http://localhost:4321' });
-    expect(publicOrigin()).toBe('https://edurankai.in');
+    expect(publicOrigin()).toBe('https://www.edurankai.in');
     env({ PUBLIC_SITE_URL: 'http://localhost:4321', NODE_ENV: 'staging' });
-    expect(publicOrigin()).toBe('https://edurankai.in');
+    expect(publicOrigin()).toBe('https://www.edurankai.in');
   });
 
   it('honours a loopback host in development, where that is the whole point', () => {
@@ -65,6 +65,6 @@ describe('publicOrigin', () => {
 
   it('falls back rather than emitting a malformed setting as a link', () => {
     env({ PUBLIC_SITE_URL: 'not a url at all' });
-    expect(publicOrigin()).toBe('https://edurankai.in');
+    expect(publicOrigin()).toBe('https://www.edurankai.in');
   });
 });

@@ -189,7 +189,7 @@ function isExempt(path: string): boolean {
   if (path.startsWith('/api/')) return true;
   if (path.startsWith('/_astro/')) return true;
   if (path.startsWith('/favicon')) return true;
-  if (path === '/robots.txt' || path === '/sitemap.xml' || path === '/manifest.webmanifest' || path === '/sw.js') return true;
+  if (path === '/robots.txt' || path === '/sitemap.xml' || (path.startsWith('/sitemap-') && path.endsWith('.xml')) || path === '/manifest.webmanifest' || path === '/sw.js') return true;
   // Auth + enrollment surfaces
   if (path === '/enroll-face') return true;
   if (path === '/portal/face-setup') return true;

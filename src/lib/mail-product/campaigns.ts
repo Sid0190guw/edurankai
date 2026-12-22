@@ -12,6 +12,7 @@
 // messages out. This project has already shipped one screen that claimed a status it never sent.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { SITE } from '@/lib/site';
 import { sendExternal } from '@/lib/mail-transport';
 import { getMailConfig } from '@/lib/mail';
 import { ensureMailProductSchema, canTransition, CAMPAIGN_STATUSES, type CampaignStatus } from './schema';
@@ -294,7 +295,7 @@ export async function dispatchBatch(campaignId: string, batchSize = 25): Promise
         contact,
         campaignName: c.name,
         // A one-click opt-out that actually resolves. /mail/unsubscribe is a public route.
-        unsubscribeUrl: `https://edurankai.in/mail/unsubscribe?c=${encodeURIComponent(String(row.contact_id || ''))}&k=${encodeURIComponent(campaignId)}`,
+        unsubscribeUrl: `${SITE.url}/mail/unsubscribe?c=${encodeURIComponent(String(row.contact_id || ''))}&k=${encodeURIComponent(campaignId)}`,
         missing: 'blank',
       },
     );
@@ -393,7 +394,7 @@ export async function sendTest(campaignId: string, to: string): Promise<{ ok: bo
   const merged = personalizeMessage(
     { subject: '[TEST] ' + c.subject, html: c.body_html, text: c.body_text || htmlToText(c.body_html) },
     { contact: { email: to, first_name: 'Test', last_name: 'Recipient', fields: {} }, campaignName: c.name,
-      unsubscribeUrl: 'https://edurankai.in/mail/unsubscribe', missing: 'sample' },
+      unsubscribeUrl: SITE.url + '/mail/unsubscribe', missing: 'sample' },
   );
 
   const from = c.from_email

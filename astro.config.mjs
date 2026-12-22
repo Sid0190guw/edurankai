@@ -56,7 +56,7 @@ export default defineConfig({
     ? vercel({ excludeFiles: astroSources })
     : node({ mode: 'standalone' }),
   integrations: [tailwind({ applyBaseStyles: false })],
-  site: 'https://edurankai.in',
+  site: 'https://www.edurankai.in',
   // /policy/fees argued the case for an application fee that no longer exists (removed
   // 2026-07 — src/lib/application-fee.ts returns 0 / exempt for every level). The page is
   // deleted, but it sat in every public footer for months, so send the indexed URL to the
