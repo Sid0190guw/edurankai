@@ -5,9 +5,12 @@ export const SITE = {
   // canonical tag, sitemap entry and piece of structured data must name this host: naming the other
   // one told search engines that no page here is the original. src/lib/site-address.test.ts guards it.
   url: 'https://www.edurankai.in',
-  tagline: 'Research into intelligence',
+  // WHAT EDURANKAI IS, in the words every page shares: the default meta description, the Organization
+  // and WebSite structured data on every page, the FAQ's answer to "What is EduRankAI?". Concrete on
+  // purpose (owner, 2026-12-21: the old research-first wording told a visitor nothing they could use).
+  tagline: 'Consulting, education and research',
   description:
-    'EduRankAI is a research and engineering organisation in India. It studies how intelligent systems learn, reason and generalise, builds foundation models to test what it finds, and pursues artificial superintelligence as a long-term scientific objective.',
+    'EduRankAI is a consulting, education and research organisation based in India. SAMARTH, its consulting practice, advises businesses, institutions and governments in every country on strategy, operations, finance, people, technology and engineering. HEI is building an index of higher education institutions, AquinTutor is the learning platform used in its education work, and its research programme studies how intelligent systems learn, reason and generalise.',
   emails: {
     // General / non-HR contact. hr@ is reserved for careers, applications,
     // offers and HR matters only.
@@ -20,15 +23,16 @@ export const SITE = {
   copyright: '(c) 2026 EduRankAI - Building for Bharat. Building for the World.'
 };
 
-/** The links shown in the institutional header on wide screens. Everything else is one click away
- *  in the menu (NAV_GROUPS). Recruitment is deliberately not a header button: it is one destination
- *  among several, not the call to action of every page. */
+/** The links shown in the institutional header on wide screens, in the order a visitor most often
+ *  needs them. Everything else is one click away in the menu (NAV_GROUPS). Careers is a header link
+ *  since the owner asked for open positions to be easy to find (2026-12-21); it is a link like the
+ *  others, not a call to action. ANANTA is reached through Research. */
 export const NAV_PRIMARY = [
-  { label: 'Research', href: '/research' },
-  { label: 'ANANTA', href: '/research/ananta' },
-  { label: 'Announcements', href: '/announcements' },
-  { label: 'HEI', href: '/hei' },
   { label: 'SAMARTH', href: '/samarth' },
+  { label: 'HEI', href: '/hei' },
+  { label: 'Careers', href: '/careers' },
+  { label: 'Research', href: '/research' },
+  { label: 'Announcements', href: '/announcements' },
   { label: 'About', href: '/about' }
 ];
 
@@ -50,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: 'Divisions',
     items: [
       { label: 'HEI', href: '/hei', note: 'Holistic Education Index' },
-      { label: 'SAMARTH', href: '/samarth', note: 'Consulting, research and engineering' },
+      { label: 'SAMARTH', href: '/samarth', note: 'Management, technology and engineering consulting' },
       { label: 'SAMARTH X', href: '/samarth/x', note: 'Venture building' },
       { label: 'AquinTutor', href: '/aquintutor', note: 'Learning platform' }
     ]
