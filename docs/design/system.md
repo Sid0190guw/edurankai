@@ -110,6 +110,7 @@ Every figure is an SVG computed at render time from the data it shows, in `src/c
 | `VentureFigures` | SAMARTH X: teams forming around centres, polygons approaching a circle, a branching tree |
 | `HeiFigures` | HEI: the directory by first letter (empty letters stay empty), and four comparison axes with nothing yet assessed |
 | `HeiFramework` | HEI's four areas around the student |
+| `PracticeWheel` | SAMARTH's consulting positions: one spoke per practice, with the Associate and Principal grades along it (from the position catalogue) |
 | `RecordCover`, `RecordArt` | covers for official records |
 | `LearningField`, `MadhavaSeries`, `OptimiserPaths` | research figures |
 
