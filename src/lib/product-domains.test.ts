@@ -18,6 +18,10 @@ import { fileURLToPath } from 'node:url';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { CATALOG_DEPARTMENTS, ROLE_CATALOG } from '@/data/role-catalog';
+// SAMARTH Consulting is published by its own module and kept out of ROLE_CATALOG, so the /admin/roles
+// importer and its repair buttons never write to those rows. Its department and positions are real
+// all the same, and count here.
+import { SAMARTH_DEPARTMENT, SAMARTH_POSITIONS } from '@/data/samarth-positions';
 import {
   PRODUCT_DOMAINS,
   departmentsForProduct,
@@ -28,10 +32,10 @@ import {
   openPostingClause,
 } from '@/lib/product-domains';
 
-const DEPT_IDS = new Set(CATALOG_DEPARTMENTS.map((d) => String(d.id)));
+const DEPT_IDS = new Set([...CATALOG_DEPARTMENTS, SAMARTH_DEPARTMENT].map((d) => String(d.id)));
 const rolesPerDept = (() => {
   const m = new Map<string, number>();
-  for (const r of ROLE_CATALOG as Array<{ departmentId: string }>) {
+  for (const r of [...ROLE_CATALOG, ...SAMARTH_POSITIONS] as Array<{ departmentId: string }>) {
     m.set(r.departmentId, (m.get(r.departmentId) || 0) + 1);
   }
   return m;
@@ -51,7 +55,9 @@ const rolesPerDept = (() => {
  * already removed from Visvambhara on exactly that evidence, and giving the quantum-communications
  * programme its own page is not new evidence for mapping it back.
  */
-const UNSTAFFED = new Set(['sancharan', 'sampark', 'sambandh', 'foundational-models', 'akasha-q', 'samarth']);
+// samarth left this set on 2026-12-22: it now has its own department, SAMARTH Consulting, whose
+// positions are written in src/data/samarth-positions.ts.
+const UNSTAFFED = new Set(['sancharan', 'sampark', 'sambandh', 'foundational-models', 'akasha-q']);
 
 describe('the mapping points at departments that exist', () => {
   it('every department id is a real catalogue department', () => {

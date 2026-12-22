@@ -31,9 +31,17 @@ import {
 // anything that writes — a challenge, a session, a rate-limit counter that must not be spent twice
 // for one attempt.
 import { withDbRetry, withDbTimeout } from '@/lib/db-timeout';
+import { safeNextPath } from '@/lib/auth/safe-next';
+
+// WHERE A SIGN-IN LANDS. Somebody sent here from an application (pressing Apply on a job while
+// signed out, or a session that ended between two steps) goes back to it; everybody else lands on
+// the portal. safeNextPath() keeps the destination on this site. Declared before every use below:
+// `const` is not hoisted.
+const nextDest = safeNextPath(Astro.url.searchParams.get('next'), '');
+const nextQuery = nextDest ? '?next=' + encodeURIComponent(nextDest) : '';
 
 if (Astro.locals.user) {
-  return Astro.redirect('/portal');
+  return Astro.redirect(nextDest || '/portal');
 }
 
 // Declared before the handler that uses them - `const` is not hoisted.
@@ -109,7 +117,8 @@ async function startSession(userId: string, req: Request, ip: string | undefined
  * and async so none of them changes shape. The users.role read it used to make is gone with it.
  */
 async function destinationFor(_userId: string): Promise<string> {
-  return '/portal';
+  // A page this person was sent here from comes first; it is on this site by construction.
+  return nextDest || '/portal';
 }
 
 let errorMsg = '';
@@ -177,7 +186,7 @@ if (Astro.request.method === 'POST') {
     // whatever the server managed to do, so the person is back at the password form either way.
     await withDbTimeout(dropPendingChallenge(pendingToken), 'portalLogin.dropChallenge', 2000).catch(() => {});
     clearPendingCookies(Astro.cookies);
-    return Astro.redirect('/portal/login');
+    return Astro.redirect('/portal/login' + nextQuery);
   } else if (action === 'face_verified') {
     // Face used as the FIRST factor (face-only sign-in).
     const liveRaw = (fd2.get('live_descriptor') as string) || '';
@@ -238,7 +247,7 @@ if (Astro.request.method === 'POST') {
             const t = await withDbTimeout(startPendingChallenge(u.id, SURFACE, 'face'), 'portalLogin.faceChallenge');
             Astro.cookies.delete(LEGACY_FACE_COOKIE, { path: '/' });
             setPendingCookie(Astro.cookies, t);
-            return Astro.redirect('/portal/login');
+            return Astro.redirect('/portal/login' + nextQuery);
           } else {
             const dest = await destinationFor(u.id);
             await startSession(u.id, Astro.request, Astro.clientAddress, Astro.cookies);
@@ -254,7 +263,7 @@ if (Astro.request.method === 'POST') {
     }
   } else if (action === 'cancel_face') {
     clearPendingCookies(Astro.cookies);
-    return Astro.redirect('/portal/login');
+    return Astro.redirect('/portal/login' + nextQuery);
   } else if (action === 'face_only_init') {
     const identifier = (fd2.get('email') as string || '').trim();
     try {
@@ -284,7 +293,7 @@ if (Astro.request.method === 'POST') {
         Astro.cookies.set(LEGACY_FACE_COOKIE, u.id, {
           path: '/', httpOnly: true, sameSite: 'lax', secure: PENDING_COOKIE_SECURE, maxAge: PENDING_TTL_SECONDS,
         });
-        return Astro.redirect('/portal/login');
+        return Astro.redirect('/portal/login' + nextQuery);
       } else {
         // One message for every failure. Separate "Account not found" and "no face
         // enrolled" replies told an attacker which handles exist.
@@ -369,7 +378,7 @@ if (Astro.request.method === 'POST') {
             if ((optedIn || legacyFaceRule) && await withDbRetry(() => canCompleteSecondStep(u.id), 'portalLogin.canComplete')) {
               const t = await withDbTimeout(startPendingChallenge(u.id, SURFACE, 'password'), 'portalLogin.challenge');
               setPendingCookie(Astro.cookies, t);
-              return Astro.redirect('/portal/login');
+              return Astro.redirect('/portal/login' + nextQuery);
             }
             await startSession(u.id, Astro.request, Astro.clientAddress, Astro.cookies);
             await withDbTimeout(db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, u.id)), 'portalLogin.pwLastLogin', 2000).catch(() => {});
@@ -567,7 +576,7 @@ const showPasswordForm = !requireSecondStep && !requireFaceFirstFactor;
 
   {showPasswordForm && (
     <p style="text-align:center;font-size:14px;color:#6b7280;margin-top:20px;">
-      New here? <a href="/portal/signup" style="color:#DC5000;font-weight:600;text-decoration:none;">Create an account</a>
+      New here? <a href={'/portal/signup' + nextQuery} style="color:#DC5000;font-weight:600;text-decoration:none;">Create an account</a>
     </p>
   )}
 
@@ -596,15 +605,22 @@ const showPasswordForm = !requireSecondStep && !requireFaceFirstFactor;
   </form>
 )}
 
+<span id="login-next" hidden data-next={nextDest}></span>
 <script src="/webauthn-client.js" is:inline></script>
 <script is:inline>
   (function () {
+    // Where the server would have sent this person after a password sign-in. The passkey and
+    // authenticator-code endpoints answer with the portal by default; anything more specific they
+    // return (an enrolment step, the admin console) is kept.
+    var nextEl = document.getElementById('login-next');
+    var NEXT = (nextEl && nextEl.getAttribute('data-next')) || '';
+    function landing(r) { return (r && r !== '/portal') ? r : (NEXT || '/portal'); }
     var pk = document.getElementById('pkLoginBtn'), pkErr = document.getElementById('pkLoginErr');
     if (pk) {
       if (!window.eraPasskeySupported) pk.style.display = 'none';
       pk.addEventListener('click', async function () {
         if (pkErr) pkErr.textContent = ''; pk.disabled = true; var t = pk.innerHTML; pk.textContent = 'Follow your device prompt…';
-        try { var r = await window.eraPasskeyLogin(); location.href = r.redirect || '/portal'; }
+        try { var r = await window.eraPasskeyLogin(); location.href = landing(r && r.redirect); }
         catch (e) { if (pkErr) pkErr.textContent = (e && e.message) || 'Could not sign in with passkey.'; pk.disabled = false; pk.innerHTML = t; }
       });
     }
@@ -630,7 +646,7 @@ const showPasswordForm = !requireSecondStep && !requireFaceFirstFactor;
         d = { error: 'We could not reach the server. Check your connection and try again.' };
       }
       tb.disabled = false;
-      if (d.ok) location.href = d.redirect || '/portal'; else if (te) te.textContent = d.error || 'Invalid email or code.';
+      if (d.ok) location.href = landing(d.redirect); else if (te) te.textContent = d.error || 'Invalid email or code.';
     });
   })();
 </script>

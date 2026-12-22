@@ -73,6 +73,7 @@ export const CLUSTERS: readonly Cluster[] = [
   { id: 'cost-guides', name: 'Planning and cost guides', intent: 'informational', segment: 'all', primary: '/samarth/insights', supporting: ['/samarth/questions'], queries: ['how to estimate software development cost', 'how to choose a software development partner', 'how to plan a government technology platform'] },
   // Programmes
   { id: 'venture', name: 'Venture building', intent: 'commercial', segment: 'startups', primary: '/samarth/x', supporting: ['/samarth/x/apply', '/samarth/for/startups'], queries: ['ai startup incubation programme', 'venture building programme', 'research to product venture'] },
+  { id: 'careers', name: 'Consulting positions at SAMARTH', intent: 'navigational', segment: 'all', primary: '/samarth/careers', supporting: [], queries: ['consulting jobs in india', 'management consultant jobs', 'associate consultant jobs', 'principal consultant jobs', 'samarth careers', 'strategy consulting careers india'] },
   { id: 'partners', name: 'Technology partner registration', intent: 'transactional', segment: 'all', primary: '/samarth/partners', supporting: [], queries: ['become a technology partner', 'engineering partner registration'] },
   { id: 'events', name: 'Hackathons and AI challenges', intent: 'informational', segment: 'all', primary: '/samarth/events', supporting: ['/samarth/x'], queries: ['ai hackathon', 'intelligent systems challenge'] },
 ];

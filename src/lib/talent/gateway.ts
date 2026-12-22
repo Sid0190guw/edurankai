@@ -48,7 +48,7 @@ import {
 import {
   GATE_COOKIE, GATE_TTL_MINUTES, GATE_PATH, gateUnavailable, signGatePass, verifyGatePass,
   issuePass, gateCookieHeader, clearGateCookieHeader, requireGatePass, isGatedApplyPath,
-  applyGateRedirect, type GatePass, type GateDoor,
+  applyGate, type GatePass, type GateDoor,
 } from './gate-pass';
 
 /** What the gate hands back to its API route. */
@@ -179,6 +179,6 @@ export function formNonce(): string {
 export {
   GATE_COOKIE, GATE_TTL_MINUTES, GATE_PATH, gateUnavailable, signGatePass, verifyGatePass,
   issuePass, gateCookieHeader, clearGateCookieHeader, requireGatePass, isGatedApplyPath,
-  applyGateRedirect, CODE_LIMITS, UNIFORM_REJECTION, RATE_LIMITED_MESSAGE,
+  applyGate, CODE_LIMITS, UNIFORM_REJECTION, RATE_LIMITED_MESSAGE,
 };
 export type { GatePass, GateDoor, OnboardingCode, RedeemOutcome };

@@ -38,7 +38,7 @@ import { logEvent } from '@/lib/logger';
 import { aquinPanelFor } from '@/lib/workforce/landing';
 // The application gate. DB-free by construction — see the note at the call site, and the header of
 // src/lib/talent/gate-pass.ts, for why this is not imported from src/lib/talent/gateway.ts.
-import { applyGateRedirect, GATE_COOKIE } from '@/lib/talent/gate-pass';
+import { applyGate, GATE_COOKIE, OPEN_TTL_MINUTES } from '@/lib/talent/gate-pass';
 
 // Every /admin path except this one must pass canOpenAdmin. Exactly one exemption, matched exactly:
 // a prefix test here would let /admin/login-anything through, and a second entry is how an unguarded
@@ -370,18 +370,30 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // IT ALSO KEEPS THE TWO DOORS APART. A pass earned by declaring "I have no code" must never reach
   // /onboarding — that would be direct onboarding with no selection behind it — and a pass earned
   // WITH a code must not wander into the ordinary application flow, which is how one hire acquires
-  // both a selection and a contradictory application. applyGateRedirect() owns both rules.
+  // both a selection and a contradictory application. applyGate() owns both rules.
   //
   // IMPORTED FROM './gate-pass', NOT FROM './gateway'. gateway.ts reaches the tal_* tables, which
   // pulls src/lib/db — postgres-js plus the whole Drizzle schema — into a bundle that runs on EVERY
   // request. gate-pass.ts imports nothing but node:crypto. This is the same trap this file already
   // documents for the AquinTutor landing table.
   //
-  // THE GATE IS NOT THE ONLY LOCK. Middleware sees PAGE requests; `/api/*` is not behind the /admin
-  // gate in this codebase, so the endpoint that actually creates an application calls
-  // requireGatePass() itself and refuses rather than redirects.
-  const applyGate = applyGateRedirect(path, context.cookies.get(GATE_COOKIE)?.value ?? null);
-  if (applyGate) return applyGate;
+  // THE GATE IS NOT THE ONLY LOCK. Middleware sees PAGE requests, and an application is created by a
+  // page (/apply/step-6), which also requires the signed-in applicant and their own draft. Nothing
+  // under `/api/*` creates one today; an endpoint that ever does must call requireGatePass() itself
+  // and refuse rather than redirect, because `/api/*` is not behind this gate.
+  //
+  // AN ADDRESS THAT NAMES A JOB IS NOT ASKED ANYTHING. Pressing Apply on a job is the answer to the
+  // question this gate asks, so applyGate() hands back a pass to set and the request carries on.
+  const gate = applyGate({
+    path, method: context.request.method, cookie: context.cookies.get(GATE_COOKIE)?.value ?? null,
+    role: new URL(context.request.url).searchParams.get('role'),
+  });
+  if (gate.redirect) return new Response(null, { status: 302, headers: { Location: gate.redirect, 'cache-control': 'no-store' } });
+  if (gate.token) {
+    context.cookies.set(GATE_COOKIE, gate.token, {
+      path: '/', httpOnly: true, sameSite: 'lax', secure: import.meta.env.PROD, maxAge: OPEN_TTL_MINUTES * 60,
+    });
+  }
 
   // ===============================================================================================
   // AQUINTUTOR'S OWN PRINCIPAL, RESOLVED BEFORE ANYTHING ELSE AND KEPT SEPARATE FROM `user`

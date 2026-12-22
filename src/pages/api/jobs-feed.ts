@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { publicCompensation, isUnpaidTrainee, stripTraineePayProse, stripTraineePayItems } from '@/lib/compensation-text';
 import { displayLocation, resolveWorkMode, workModeLabel } from '@/lib/work-mode';
 import { SITE as INSTITUTION } from '@/lib/site';
+import { SAMARTH_DEPARTMENT_ID } from '@/data/samarth-positions';
 
 export const prerender = false;
 
@@ -105,7 +106,7 @@ export const GET: APIRoute = async () => {
         // mirrors this feed cannot be made to un-publish a pay figure, so an unpaid trainee role
         // must never leave here carrying one, whatever /admin/roles has stored against it.
         salary: publicCompensation(r),
-        industry: 'Education',
+        industry: r.departmentId === SAMARTH_DEPARTMENT_ID ? 'Management consulting' : 'Education',
         applyUrl: `${SITE}/careers/${r.slug}`,
         closesAt: r.applicationDeadline ? new Date(r.applicationDeadline as any).toISOString() : null,
       }));

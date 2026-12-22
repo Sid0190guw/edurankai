@@ -49,7 +49,7 @@ import { effectiveJobStatus } from '@/lib/xscale/taxonomy';
 import { textIn } from '@/lib/pg-array';
 // The gate pass. gate-pass.ts imports nothing but node:crypto, so this costs the bundle nothing and
 // keeps the "who may reach /apply" decision in the one module that owns it.
-import { issuePass, GATE_TTL_MINUTES } from '@/lib/talent/gate-pass';
+import { issuePass, OPEN_TTL_MINUTES } from '@/lib/talent/gate-pass';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const fail = (where: string, e: any) => console.error('[invitations] ' + where + ':', e?.cause?.message || e?.message);
@@ -792,11 +792,11 @@ export function displayRoleTitle(inv: { roleSlug: string; roleTitle: string }, l
 // at all. So this GRANTS NOTHING NEW. What it removes is a question we already knew the answer to:
 // the invitation names the email address, so making the person retype it at a gate proves nothing.
 //
-// AND IT STILL IS NOT A SELECTION. door stays 'open', so applyGateRedirect() keeps this pass out of
+// AND IT STILL IS NOT A SELECTION. door stays 'open', so applyGate() keeps this pass out of
 // /onboarding exactly as before. An invitation cannot become a selection by walking through here -
 // that separation is the whole reason the gate exists and nothing in this file weakens it.
 export function invitationPassTtlSeconds(): number {
-  return GATE_TTL_MINUTES * 60;
+  return OPEN_TTL_MINUTES * 60;
 }
 
 /**

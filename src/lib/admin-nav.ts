@@ -639,6 +639,7 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'samarth-partners',     label: 'Partners',              href: '/admin/samarth/partners',     icon: 'users',    section: 'samarth' },
       { id: 'samarth-x',            label: 'SAMARTH X',             href: '/admin/samarth/x',            icon: 'grid',     section: 'samarth_x' },
       { id: 'samarth-events',       label: 'Events',                href: '/admin/samarth/events',       icon: 'calendar', section: 'samarth' },
+      { id: 'samarth-positions',    label: 'Consulting positions',  href: '/admin/samarth/positions',    icon: 'briefcase', section: 'samarth' },
     ],
   },
   { id: 'partnerships', label: 'Partnerships', href: '/admin/partnerships', icon: 'package', section: 'settings' },

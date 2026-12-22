@@ -75,8 +75,10 @@ export const TOKEN_HELP: ReadonlyArray<{ token: string; means: string }> = [
 /** The one token a selection letter is useless without. */
 export const REQUIRED_TOKENS = ['{{code}}'] as const;
 
+// `?code=1` puts the code box first. Without it, somebody who had already pressed Apply on a job
+// would find the ordinary application at the top of the page their selection letter sent them to.
 export function gatewayUrl(origin: string): string {
-  return String(origin || '').replace(/\/+$/, '') + '/apply/gateway';
+  return String(origin || '').replace(/\/+$/, '') + '/apply/gateway?code=1';
 }
 
 /** Escape for insertion into HTML. Values here are operator- and candidate-supplied. */
