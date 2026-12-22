@@ -48,6 +48,7 @@ export const SITE_PAGES: readonly SitePage[] = [
   { section: 'SAMARTH', title: 'Engineering', href: '/samarth/engineering', text: 'Engineering and technology implementation.' },
   { section: 'SAMARTH', title: 'Working internationally', href: '/samarth/international', text: 'SAMARTH engagements outside India.', keywords: 'global international currency' },
   { section: 'SAMARTH', title: 'SAMARTH questions', href: '/samarth/questions', text: 'Answers about SAMARTH engagements and fees.' },
+  { section: 'SAMARTH', title: 'Consulting jobs at SAMARTH', href: '/samarth/careers', text: 'Associate and Principal Consultant positions in every practice, Pan India, open to everybody.', keywords: 'careers jobs hiring consultant associate principal positions vacancies' },
   { section: 'SAMARTH X', title: 'SAMARTH X, venture building', href: '/samarth/x', text: 'For founders: teams, resources and planned founder sustenance stipends.', keywords: 'startup founder venture incubator stipend' },
   { section: 'SAMARTH X', title: 'Apply to SAMARTH X', href: '/samarth/x/apply', text: 'Apply as a founder.' },
   { section: 'AquinTutor', title: 'AquinTutor', href: '/aquintutor', text: 'The learning platform used in EduRankAI\'s education work.', keywords: 'courses learning tutor assessments' },

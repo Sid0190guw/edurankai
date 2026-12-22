@@ -26,6 +26,7 @@ export const SAMARTH_STATIC_PAGES: readonly PublicPage[] = [
   { path: '/samarth/questions', changefreq: 'monthly', priority: '0.8' },
   { path: '/samarth/international', changefreq: 'monthly', priority: '0.7' },
   { path: '/samarth/partners', changefreq: 'monthly', priority: '0.6' },
+  { path: '/samarth/careers', changefreq: 'weekly', priority: '0.7' },
   { path: '/samarth/x', changefreq: 'monthly', priority: '0.75' },
   { path: '/samarth/x/apply', changefreq: 'monthly', priority: '0.5' },
   { path: '/samarth/events', changefreq: 'weekly', priority: '0.6' },

@@ -1,0 +1,149 @@
+---
+// /admin/samarth/positions - THE CONSULTING POSITIONS SAMARTH ADVERTISES, AND THEIR PAY.
+//
+// The positions are written in src/data/samarth-positions.ts and reach the roles table insert-only
+// (src/lib/samarth/positions.ts). This page shows which of them are in the database and open, adds
+// any that are missing, and sets the yearly pay range of each grade. Closing, reopening and editing a
+// single position stays in /admin/roles, where every other posting is managed.
+//
+// Pay: nothing here proposes a figure. Until a range is saved for a grade, every advert of that grade
+// says pay is at the top of the market and is stated in the offer, and job search shows no salary.
+import AdminFrame from '@/components/samarth/AdminFrame.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { logAudit } from '@/lib/audit';
+import {
+  SAMARTH_PRACTICES, SAMARTH_POSITIONS, SAMARTH_PAY_POLICY, GRADE_LABEL, type Grade,
+} from '@/data/samarth-positions';
+import { publishSamarthPositions, readSamarthPositions, setSamarthGradePay, MAX_LAKH } from '@/lib/samarth/positions';
+import { yearlyPay } from '@/lib/job-posting';
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/admin/login');
+if (!(await canAccessSection(user, 'samarth', 'view'))) return Astro.redirect('/admin?denied=samarth');
+const mayEdit = await canAccessSection(user, 'samarth', 'edit');
+
+// Declared before the POST handler that reads them.
+let msg = '';
+let err = '';
+const actorId = user.id ? String(user.id) : null;
+const GRADES: Grade[] = ['associate', 'principal'];
+const isGrade = (v: string): v is Grade => v === 'associate' || v === 'principal';
+
+if (Astro.request.method === 'POST') {
+  if (!mayEdit) err = 'Changing anything here needs edit access to the SAMARTH desk.';
+  else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    const action = String(fd.get('action') || '');
+    if (action === 'publish') {
+      const r = await publishSamarthPositions({ userId: actorId });
+      if (!r.ok) err = r.error || 'The positions could not be added.';
+      else msg = r.inserted.length
+        ? 'Added ' + r.inserted.length + ' position' + (r.inserted.length === 1 ? '' : 's') + '. ' + r.alreadyThere + ' were already there and were left as they are.'
+        : 'Nothing to add: all ' + r.alreadyThere + ' positions are already in the roles table.';
+    } else if (action === 'pay' || action === 'pay-reset') {
+      const grade = String(fd.get('grade') || '');
+      if (!isGrade(grade)) err = 'Choose a grade.';
+      else {
+        const range = action === 'pay'
+          ? { minLakh: Number(String(fd.get('min') || '').trim()), maxLakh: Number(String(fd.get('max') || '').trim()) }
+          : null;
+        const r = await setSamarthGradePay(grade, range);
+        if (!r.ok) err = r.error;
+        else {
+          msg = GRADE_LABEL[grade] + ': ' + r.updated + ' advert' + (r.updated === 1 ? '' : 's') + ' now say "' + r.line + '".';
+          await logAudit({ userId: actorId, action: 'samarth.positions.pay', entity: 'samarth_positions', entityId: grade, diff: { line: r.line, updated: r.updated, range } });
+        }
+      }
+    }
+  }
+}
+
+const read = await readSamarthPositions();
+const rows = read.ready ? read.rows : [];
+const bySlug = new Map(rows.map((r) => [r.slug, r]));
+const inDb = SAMARTH_POSITIONS.filter((p) => bySlug.has(p.slug)).length;
+const openNow = rows.filter((r) => r.accepting).length;
+const missing = SAMARTH_POSITIONS.length - inDb;
+
+const statusOf = (slug: string): string => {
+  const r = bySlug.get(slug);
+  if (!read.ready) return 'Unknown';
+  if (!r) return 'Not added yet';
+  if (r.accepting) return 'Open';
+  if (!r.visible) return 'Not public';
+  return 'Closed';
+};
+const practices = SAMARTH_PRACTICES.map((p) => ({
+  ...p,
+  positions: SAMARTH_POSITIONS.filter((x) => x.practiceKey === p.key).map((x) => ({
+    slug: x.slug, title: x.title, status: statusOf(x.slug), id: bySlug.get(x.slug)?.id || '',
+  })),
+}));
+const payNow = (grade: Grade) => {
+  const sample = SAMARTH_POSITIONS.find((p) => p.grade === grade && bySlug.has(p.slug));
+  const line = sample ? String(bySlug.get(sample.slug)?.salary || '') : '';
+  const pay = line ? yearlyPay(line) : null;
+  return { line: line || SAMARTH_PAY_POLICY, min: pay && pay.min !== null ? pay.min / 1e5 : '', max: pay ? pay.max / 1e5 : '', set: !!pay };
+};
+const pays = GRADES.map((g) => ({ grade: g, label: GRADE_LABEL[g], ...payNow(g) }));
+---
+<AdminFrame title="Consulting positions" active="positions" msg={msg} err={err}>
+  <p class="sa-lede">The Associate Consultant and Principal Consultant positions of every SAMARTH practice, as advertised on <a href="/samarth/careers" target="_blank" rel="noopener">/samarth/careers</a> and on the careers portal. Each one is a normal posting: close, reopen or edit it in <a href="/admin/roles">Roles</a>. Nothing on this page reopens a posting or undoes an edit. To stop advertising a position, close it in Roles rather than deleting it: a deleted position counts as missing below.</p>
+  {!read.ready && <div class="sa-flash warn">{read.error} The figures below are not shown until it can be read.</div>}
+  {read.ready && (
+    <div class="sa-tiles">
+      <div class="sa-tile"><div class="v">{SAMARTH_POSITIONS.length}</div><div class="l">Positions written</div></div>
+      <div class="sa-tile"><div class="v">{inDb}</div><div class="l">In the roles table</div></div>
+      <div class="sa-tile"><div class="v">{openNow}</div><div class="l">Open now</div></div>
+      <div class="sa-tile"><div class="v">{missing}</div><div class="l">Not added yet</div></div>
+    </div>
+  )}
+
+  <h2 class="sa-h2">Add missing positions</h2>
+  <p class="hint">Adds only positions whose address is not in the roles table yet, including any deleted earlier. A position that exists, open or closed, is left exactly as it is. The first visit to /samarth/careers after a deploy does this once by itself, and never again for the same list.</p>
+  <form method="POST" class="sa-inline" style="margin:8px 0 18px;">
+    <input type="hidden" name="action" value="publish" />
+    <button class="sa-btn" type="submit" disabled={!mayEdit}>Add missing positions</button>
+  </form>
+
+  <h2 class="sa-h2">Pay by grade</h2>
+  <p class="hint">The owner's rule is pay at the top of the market. Enter the approved yearly range in lakh rupees (for example 30 and 45). It replaces the pay line of every advert of that grade, and job search then shows it as a yearly salary. Until a range is saved, adverts say pay is at the top of the market and stated in the offer, and job search shows no salary. Up to {MAX_LAKH} lakh.</p>
+  <div class="sa-grid2">
+    {pays.map((p) => (
+      <div class="sa-panel">
+        <h3 class="sa-h2">{p.label}</h3>
+        <p class="hint">Now: {p.line}</p>
+        <form method="POST" class="sa-form">
+          <input type="hidden" name="action" value="pay" />
+          <input type="hidden" name="grade" value={p.grade} />
+          <label>From (lakh a year)<input name="min" type="number" min="1" max={MAX_LAKH} step="0.5" value={p.min} required /></label>
+          <label>To (lakh a year)<input name="max" type="number" min="1" max={MAX_LAKH} step="0.5" value={p.max} required /></label>
+          <button class="sa-btn" type="submit" disabled={!mayEdit}>Save this range</button>
+        </form>
+        {p.set && (
+          <form method="POST" style="margin-top:8px;">
+            <input type="hidden" name="action" value="pay-reset" />
+            <input type="hidden" name="grade" value={p.grade} />
+            <button class="sa-btn ghost" type="submit" disabled={!mayEdit}>Remove the figures</button>
+          </form>
+        )}
+      </div>
+    ))}
+  </div>
+
+  <h2 class="sa-h2" style="margin-top:22px;">Every position</h2>
+  <div class="sa-scroll"><table class="sa-table">
+    <thead><tr><th>Practice</th><th>Position</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {practices.flatMap((p) => p.positions.map((x) => (
+        <tr>
+          <td>{p.name}</td>
+          <td><a href={'/careers/' + x.slug} target="_blank" rel="noopener">{x.title}</a></td>
+          <td>{x.status}</td>
+          <td>{x.id ? <a href={'/admin/roles/' + x.id}>Edit</a> : ''}</td>
+        </tr>
+      )))}
+    </tbody>
+  </table></div>
+</AdminFrame>

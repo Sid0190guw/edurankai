@@ -226,7 +226,8 @@ SELECT r.department_id, d.name, COUNT(*)::int AS open_roles
      'aerospace-space',
      'martial-arts', 'sports-tech',
      'education-learning',
-     'smart-cities', 'geospatial', 'public-sector-impact'
+     'smart-cities', 'geospatial', 'public-sector-impact',
+     'samarth-consulting'
    )
  GROUP BY r.department_id, d.name
  ORDER BY open_roles DESC, r.department_id;

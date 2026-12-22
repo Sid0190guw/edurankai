@@ -18,8 +18,15 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const GATE_COOKIE = 'era_gate';
-/** Long enough to finish a multi-step application, short enough that a shared machine forgets. */
+/** A pass earned with a selection code: long enough to open onboarding, and no longer. */
 export const GATE_TTL_MINUTES = 45;
+/**
+ * A pass to the ordinary application. It says nothing except "this browser started an application",
+ * so its only job is to outlast one. At forty-five minutes it did not: somebody who took an hour over
+ * the written answers pressed Continue and was sent to the first screen with the answers gone.
+ */
+export const OPEN_TTL_MINUTES = 24 * 60;
+export const gateTtlMinutes = (door: GateDoor): number => (door === 'code' ? GATE_TTL_MINUTES : OPEN_TTL_MINUTES);
 
 export type GateDoor = 'code' | 'open';
 
@@ -116,7 +123,7 @@ export function issuePass(args: {
     door: args.door,
     email: String(args.email || '').trim().toLowerCase(),
     issuedAt: now.getTime(),
-    expiresAt: now.getTime() + GATE_TTL_MINUTES * 60 * 1000,
+    expiresAt: now.getTime() + gateTtlMinutes(args.door) * 60 * 1000,
   };
   if (args.userId) pass.userId = args.userId;
   // Carried on the OPEN door too, because that is the door an invitation opens. Neither field is
@@ -133,8 +140,8 @@ export function issuePass(args: {
 }
 
 /** httpOnly so script cannot read it; SameSite=Lax so a cross-site POST cannot spend it. */
-export function gateCookieHeader(token: string, secure: boolean): string {
-  const bits = [`${GATE_COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${GATE_TTL_MINUTES * 60}`];
+export function gateCookieHeader(token: string, secure: boolean, door: GateDoor = 'code'): string {
+  const bits = [`${GATE_COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${gateTtlMinutes(door) * 60}`];
   if (secure) bits.push('Secure');
   return bits.join('; ');
 }
@@ -206,40 +213,71 @@ export function isGatedApplyPath(normalisedPath: string): boolean {
 }
 
 /**
+ * A job as /careers/<slug> writes it. Anything else in the address is ignored. Dots and a leading
+ * hyphen are allowed because some imported slugs carry them; slashes, spaces and percent signs are
+ * not, so a slug can never climb out of the path it is put into.
+ */
+const JOB_SLUG = /^[a-z0-9-][a-z0-9.-]{0,199}$/i;
+export const jobSlug = (v: unknown): string => { const s = String(v ?? '').trim(); return JOB_SLUG.test(s) ? s : ''; };
+
+export interface GateRequest {
+  /** The normalised path. */
+  path: string;
+  method?: string;
+  /** The `role` parameter of the address, when there is one. */
+  role?: string | null;
+  cookie?: string | null;
+  now?: Date;
+}
+
+/** Where to send the request, or a fresh pass to set while it carries on, or neither. */
+export interface GateAnswer { redirect?: string; token?: string }
+
+/**
  * The one decision middleware makes about the apply flow.
  *
- * Returns a redirect Response when the request must go back to the gate, or null to carry on. The
- * `next` parameter is deliberately NOT threaded through: after passing the gate a person is sent to
- * the door their pass actually opens, and honouring an arbitrary `next` would let a crafted link
- * push somebody straight to a step the gate did not authorise.
+ * ANYBODY MAY APPLY FOR AN OPEN JOB, AND NOBODY IS ASKED FOR A CODE FIRST. Pressing Apply on a job
+ * says everything the first screen asks: which job, and that this is an ordinary application. It used
+ * to lead to that screen anyway, where the job was forgotten: the person was asked for a code they had
+ * never heard of, and then to find the same job again in a list of more than a thousand. A request
+ * that names a job now gets its pass here and goes straight on.
+ *
+ * The screen remains for an address that names no job, for people holding a selection or invitation
+ * code, and as the honest answer when no pass can be signed.
+ *
+ * NOBODY LOSES WHAT THEY TYPED. A pass is renewed while the application is being filled in, and a
+ * submitted form is never turned away for want of one: the page behind it still requires the signed-in
+ * applicant and their own draft, which is where the real checks are.
+ *
+ * THE TWO DOORS DO NOT OPEN ONTO EACH OTHER. An ordinary pass never reaches onboarding: that would be
+ * joining with no selection behind it, which is the outcome this gate exists to prevent. A pass earned
+ * with a selection code never enters the ordinary application, because that is how one person ends up
+ * with both a selection and an application that contradict each other.
  */
-export function applyGateRedirect(normalisedPath: string, cookieValue: string | null | undefined): Response | null {
-  if (!isGatedApplyPath(normalisedPath)) return null;
+export function applyGate(req: GateRequest): GateAnswer {
+  if (!isGatedApplyPath(req.path)) return {};
+  // A gate that cannot sign refuses, and its screen says that applications are not open right now.
+  if (gateUnavailable()) return { redirect: GATE_PATH };
 
-  // A misconfigured gate refuses rather than admits. Sending everyone to the gate screen — which
-  // renders its own "not available" state — is the honest failure: nobody gets in, and the reason
-  // is on the screen instead of in a log nobody reads.
-  if (gateUnavailable()) {
-    return new Response(null, { status: 302, headers: { Location: GATE_PATH, 'cache-control': 'no-store' } });
-  }
+  const now = req.now || new Date();
+  const pass = verifyGatePass(req.cookie, now);
+  const wantsOnboarding = req.path === '/onboarding' || req.path.startsWith('/onboarding/');
+  // Onboarding is reached with a code, so the way back is the screen with the code box first.
+  if (wantsOnboarding) return pass?.door === 'code' ? {} : { redirect: GATE_PATH + '?code=1' };
+  if (pass?.door === 'code') return { redirect: '/onboarding' };
 
-  const pass = verifyGatePass(cookieValue);
-  if (!pass) {
-    return new Response(null, { status: 302, headers: { Location: GATE_PATH, 'cache-control': 'no-store' } });
+  const role = jobSlug(req.role);
+  if (pass) {
+    if (pass.expiresAt - now.getTime() > (OPEN_TTL_MINUTES * 60 * 1000) / 2) return {};
+  } else if (!role && String(req.method || 'GET').toUpperCase() !== 'POST') {
+    return { redirect: GATE_PATH };
   }
-
-  // THE TWO DOORS DO NOT OPEN ONTO EACH OTHER.
-  // A pass earned by declaring "no code" must not reach onboarding — that would be direct onboarding
-  // with no selection behind it, which is the single worst outcome this whole gate exists to prevent.
-  // And a pass earned WITH a code must not wander into the ordinary application flow, because that
-  // is how one hire ends up with both a selection and a contradictory application.
-  const wantsOnboarding = normalisedPath === '/onboarding' || normalisedPath.startsWith('/onboarding/');
-  if (wantsOnboarding && pass.door !== 'code') {
-    return new Response(null, { status: 302, headers: { Location: GATE_PATH, 'cache-control': 'no-store' } });
-  }
-  if (!wantsOnboarding && pass.door !== 'open') {
-    return new Response(null, { status: 302, headers: { Location: '/onboarding', 'cache-control': 'no-store' } });
-  }
-
-  return null;
+  // An invitation's job stays with its pass for as long as the pass lives. Any other pass carries
+  // the job last named in an address, so pressing Apply on a second job is not answered with the
+  // first one.
+  const { token } = issuePass({
+    door: 'open', email: pass?.email || '', userId: pass?.userId, invitationId: pass?.invitationId,
+    roleSlug: pass?.invitationId ? (pass.roleSlug || role || null) : (role || pass?.roleSlug || null), now,
+  });
+  return token ? { token } : { redirect: GATE_PATH };
 }

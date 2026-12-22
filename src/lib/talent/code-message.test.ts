@@ -16,8 +16,8 @@ const CTX: CodeMessageContext = {
 
 describe('gatewayUrl', () => {
   it('does not double the slash when the origin carries one', () => {
-    expect(gatewayUrl('https://x.test/')).toBe('https://x.test/apply/gateway');
-    expect(gatewayUrl('https://x.test')).toBe('https://x.test/apply/gateway');
+    expect(gatewayUrl('https://x.test/')).toBe('https://x.test/apply/gateway?code=1');
+    expect(gatewayUrl('https://x.test')).toBe('https://x.test/apply/gateway?code=1');
   });
 });
 
@@ -43,7 +43,7 @@ describe('the default message', () => {
     const text = defaultMessageText(CTX);
     expect(text).toContain('ERA-SEL-AMM7R-NFE69-ZMD2C');
     expect(text).toContain('ananya@example.org');
-    expect(text).toContain('https://www.edurankai.in/apply/gateway');
+    expect(text).toContain('https://www.edurankai.in/apply/gateway?code=1');
   });
 });
 

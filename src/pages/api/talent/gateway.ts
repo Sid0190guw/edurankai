@@ -73,7 +73,8 @@ export const POST: APIRoute = async ({ request, clientAddress, locals, url }) =>
       userId: user?.id || null, action: 'talent.gate.open', entity: 'talent_gate',
       diff: { email, internal: !!user?.id }, ipAddress: ip || undefined,
     });
-    return j({ ok: true, door: 'open', next: '/apply/step-1' }, 200, { 'Set-Cookie': gateCookieHeader(token, secure) });
+    // /apply, not step one: it resumes an application already started, at its step and with its job.
+    return j({ ok: true, door: 'open', next: '/apply' }, 200, { 'Set-Cookie': gateCookieHeader(token, secure, 'open') });
   }
 
   if (door !== 'code') return j({ ok: false, error: 'Choose whether you hold an onboarding code.' }, 400);
@@ -107,7 +108,7 @@ export const POST: APIRoute = async ({ request, clientAddress, locals, url }) =>
     // door: 'open' on the wire as well as in the pass. An invitation is not a selection and the
     // response must not read as one.
     return j({ ok: true, door: 'open', next: inv.next || '/apply/step-1' }, 200,
-      { 'Set-Cookie': gateCookieHeader(inv.token, secure) });
+      { 'Set-Cookie': gateCookieHeader(inv.token, secure, 'open') });
   }
 
   // -----------------------------------------------------------------------------------------
@@ -146,7 +147,7 @@ export const POST: APIRoute = async ({ request, clientAddress, locals, url }) =>
     entityId: code.id, diff: { codeRef: code.codeId, selectionId: code.selectionId }, ipAddress: ip || undefined,
   });
 
-  return j({ ok: true, door: 'code', next: '/onboarding' }, 200, { 'Set-Cookie': gateCookieHeader(token, secure) });
+  return j({ ok: true, door: 'code', next: '/onboarding' }, 200, { 'Set-Cookie': gateCookieHeader(token, secure, 'code') });
 };
 
 /** Named so a mistaken GET does not render an HTML error page into a fetch(). */
