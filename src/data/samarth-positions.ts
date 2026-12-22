@@ -107,6 +107,21 @@ export const SAMARTH_PRACTICES: readonly SamarthPractice[] = [
     regulated: '' },
 ];
 
+/**
+ * The SAMARTH capability page (/samarth/services/<slug>, src/lib/samarth/catalog.ts) that describes
+ * what each practice does for clients. Linked from the job adverts and /samarth/careers; the tests
+ * check that every practice has one and that each slug is a real capability page.
+ */
+export const PRACTICE_SERVICE: Readonly<Record<string, string>> = {
+  strategy: 'strategy-consulting', operations: 'operations-consulting', finance: 'financial-advisory',
+  people: 'hr-consulting', marketing: 'marketing-consulting', risk: 'risk-and-compliance',
+  technology: 'technology-consultancy', 'data-ai': 'data-and-analytics', cybersecurity: 'cybersecurity-architecture',
+  engineering: 'manufacturing-transformation', energy: 'sustainability-consulting', infrastructure: 'infrastructure-advisory',
+  healthcare: 'healthcare-consulting', agriculture: 'agriculture-consulting', 'public-policy': 'public-policy-consulting',
+  'financial-services': 'financial-services-consulting', education: 'education-technology', aerospace: 'aerospace-consulting',
+  'quantum-deep-tech': 'applied-research',
+};
+
 /* ------------------------------------------------------------------------------ the fixed terms */
 
 /**

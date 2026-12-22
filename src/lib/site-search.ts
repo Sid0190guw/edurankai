@@ -43,6 +43,7 @@ export const SITE_PAGES: readonly SitePage[] = [
   { section: 'SAMARTH', title: 'Request a consultation', href: '/samarth/register', text: 'Every SAMARTH engagement begins with a consultation with a specialist.', keywords: 'book consultation start engagement fee' },
   { section: 'SAMARTH', title: 'How a consultation works', href: '/samarth/consultation', text: 'The consultation, its fee, and what happens after it.' },
   { section: 'SAMARTH', title: 'Services', href: '/samarth/services', text: 'Every SAMARTH capability.', keywords: 'capabilities services catalogue' },
+  { section: 'SAMARTH', title: 'Management consulting', href: '/samarth/management-consulting', text: 'Strategy, operations, finance, HR, marketing, risk and sustainability consulting, and sector practices.', keywords: 'management consulting consultancy business consultant strategy advisory' },
   { section: 'SAMARTH', title: 'Industries', href: '/samarth/industries', text: 'Sectors SAMARTH works in.', keywords: 'sectors primary secondary tertiary' },
   { section: 'SAMARTH', title: 'Government', href: '/samarth/government', text: 'Engagements with governments and public bodies.', keywords: 'public sector ministry state' },
   { section: 'SAMARTH', title: 'Engineering', href: '/samarth/engineering', text: 'Engineering and technology implementation.' },

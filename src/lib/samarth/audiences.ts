@@ -53,6 +53,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'A professional website', detail: 'A clear, fast site for your practice, portfolio or service.', topic: 'websites' },
       { title: 'Testing an idea for a product', detail: 'Whether it is feasible and what a first version would need.', topic: 'mvp-development' },
       { title: 'Research and computing help', detail: 'Modelling, analysis or research software for a project of your own.', topic: 'applied-research' },
+      { title: 'A pricing or go-to-market decision', detail: 'What to charge, who to sell to first and how to reach them, for a practice or a venture.', topic: 'marketing-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'One call with a consultant about your question. You may need nothing more.' },
@@ -81,6 +82,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Building the first version', detail: 'An MVP or a web or mobile application you own.', topic: 'web-and-mobile-applications' },
       { title: 'Adding AI to the product', detail: 'Model choice, evaluation and integration that holds up in production.', topic: 'ai-engineering' },
       { title: 'Technical due diligence', detail: 'An independent view of architecture and code before investment or acquisition.', topic: 'technology-transfer' },
+      { title: 'A business plan investors can test', detail: 'An integrated financial model and plan, with every assumption visible.', topic: 'financial-advisory' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Talk through the idea and the technical risks with a consultant.' },
@@ -110,6 +112,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Business software that fits', detail: 'A booking system, customer portal or internal tool built for how you work.', topic: 'web-and-mobile-applications' },
       { title: 'Advice on systems and costs', detail: 'Which software to use, what to stop paying for, and what is worth automating.', topic: 'technology-consultancy' },
       { title: 'Moving off an old system', detail: 'Modernising or moving a system that is costly or fragile.', topic: 'cloud-and-modernisation' },
+      { title: 'Lower costs and steadier cash', detail: 'Where time, stock and money are lost, and the few changes that recover most of it.', topic: 'operations-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Describe the problem; a consultant tells you what is worth doing first.' },
@@ -139,6 +142,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Automation at scale', detail: 'Removing repetitive work across several processes.', topic: 'business-process-automation' },
       { title: 'Modernising and moving systems', detail: 'Cloud migration and modernisation done in safe steps.', topic: 'cloud-and-modernisation' },
       { title: 'AI where it pays off', detail: 'Finding where AI genuinely helps, and building it properly.', topic: 'ai-engineering' },
+      { title: 'An organisation for the next stage', detail: 'Structure, roles, grades and HR processes that keep up with growth.', topic: 'hr-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Set out the priorities and constraints with a consultant.' },
@@ -167,6 +171,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Advanced computing', detail: 'GPU capacity, data centres and computing strategy.', topic: 'gpu-computing' },
       { title: 'Manufacturing and industrial transformation', detail: 'Connected, measured, automated operations.', topic: 'manufacturing-transformation' },
       { title: 'Research and technology transfer', detail: 'Turning research into products and acquiring technology safely.', topic: 'technology-transfer' },
+      { title: 'Strategy and portfolio decisions', detail: 'Growth, market entry, capital allocation and the commercial case for acquisitions.', topic: 'strategy-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Frame the problem and the constraints with a consultant.' },
@@ -194,6 +199,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Research computing', detail: 'Shared computing, virtual laboratories and research data platforms.', topic: 'research-infrastructure' },
       { title: 'Applied research partnerships', detail: 'Simulation, modelling and research software engineering.', topic: 'applied-research' },
       { title: 'Institutional data and reporting', detail: 'Dashboards and regulatory reporting from data you already hold.', topic: 'data-and-analytics' },
+      { title: 'Hospital and health service planning', detail: 'Service planning, patient flow and costing for hospitals and health services.', topic: 'healthcare-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Discuss the institution\'s priorities with a consultant.' },
@@ -221,6 +227,7 @@ export const SEGMENTS: readonly Segment[] = [
       { title: 'Programme data and impact reporting', detail: 'Collecting and reporting what programmes achieve.', topic: 'data-and-analytics' },
       { title: 'Less administration', detail: 'Automating membership, grants or volunteer processes.', topic: 'business-process-automation' },
       { title: 'Member or beneficiary portals', detail: 'Applications and portals people can use on a phone.', topic: 'web-and-mobile-applications' },
+      { title: 'Programme evaluation', detail: 'Measuring what a programme changes, with methods funders can check.', topic: 'public-policy-consulting' },
     ],
     startingPoints: [
       { title: 'A consultation only', detail: 'Talk through the need with a consultant.' },
