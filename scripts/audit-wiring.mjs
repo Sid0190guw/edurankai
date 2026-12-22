@@ -275,6 +275,7 @@ const NEVER_LINKED = new Map([
   ['/admin/diag', 'A mobile diagnostic opened by hand while debugging a specific device.'],
   ['/admin/era-editor-demo', 'A component demo, not a product surface.'],
   ['/founder/admin/wellness', 'The founder console is deliberately outside the main admin nav and gated to one account. Not being in a menu is the design.'],
+  ['/bootcamp', 'Not open: its labs run on the AquinTutor learning platform, which is not operational, so the footer stopped listing it (owner, 2026-12-22: list nothing that is not live). The page stays for anyone holding its address until the owner decides whether to retire it.'],
 ]);
 
 // STATIC PAGES ONLY, and that boundary is the difference between a gate people run and one they
