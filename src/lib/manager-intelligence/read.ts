@@ -266,7 +266,9 @@ export async function teamRoster(viewer: PerfViewer, now: Date): Promise<Roster>
     for (const r of rowsOf(await db.execute(sql`
       SELECT employee_id::text AS employee_id,
              COUNT(*)::int AS open_tasks,
-             COUNT(*) FILTER (WHERE due_on IS NOT NULL AND due_on < ${todayIso}::date)::int AS overdue,
+             -- Handed in and waiting on a reviewer is not the employee's lateness.
+             COUNT(*) FILTER (WHERE due_on IS NOT NULL AND due_on < ${todayIso}::date
+                                AND status NOT IN ('under_review', 'approved'))::int AS overdue,
              COUNT(*) FILTER (WHERE due_on IS NOT NULL AND due_on >= ${todayIso}::date AND due_on <= ${soonIso}::date)::int AS due_soon,
              COUNT(*) FILTER (WHERE status = 'blocked')::int AS blocked
         FROM employee_tasks
@@ -442,7 +444,7 @@ export async function factsFor(
         COUNT(*) FILTER (WHERE status = 'blocked')::int AS blocked,
         COUNT(*) FILTER (WHERE status = 'blocked' AND COALESCE(blocked_reason,'') <> '')::int AS blocked_stated,
         COUNT(*) FILTER (WHERE status = 'under_review')::int AS under_review,
-        COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled','archived')
+        COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled','archived','under_review','approved')
                            AND due_on IS NOT NULL AND due_on < ${todayIso}::date)::int AS overdue,
         COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled','archived')
                            AND due_on IS NOT NULL AND due_on >= ${todayIso}::date
@@ -625,7 +627,9 @@ export async function factsFor(
         (SELECT COUNT(*)::int
            FROM hr_employee_flags f
           WHERE f.employee_id = ${employeeId}::uuid
-            AND f.level = 1) AS informal_notes,
+            AND f.level = 1
+            -- A note overturned on appeal, or withdrawn (which marks it overturned), no longer stands.
+            AND COALESCE(f.appeal_status, '') <> 'overturned') AS informal_notes,
         (SELECT COUNT(*)::int FROM hr_feedback fb
           WHERE fb.subject_employee_id = ${employeeId}::uuid
             AND fb.theme = 'strength' AND fb.visible_to_manager) AS strength_notes,

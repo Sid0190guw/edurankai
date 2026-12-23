@@ -28,6 +28,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { ensureOnce } from '@/lib/ensure-once';
+import { uuidIn } from '@/lib/pg-array';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
@@ -127,6 +128,13 @@ export async function acknowledge(userId: string, ip?: string | null): Promise<v
   } catch { /* never block someone from working over an acknowledgement write */ }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The people a matter names, as user ids. The form takes them as free text, so anything that is not
+    an id is dropped here rather than reaching a query. */
+export function matterSubjects(ids: unknown): string[] {
+  return Array.isArray(ids) ? [...new Set(ids.map((x) => String(x || '').trim().toLowerCase()).filter((x) => UUID.test(x)))] : [];
+}
+
 const map = (r: any): Matter => ({
   id: r.id, reference: r.reference, title: r.title, reason: r.reason,
   status: r.status, openedBy: r.opened_by, openedAt: String(r.opened_at),
@@ -211,6 +219,9 @@ export async function listMatters(status?: MatterStatus): Promise<ListResult<Mat
  */
 export async function logAccess(input: {
   matterId: string; accessedBy: string; subjectUserId?: string | null;
+  /** Everyone whose communications this access reads: one log row each, so each of them finds it
+      in their own access history (accessHistoryFor reads by subject). */
+  subjectUserIds?: string[];
   sourceKind: SourceKind; sourceId?: string | null; itemCount: number;
   justification: string; ip?: string | null;
 }): Promise<{ ok: boolean; error?: string }> {
@@ -220,12 +231,24 @@ export async function logAccess(input: {
     if (!m) return { ok: false, error: 'No such matter.' };
     if (m.status !== 'open') return { ok: false, error: 'That matter is closed. Reopen it or open a new one before accessing anything further.' };
 
-    await db.execute(sql`
-      INSERT INTO legal_access_log
-        (matter_id, accessed_by, subject_user_id, source_kind, source_id, item_count, justification, ip)
-      VALUES (${input.matterId}, ${input.accessedBy}, ${input.subjectUserId || null},
-              ${input.sourceKind}, ${input.sourceId || null}, ${input.itemCount},
-              ${(input.justification || '').slice(0, 2000)}, ${input.ip || null})`);
+    const subjects = matterSubjects([...(input.subjectUserIds || []), ...(input.subjectUserId ? [input.subjectUserId] : [])]);
+    const justification = (input.justification || '').slice(0, 2000);
+    if (subjects.length) {
+      // One statement, so either every subject's row is written or none is.
+      await db.execute(sql`
+        INSERT INTO legal_access_log
+          (matter_id, accessed_by, subject_user_id, source_kind, source_id, item_count, justification, ip)
+        SELECT ${input.matterId}, ${input.accessedBy}, s.id, ${input.sourceKind}, ${input.sourceId || null},
+               ${input.itemCount}, ${justification}, ${input.ip || null}
+          FROM ${uuidIn(subjects)} AS s(id)`);
+    } else {
+      await db.execute(sql`
+        INSERT INTO legal_access_log
+          (matter_id, accessed_by, subject_user_id, source_kind, source_id, item_count, justification, ip)
+        VALUES (${input.matterId}, ${input.accessedBy}, NULL,
+                ${input.sourceKind}, ${input.sourceId || null}, ${input.itemCount},
+                ${justification}, ${input.ip || null})`);
+    }
     return { ok: true };
   } catch (e: any) {
     // Fail closed: the caller must not proceed to show anything.
@@ -259,9 +282,42 @@ export interface HeldThread {
   contentRecoverable: boolean;
 }
 
-/** Conversation threads that exist, with participants and volume. Content is NOT included. */
-export async function listHeldThreads(opts: { subjectUserId?: string | null; limit?: number } = {}): Promise<HeldThread[]> {
+/** How many threads involve any of these people: counted, not read, so the access can be logged
+    with its real extent before anything is shown. Null when it could not be counted. */
+export async function countHeldThreads(subjectUserIds: string[]): Promise<number | null> {
+  const subjects = matterSubjects(subjectUserIds);
+  if (!subjects.length) return 0;
+  try {
+    const r = await db.execute(sql`SELECT COUNT(DISTINCT cm.thread_id)::int AS n FROM chat_thread_members cm WHERE cm.user_id IN ${uuidIn(subjects)}`);
+    return Number(rows(r)[0]?.n) || 0;
+  } catch (e: any) {
+    console.error('[legal-hold] countHeldThreads', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/** Which of these people are members of the thread, and how many messages it holds. Null when it
+    could not be read. A thread none of them is in is outside the matter. */
+export async function threadScope(threadId: string, subjectUserIds: string[]): Promise<{ subjects: string[]; messages: number } | null> {
+  const subjects = matterSubjects(subjectUserIds);
+  if (!threadId || !UUID.test(threadId) || !subjects.length) return { subjects: [], messages: 0 };
+  try {
+    const members = rows(await db.execute(sql`SELECT user_id::text AS id FROM chat_thread_members WHERE thread_id = ${threadId} AND user_id IN ${uuidIn(subjects)}`)).map((x: any) => String(x.id));
+    if (!members.length) return { subjects: [], messages: 0 };
+    const n = rows(await db.execute(sql`SELECT COUNT(*)::int AS n FROM chat_messages WHERE thread_id = ${threadId}`))[0]?.n;
+    return { subjects: members, messages: Math.min(Number(n) || 0, 500) };
+  } catch (e: any) {
+    console.error('[legal-hold] threadScope', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/** Conversation threads that exist, with participants and volume. Content is NOT included.
+    `subjectUserIds` limits it to threads that involve the people a matter names. */
+export async function listHeldThreads(opts: { subjectUserId?: string | null; subjectUserIds?: string[]; limit?: number } = {}): Promise<HeldThread[]> {
   const limit = Math.min(Math.max(opts.limit || 100, 1), 300);
+  const subjects = opts.subjectUserIds ? matterSubjects(opts.subjectUserIds) : null;
+  if (subjects && !subjects.length) return [];
   try {
     const r = await db.execute(sql`
       SELECT t.id, t.kind, t.title,
@@ -274,7 +330,9 @@ export async function listHeldThreads(opts: { subjectUserId?: string | null; lim
                  WHERE cm.thread_id = t.id), '{}') AS participants
         FROM chat_threads t
         LEFT JOIN chat_messages m ON m.thread_id = t.id
-       WHERE ${opts.subjectUserId
+       WHERE ${subjects
+          ? sql`EXISTS (SELECT 1 FROM chat_thread_members x WHERE x.thread_id = t.id AND x.user_id IN ${uuidIn(subjects)})`
+          : opts.subjectUserId
           ? sql`EXISTS (SELECT 1 FROM chat_thread_members x WHERE x.thread_id = t.id AND x.user_id = ${opts.subjectUserId})`
           : sql`TRUE`}
        GROUP BY t.id, t.kind, t.title

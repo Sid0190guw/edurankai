@@ -42,6 +42,9 @@ export const GET: APIRoute = async ({ url, locals }) => {
     }
 
     // The BOM keeps a spreadsheet from mangling non-ASCII names on open, which is most of them here.
+    // A bulk download of personal data is recorded as an administrative action, after the gate.
+    // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
+    await (await import('@/lib/audit')).logAudit({ userId: user?.id ?? null, action: 'export.gradebook', entity: 'lms' });
     return new Response('﻿' + csv, {
       status: 200,
       headers: {

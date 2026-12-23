@@ -5,11 +5,14 @@
 // token, and the due-soon selection are pure and unit-tested.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const SECRET = process.env.CALENDAR_TOKEN_SECRET || process.env.SESSION_SECRET || 'edurankai-calendar-v1';
-/** Stable, verifiable per-user feed token so a calendar app can subscribe without a login. Pure. */
-export function calToken(userId: string): string { return createHmac('sha256', SECRET).update('cal:' + userId).digest('hex').slice(0, 32); }
+// CALENDAR_TOKEN_SECRET, else SESSION_SECRET. With neither set no token is issued and none verifies.
+// Used exactly as configured so existing feed links keep verifying; only the emptiness test trims.
+const secret = () => { const s = String(process.env.CALENDAR_TOKEN_SECRET || process.env.SESSION_SECRET || ''); return s.trim() ? s : ''; };
+/** Stable, verifiable per-user feed token so a calendar app can subscribe without a login. '' when
+    no secret is configured. */
+export function calToken(userId: string): string { const s = secret(); return s ? createHmac('sha256', s).update('cal:' + userId).digest('hex').slice(0, 32) : ''; }
 export function verifyCalToken(userId: string, token: string): boolean {
-  const exp = calToken(userId); if (!token || token.length !== exp.length) return false;
+  const exp = calToken(userId); if (!exp || !token || token.length !== exp.length) return false;
   try { return timingSafeEqual(Buffer.from(exp), Buffer.from(token)); } catch { return false; }
 }
 

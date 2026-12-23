@@ -2,6 +2,8 @@
 // Calendar (pure): the ICS document is valid iCalendar; the feed token verifies + rejects forgery;
 // due-soon selection picks only upcoming deadlines in the window.
 import { toICS, calToken, verifyCalToken, dueSoon } from './calendar';
+// The feed token needs a secret; the module reads it when a token is made, not at import.
+process.env.CALENDAR_TOKEN_SECRET ||= 'calendar-test-secret';
 
 let pass = 0, fail = 0;
 const ok = (n: string, c: boolean, extra?: unknown) => { console.log((c ? '  ok  ' : 'FAIL  ') + n + (extra != null ? '  ' + JSON.stringify(extra) : '')); c ? pass++ : fail++; };
@@ -18,6 +20,16 @@ const t = calToken('user-1');
 ok('token verifies for its user', verifyCalToken('user-1', t) === true);
 ok('token does NOT verify for another user', verifyCalToken('user-2', t) === false);
 ok('garbage token rejected, no throw', verifyCalToken('user-1', 'nope') === false);
+{
+  // With no secret configured there is no token to hand out, and nothing verifies.
+  const saved = [process.env.CALENDAR_TOKEN_SECRET, process.env.SESSION_SECRET];
+  delete process.env.CALENDAR_TOKEN_SECRET; delete process.env.SESSION_SECRET;
+  ok('no secret: no token is issued', calToken('user-1') === '');
+  ok('no secret: an empty token does not verify', verifyCalToken('user-1', '') === false);
+  ok('no secret: an old token does not verify', verifyCalToken('user-1', t) === false);
+  if (saved[0] !== undefined) process.env.CALENDAR_TOKEN_SECRET = saved[0];
+  if (saved[1] !== undefined) process.env.SESSION_SECRET = saved[1];
+}
 
 console.log('\n== due-soon selection ==');
 const now = new Date('2026-07-19T00:00:00Z');

@@ -352,6 +352,7 @@ export async function decideAppeal(id: string, outcome: string, reason: string, 
   if (!n || !n.appealedAt) return { ok: false, error: 'There is no appeal to decide on that notice.' };
   if (n.appealOutcome) return { ok: false, error: 'That appeal is already decided.' };
   if (n.issuedBy === by.id) return { ok: false, error: 'You issued this notice, so somebody else has to decide the appeal.' };
+  if (n.employeeUserId && n.employeeUserId === by.id) return { ok: false, error: 'This notice is about you, so somebody else has to decide the appeal.' };
   try {
     const r = rows(await db.execute(sql`
       UPDATE hr_conduct_notices SET appeal_outcome = ${outcome}, appeal_reason = ${because}, appeal_decided_by = ${by.id}::uuid,

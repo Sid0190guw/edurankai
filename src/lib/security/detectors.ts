@@ -83,7 +83,10 @@ export function detectImpossibleTravel(rows: SessionRow[], now: Date): DetectedS
   const out: DetectedSignal[] = [];
   for (const [userId, ips] of groups) {
     if (ips.size < 2) continue;   // distinct-IP proxy only; no geo-velocity (see spec §7)
-    out.push({ kind: 'impossible-travel', severity: 'medium', subjectUserId: userId, subjectIp: null, score: ips.size, evidence: { ips: [...ips] }, windowStart: start, windowEnd: now });
+    // Despite the stored kind, this knows nothing about geography: it counts networks. A phone that
+    // moves between Wi-Fi and mobile data shows two or three addresses in half an hour, so that is
+    // recorded at low severity, which does not touch the trust score. Four or more is unusual.
+    out.push({ kind: 'impossible-travel', severity: ips.size >= 4 ? 'medium' : 'low', subjectUserId: userId, subjectIp: null, score: ips.size, evidence: { ips: [...ips] }, windowStart: start, windowEnd: now });
   }
   return out;
 }

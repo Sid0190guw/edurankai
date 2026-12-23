@@ -41,6 +41,9 @@ export const GET: APIRoute = async ({ params, locals }) => {
     lines.push(line.map(csvCell).join(','));
   }
   const filename = String(form.slug || 'form').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'form';
+  // A bulk download of personal data is recorded as an administrative action, after the gate.
+  // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
+  await (await import('@/lib/audit')).logAudit({ userId: (locals as any)?.user?.id ?? null, action: 'export.form_responses', entity: 'forms', entityId: String(params.id || '') });
   return new Response(lines.join('\n'), {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',

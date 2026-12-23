@@ -798,9 +798,12 @@ const CANON: SQL = sql`(CASE
     WHEN t.status = 'done' THEN 'completed'
     ELSE 'assigned' END)`;
 
-/** Late, and still owed. Closed statuses are never late — there is nothing left to be late for. */
+/** Late, and still owed BY THE ASSIGNEE. Closed statuses are never late — there is nothing left to be
+    late for. Work handed in and waiting on a reviewer (under_review, approved) is not late either:
+    the wait is the reviewer's, and counting it would show a reviewer's delay as the employee's. */
 const IS_OVERDUE: SQL = sql`(t.due_on IS NOT NULL AND t.due_on < CURRENT_DATE
-    AND ${CANON} NOT IN (${statusList(CLOSED_STATUSES)}))`;
+    AND ${CANON} NOT IN (${statusList(CLOSED_STATUSES)})
+    AND ${CANON} NOT IN ('under_review', 'approved'))`;
 
 /**
  * The assignee, re-derived from the row rather than taken on trust.

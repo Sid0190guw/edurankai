@@ -81,12 +81,11 @@
 // SHIPPED INACTIVE. NOTHING STARTS A WORKFLOW BY ITSELF.
 // =================================================================================================
 //
-// No existing service calls startWorkflow(). src/lib/hr-leave.ts is UNTOUCHED: decideLeave() still
-// enforces through approverRole(), and its reporting-manager arm — a per-row relationship, and
-// already correct — keeps working exactly as it does today. The only way an instance comes into
-// existence is a person pressing a button on /admin/hr/leave/workflow. Until the founder runs
-// db/org-graph-backfill.sql the graph is empty, so that button halts with the initialization
-// sentence rather than routing anywhere, which is the correct and visible behaviour.
+// That was true when this engine shipped; it is no longer. About twenty modules now call
+// startWorkflow() (grep for it), each when a person submits something that needs a decision: leave,
+// credit weeks, schedules, bonuses and more. What still holds: nothing starts a workflow on a timer
+// or by itself, and until the founder runs db/org-graph-backfill.sql the graph is empty, so a start
+// halts with the initialization sentence rather than routing anywhere.
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';

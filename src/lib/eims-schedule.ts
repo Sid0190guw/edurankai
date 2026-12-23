@@ -784,6 +784,12 @@ export async function proposeSchedule(input: ProposeInput): Promise<ProposeResul
 
   const ws = weekStartOf(String(input?.weekStart || ''));
   if (!ws) return { ok: false, error: 'That week could not be read.' };
+  // The screen offers this week and later only (plannableWeeks); a request built by hand is held to
+  // the same rule here, because a plan for a week already over is a claim about work already done.
+  const thisWeek = weekStartOf(isoDate(new Date()));
+  if (thisWeek && ws < thisWeek) {
+    return { ok: false, error: 'A schedule is a plan, so it can be proposed for this week or a later one, not for a week that has already passed.' };
+  }
   const we = weekEndOf(ws);
 
   const valid = validateEntries(ws, input?.entries || []);

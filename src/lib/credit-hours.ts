@@ -90,6 +90,15 @@ export interface EngagementTerms {
  * is 40 hours because the internship policy says so — resolve it in src/lib/engagement-policy.ts
  * and pass it in as weeklyHours. This function reports what was agreed; it does not invent it.
  */
+/** Leave nobody can ask for in advance. Approved sick or bereavement leave is never a notice breach:
+    being ill or bereaved is not a failure to give notice. Every other type keeps the strict rule,
+    where a request filed on the morning of the absence is not prior notice. */
+const UNFORESEEABLE_LEAVE = new Set(['sick', 'bereavement']);
+export function noticeFor(leaveType: unknown, requested: string, start: string): string | null {
+  if (UNFORESEEABLE_LEAVE.has(String(leaveType || '').trim().toLowerCase())) return requested || start || null;
+  return requested && start && requested < start ? requested : null;
+}
+
 export function weeklyHoursFor(t: EngagementTerms): number {
   const h = Number(t.weeklyHours);
   if (!Number.isFinite(h) || h <= 0) return 0;
