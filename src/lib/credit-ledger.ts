@@ -14,7 +14,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import {
-  summarise, completionFigures, remainingWeeks,
+  summarise, completionFigures, remainingWeeks, noticeFor,
   type AttendanceDay, type DayStatus, type EngagementTerms, type CreditSummary, type ReviewEntry,
 } from '@/lib/credit-hours';
 import { textIn } from '@/lib/pg-array';
@@ -88,18 +88,13 @@ async function breakSelect() {
  */
 async function approvedLeave(employeeId: string): Promise<LeaveWindow[]> {
   return rows(await db.execute(sql`
-    SELECT start_date, end_date, requested_at
+    SELECT start_date, end_date, requested_at, leave_type
     FROM hr_leave_request
     WHERE employee_id = ${employeeId} AND status = 'approved'
     ORDER BY start_date ASC`)).map((r: any) => {
       const start = iso(r.start_date);
       const requested = iso(r.requested_at);
-      return {
-        start,
-        end: iso(r.end_date),
-        // Strictly before: a request filed on the morning of the absence is not prior notice.
-        noticeGivenAt: requested && start && requested < start ? requested : null,
-      };
+      return { start, end: iso(r.end_date), noticeGivenAt: noticeFor(r.leave_type, requested, start) };
     });
 }
 
@@ -281,7 +276,7 @@ export async function ledgerForMany(
     // cast the other way: ::uuid throws on anything that is not one and takes the page down.
     const leaveBy = new Map<string, LeaveWindow[]>();
     for (const r of rows(await db.execute(sql`
-      SELECT employee_id, start_date, end_date, requested_at
+      SELECT employee_id, start_date, end_date, requested_at, leave_type
       FROM hr_leave_request
       WHERE employee_id::text IN ${textIn(ids)} AND status = 'approved'
       ORDER BY start_date ASC`))) {
@@ -289,8 +284,7 @@ export async function ledgerForMany(
       const start = iso(r.start_date);
       const requested = iso(r.requested_at);
       const list = leaveBy.get(key) || [];
-      // Strictly before: a request filed on the morning of the absence is not prior notice.
-      list.push({ start, end: iso(r.end_date), noticeGivenAt: requested && start && requested < start ? requested : null });
+      list.push({ start, end: iso(r.end_date), noticeGivenAt: noticeFor(r.leave_type, requested, start) });
       leaveBy.set(key, list);
     }
 

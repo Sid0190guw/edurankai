@@ -233,6 +233,9 @@ export const GET: APIRoute = async ({ request, locals }) => {
   });
 
   const stamp = new Date().toISOString().slice(0, 10);
+  // A bulk download of personal data is recorded as an administrative action, after the gate.
+  // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
+  await (await import('@/lib/audit')).logAudit({ userId: (locals as any)?.user?.id ?? null, action: 'export.mail_product_contacts', entity: 'mail_contacts' });
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',

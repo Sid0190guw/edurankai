@@ -7,6 +7,11 @@
 //
 // THE ORDER MATTERS. Nothing is fetched until logAccess() has returned ok. If the log write fails,
 // or the matter is closed, or no reason was given, this page renders the form and NOT the records.
+// Only a count is taken first, so the log records the real extent of what is about to be shown.
+//
+// A MATTER REACHES ONLY THE PEOPLE IT NAMES. The conversations listed are those that involve a
+// person the matter names, a conversation outside that set cannot be opened, and the access is
+// logged against each named person it reads, so each of them finds it in their own history.
 // A log written after the fact is a log that can be skipped by whatever failed in between — the
 // only version that holds anyone to account is the one written first.
 //
@@ -17,7 +22,7 @@
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import {
   canAccessHeldRecords, listMatters, logAccess,
-  listHeldThreads, heldThreadMessages,
+  listHeldThreads, heldThreadMessages, countHeldThreads, threadScope, matterSubjects,
 } from '@/lib/legal-hold';
 import { logAudit } from '@/lib/audit';
 
@@ -55,41 +60,53 @@ if (Astro.request.method === 'POST') {
   const justification = String(fd.get('justification') || '').trim();
   openedThreadId = String(fd.get('thread_id') || '').trim();
 
+  const matter = matters.find((m: any) => m.id === matterId);
+  const named = matter ? matterSubjects(matter.subjectUserIds) : [];
   if (!matterId) {
     err = 'Choose the matter this access is for.';
+  } else if (!matter) {
+    err = 'That matter is not open.';
   } else if (justification.length < MIN_REASON) {
     // Not a formality. The reason is what a later reviewer reads to judge whether this access was
     // proportionate, and "checking" tells them nothing.
     err = `Give a specific reason of at least ${MIN_REASON} characters. It is recorded permanently against this access.`;
+  } else if (!named.length) {
+    err = 'This matter names nobody, so there is nothing it can open. Open a matter that names the people it concerns.';
   } else {
     // Count what is about to be disclosed BEFORE disclosing it, so the log records the real extent.
-    const scope = openedThreadId
-      ? await heldThreadMessages(openedThreadId)
-      : await listHeldThreads({ limit: 100 });
-
-    const res = await logAccess({
-      matterId,
-      accessedBy: user.id,
-      sourceKind: openedThreadId ? 'dm' : 'group',
-      sourceId: openedThreadId || null,
-      itemCount: scope.length,
-      justification,
-      ip: (Astro.clientAddress || '').toString().slice(0, 64) || null,
-    });
-
-    if (!res.ok) {
-      // Fail closed. The records are not shown if the access could not be recorded.
-      err = res.error || 'That access could not be recorded, so it was not permitted.';
+    // Counting reads no conversation; the conversations are read only after the log is written.
+    const thread = openedThreadId ? await threadScope(openedThreadId, named) : null;
+    const total = openedThreadId ? null : await countHeldThreads(named);
+    if (openedThreadId && thread === null || !openedThreadId && total === null) {
+      err = 'The extent of this access could not be checked, so it was not permitted. Try again.';
+    } else if (thread && !thread.subjects.length) {
+      err = 'That conversation does not involve anyone this matter names, so it cannot be opened under it.';
     } else {
-      granted = true;
-      usedMatter = matterId;
-      usedReason = justification;
-      if (openedThreadId) messages = scope as any[];
-      else threads = scope as any[];
-      await logAudit({
-        userId: user.id, action: 'legal_hold.read',
-        detail: `matter=${matterId} thread=${openedThreadId || 'index'} items=${scope.length}`,
-      } as any).catch(() => {});
+      const res = await logAccess({
+        matterId,
+        accessedBy: user.id,
+        subjectUserIds: thread ? thread.subjects : named,
+        sourceKind: openedThreadId ? 'dm' : 'group',
+        sourceId: openedThreadId || null,
+        itemCount: thread ? thread.messages : Math.min(total || 0, 100),
+        justification,
+        ip: (Astro.clientAddress || '').toString().slice(0, 64) || null,
+      });
+
+      if (!res.ok) {
+        // Fail closed. The records are not shown if the access could not be recorded.
+        err = res.error || 'That access could not be recorded, so it was not permitted.';
+      } else {
+        granted = true;
+        usedMatter = matterId;
+        usedReason = justification;
+        if (openedThreadId) messages = await heldThreadMessages(openedThreadId);
+        else threads = await listHeldThreads({ subjectUserIds: named, limit: 100 });
+        await logAudit({
+          userId: user.id, action: 'legal_hold.read',
+          detail: `matter=${matterId} thread=${openedThreadId || 'index'} items=${openedThreadId ? messages.length : threads.length}`,
+        } as any).catch(() => {});
+      }
     }
   }
 }
@@ -170,7 +187,7 @@ const fmt = (s: string | null) => (s ? new Date(s).toLocaleString('en-GB', { dat
               <div>Participants</div><div>Kind</div><div>Messages</div><div>Last activity</div><div></div>
             </div>
             {threads.length === 0 && (
-              <p style="padding:14px;font-size:12.5px;color:#8a8a94;margin:0;">No conversations recorded.</p>
+              <p style="padding:14px;font-size:12.5px;color:#8a8a94;margin:0;">No conversations involving the people this matter names were found.</p>
             )}
             {threads.map((t: any) => (
               <form method="POST" style="display:grid;grid-template-columns:1.6fr 1fr 90px 1.1fr 110px;gap:10px;padding:10px 14px;border-bottom:1px solid #15151a;align-items:center;">

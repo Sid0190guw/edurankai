@@ -41,7 +41,10 @@ export interface RoleSecurity {
   securityNote: string | null;
 }
 
-export async function getRoleSecurity(roleId: string | null | undefined): Promise<RoleSecurity> {
+/** The role's classification, or null when it could not be read. A database without the column
+    has no classified role, so that one error reads as "not classified"; any other failure is
+    unknown, and the enforcement point below treats unknown as classified. */
+async function readRoleSecurity(roleId: string | null | undefined): Promise<RoleSecurity | null> {
   const none: RoleSecurity = { requiresPreciseLocation: false, securityNote: null };
   if (!roleId) return none;
   try {
@@ -53,7 +56,16 @@ export async function getRoleSecurity(roleId: string | null | undefined): Promis
       requiresPreciseLocation: !!r.requires_precise_location,
       securityNote: r.security_note || null,
     };
-  } catch { return none; }
+  } catch (e: any) {
+    if ((e?.cause?.code || e?.code) === '42703') return none; // undefined column: nothing is classified
+    console.error('[role-security] could not read role', roleId, '-', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/** For display: an unreadable role shows no security note. Enforcement uses readRoleSecurity. */
+export async function getRoleSecurity(roleId: string | null | undefined): Promise<RoleSecurity> {
+  return (await readRoleSecurity(roleId)) ?? { requiresPreciseLocation: false, securityNote: null };
 }
 
 /**
@@ -76,7 +88,9 @@ export async function requirePreciseLocation(opts: {
    *  grant is unfindable and the gate rejects an applicant who did everything asked of them. */
   userId?: string | null;
 }): Promise<string | null> {
-  const sec = await getRoleSecurity(opts.roleId);
+  const sec = await readRoleSecurity(opts.roleId);
+  // Fail closed here too: if the role could not be read, it may be a classified one.
+  if (sec === null) return 'We could not check this role\'s requirements just now, so the application was not submitted. Please try again in a minute.';
   if (!sec.requiresPreciseLocation) return null;
 
   try {

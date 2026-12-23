@@ -2,7 +2,7 @@
 // here is that a stored attendance row is interpreted as the right KIND of day — above all whether
 // leave counts as authorised, since that is what the prior-notice rule turns on.
 import { describe, it, expect } from 'vitest';
-import { summarise, type AttendanceDay, type EngagementTerms } from './credit-hours';
+import { summarise, noticeFor, type AttendanceDay, type EngagementTerms } from './credit-hours';
 
 // weeklyHours is STATED. An engagement that does not state one is unknown, not 40 — see
 // weeklyHoursFor() in credit-hours.ts and the note on termsFromRow() in credit-ledger.ts.
@@ -120,5 +120,19 @@ describe('end to end through the engine', () => {
     expect(sum.expectedHours).toBe(16);
     expect(sum.unmeasuredDays).toBe(1);
     expect(sum.unmeasuredDates).toEqual(['2026-02-04']);
+  });
+});
+
+describe('noticeFor: which approved leave counts as notified', () => {
+  it('sick and bereavement leave are never a notice breach, even when filed on the day', () => {
+    expect(noticeFor('sick', '2026-03-02', '2026-03-02')).toBe('2026-03-02');
+    expect(noticeFor('bereavement', '2026-03-04', '2026-03-02')).toBe('2026-03-04');
+    expect(noticeFor(' Sick ', '', '2026-03-02')).toBe('2026-03-02');
+  });
+  it('other leave needs a request filed strictly before the first day', () => {
+    expect(noticeFor('casual', '2026-03-01', '2026-03-02')).toBe('2026-03-01');
+    expect(noticeFor('casual', '2026-03-02', '2026-03-02')).toBeNull();
+    expect(noticeFor('earned', '', '2026-03-02')).toBeNull();
+    expect(noticeFor(null, '2026-03-03', '2026-03-02')).toBeNull();
   });
 });

@@ -19,6 +19,15 @@ ok('a tampered course FAILS', verifyCredential({ ...f, courseTitle: 'Physics' },
 ok('a tampered competency list FAILS', verifyCredential({ ...f, competencies: ['Limits', 'Integrals'] }, sig, secret) === false);
 ok('a wrong secret FAILS (forgery resistant)', verifyCredential(f, sig, 'other-secret') === false);
 ok('a garbage signature FAILS, no throw', verifyCredential(f, 'deadbeef', secret) === false);
+{
+  // No secret in the environment: signing refuses rather than using one written in the source.
+  const saved = [process.env.CREDENTIAL_SIGNING_SECRET, process.env.SESSION_SECRET];
+  delete process.env.CREDENTIAL_SIGNING_SECRET; delete process.env.SESSION_SECRET;
+  let threw = false; try { signCredential(f); } catch { threw = true; }
+  ok('no secret configured: signing refuses', threw);
+  if (saved[0] !== undefined) process.env.CREDENTIAL_SIGNING_SECRET = saved[0];
+  if (saved[1] !== undefined) process.env.SESSION_SECRET = saved[1];
+}
 
 console.log('\n== eligibility: must pass ALL required assessments ==');
 ok('all required passed -> eligible', meetsEligibility(['a1', 'a2'], ['a1', 'a2', 'a3']) === true);

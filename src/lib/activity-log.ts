@@ -42,14 +42,17 @@ function ensureSchema(): Promise<void> {
   return ready;
 }
 
-// 32-byte key from env, or a stable dev key derived from a server secret.
-function encKey(): Buffer {
-  const raw = process.env.ACTIVITY_ENC_KEY || process.env.SESSION_SECRET || 'edurankai-activity-dev-key-v1';
-  return createHash('sha256').update(raw).digest(); // 32 bytes
+// 32-byte key from ACTIVITY_ENC_KEY, else derived from SESSION_SECRET. With neither set there is no
+// key: nothing is written and nothing is read. A key written in the source is not a secret.
+function encKey(): Buffer | null {
+  // The value exactly as configured, so the key derives as it always has; only the emptiness test
+  // ignores whitespace.
+  const raw = String(process.env.ACTIVITY_ENC_KEY || process.env.SESSION_SECRET || '');
+  return raw.trim() ? createHash('sha256').update(raw).digest() : null; // 32 bytes
 }
-function encrypt(plain: string): { ciphertext: string; iv: string } {
+function encrypt(plain: string, key: Buffer): { ciphertext: string; iv: string } {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', encKey(), iv);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return { ciphertext: Buffer.concat([enc, tag]).toString('base64'), iv: iv.toString('hex') };
@@ -59,7 +62,9 @@ function decrypt(ciphertext: string, ivHex: string): string {
     const buf = Buffer.from(ciphertext, 'base64');
     const tag = buf.subarray(buf.length - 16);
     const enc = buf.subarray(0, buf.length - 16);
-    const decipher = createDecipheriv('aes-256-gcm', encKey(), Buffer.from(ivHex, 'hex'));
+    const key = encKey();
+    if (!key) return '[no key configured]';
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
   } catch { return '[decrypt failed]'; }
@@ -87,7 +92,12 @@ export interface ActivityEvent {
  */
 export async function logActivity(e: ActivityEvent): Promise<boolean> {
   await ensureSchema();
-  const { ciphertext, iv } = encrypt(e.detail || '');
+  const key = encKey();
+  if (!key) {
+    console.error('[activity-log] event NOT recorded for session', e.sessionId, 'type', e.type, '- neither ACTIVITY_ENC_KEY nor SESSION_SECRET is set, so it cannot be encrypted');
+    return false;
+  }
+  const { ciphertext, iv } = encrypt(e.detail || '', key);
   try {
     await db.execute(sql`
       INSERT INTO activity_events (user_id, session_id, journey_stage, ref_id, event_type, severity, minute_bucket, ciphertext, iv, client_ts)

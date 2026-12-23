@@ -38,6 +38,8 @@ function main() {
   ok('2 distinct IPs within 30 min flags', detectImpossibleTravel(sess('u1', ['a', 'b'], 10), NOW).length === 1);
   ok('same IP twice does not', detectImpossibleTravel(sess('u2', ['a', 'a'], 10), NOW).length === 0);
   ok('outside the 30-min window ignored', detectImpossibleTravel(sess('u3', ['a', 'b'], 45), NOW).length === 0);
+  ok('two or three networks is low severity (a phone changing networks)', detectImpossibleTravel(sess('u4', ['a', 'b', 'c'], 10), NOW)[0]?.severity === 'low');
+  ok('four or more networks is medium', detectImpossibleTravel(sess('u5', ['a', 'b', 'c', 'd'], 10), NOW)[0]?.severity === 'medium');
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

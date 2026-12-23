@@ -383,8 +383,10 @@ export async function pauseProfile(opts: {
         breachType: 'hours_breach',
         description: reason,
         actionTaken: 'Profile paused pending an explanation. Restored on appeal.',
-        flaggedByUserId: opts.actorUserId || undefined,
-        flaggedByName: opts.actorName || 'Attendance monitor',
+        // No flaggedByUserId: this is the monitor's finding even when a person started the run, and
+        // a monitor's finding is advisory. It is recorded and appealable but is not a strike (see
+        // raiseFlag). The name keeps who ran it.
+        flaggedByName: opts.actorName ? opts.actorName + ' (attendance monitor)' : 'Attendance monitor',
       });
       if (f.ok && f.flagId) {
         flagId = f.flagId;

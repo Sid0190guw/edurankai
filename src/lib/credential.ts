@@ -5,9 +5,16 @@
 // distinct kernel-course credential — the existing universal_certificates system is left intact.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-// Stable per-deploy secret. Set CREDENTIAL_SIGNING_SECRET in the environment for production;
-// changing it invalidates previously-issued signatures, so keep it stable.
-const SECRET = process.env.CREDENTIAL_SIGNING_SECRET || process.env.SESSION_SECRET || 'edurankai-credential-signing-v1';
+// Stable per-deploy secret: CREDENTIAL_SIGNING_SECRET, else SESSION_SECRET. Changing it invalidates
+// previously-issued signatures, so keep it stable. With neither set nothing is signed and nothing
+// verifies: a secret written in the source would let anyone produce a credential that verifies.
+function envSecret(): string {
+  // Used exactly as configured so every credential already issued still verifies; only the
+  // emptiness test trims.
+  const s = String(process.env.CREDENTIAL_SIGNING_SECRET || process.env.SESSION_SECRET || '');
+  if (!s.trim()) throw new Error('CREDENTIAL_SIGNING_SECRET (or SESSION_SECRET) is not set, so credentials cannot be signed or checked.');
+  return s;
+}
 
 export interface CredentialFields {
   code: string;
@@ -24,11 +31,11 @@ export function canonical(f: CredentialFields): string {
   return JSON.stringify([f.code, f.userId, f.courseObjId, f.holderName, f.courseTitle, [...f.competencies], f.issuedAt]);
 }
 /** HMAC-SHA256 signature over the canonical fields. Pure. */
-export function signCredential(f: CredentialFields, secret = SECRET): string {
+export function signCredential(f: CredentialFields, secret = envSecret()): string {
   return createHmac('sha256', secret).update(canonical(f)).digest('hex');
 }
 /** Tamper check: recompute and timing-safe compare. Any changed field -> false. Pure. */
-export function verifyCredential(f: CredentialFields, signature: string, secret = SECRET): boolean {
+export function verifyCredential(f: CredentialFields, signature: string, secret = envSecret()): boolean {
   const expected = signCredential(f, secret);
   if (!signature || signature.length !== expected.length) return false;
   try { return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(signature, 'hex')); } catch { return false; }

@@ -901,7 +901,7 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
       const auth = 'Basic ' + Buffer.from(KEY + ':' + SEC).toString('base64');
       const res = await fetch('https://api.razorpay.com/v1/payouts', {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth },
-        body: JSON.stringify({ account_number: ACC, amount: Math.round(Number(w.amount) * 100), currency: w.currency || 'INR', mode: 'IMPS', purpose: 'payout',
+        body: JSON.stringify({ account_number: ACC, amount: toMinor(w.amount), currency: w.currency || 'INR', mode: 'IMPS', purpose: 'payout',
           fund_account: { account_type: 'bank_account', bank_account: { name: w.holder, ifsc: w.ifsc, account_number: w.account_number } },
           queue_if_low_balance: true, narration: 'Salary withdrawal' }),
       });

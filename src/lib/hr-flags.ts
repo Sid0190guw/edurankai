@@ -76,11 +76,16 @@ export async function raiseFlag(opts: {
   await ensureFlagsSchema();
   const spec = BREACH_TYPES[opts.breachType];
   if (!spec) return { ok: false, error: 'unknown breach type' };
+  // What was actually done, as the person raising it wrote it. When they wrote nothing, nothing has
+  // been done yet: the catalogue's outcome for this breach type (spec.action) is what policy allows
+  // after an investigation and the employee's reply, and storing it here recorded a decision nobody
+  // had taken, such as a termination, as the action taken.
+  const actionTaken = String(opts.actionTaken || '').trim() || 'None yet. Pending review; the employee is heard before anything is decided.';
 
   try {
     const ins = rows(await db.execute(sql`
       INSERT INTO hr_employee_flags (employee_id, level, breach_type, description, action_taken, flagged_by_user_id, flagged_by_name)
-      VALUES (${opts.employeeId}, ${spec.level}, ${opts.breachType}, ${opts.description}, ${opts.actionTaken || spec.action}, ${opts.flaggedByUserId || null}, ${opts.flaggedByName || null})
+      VALUES (${opts.employeeId}, ${spec.level}, ${opts.breachType}, ${opts.description}, ${actionTaken}, ${opts.flaggedByUserId || null}, ${opts.flaggedByName || null})
       RETURNING id
     `));
     const flagId = ins[0]?.id;
@@ -91,12 +96,18 @@ export async function raiseFlag(opts: {
     // A WARNING THAT WAS OVERTURNED ON APPEAL IS NOT A STRIKE. The count used to include them, so a
     // person who won an appeal still moved towards a formal review for the thing they were cleared
     // of. The escalation opens a review by people; it decides nothing on its own.
+    //
+    // NOR IS A FLAG NO PERSON RAISED. The attendance monitors raise hours_breach warnings on their
+    // own; automated detection is advisory, so those warnings are recorded and shown but never count
+    // towards an escalation, and raising one never triggers it. A strike is a flag a person raised
+    // (flagged_by_user_id set).
     let autoEscalated = false;
-    if (spec.level === 1) {
+    if (spec.level === 1 && opts.flaggedByUserId) {
       const l1count = rows(await db.execute(sql`
         SELECT COUNT(*)::int AS n FROM hr_employee_flags
         WHERE employee_id = ${opts.employeeId} AND level = 1
           AND COALESCE(appeal_status, '') <> 'overturned'
+          AND flagged_by_user_id IS NOT NULL
       `))[0]?.n || 0;
       if (l1count >= 3 && l1count % 3 === 0) {
         await db.execute(sql`
@@ -154,6 +165,9 @@ export async function setAppealStatus(
   flagId: string,
   status: AppealStatus,
   notes: string,
+  /** Who is deciding. An appeal is decided by someone other than the person who raised the flag and
+      the person it is about; the decision is written to the audit log under their name. */
+  decider?: { id: string; name?: string | null },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!flagId) return { ok: false, error: 'No flag was identified.' };
   if (!(APPEAL_STATUSES as readonly string[]).includes(status)) {
@@ -163,13 +177,33 @@ export async function setAppealStatus(
   if (status !== 'pending' && note.length < 15) {
     return { ok: false, error: 'Give the reason for this decision, in at least 15 characters. An appeal outcome with no rationale on the record cannot be defended to the person it is about.' };
   }
+  const deciderId = String(decider?.id || '');
+  if (status !== 'pending' && !/^[0-9a-f-]{36}$/i.test(deciderId)) {
+    return { ok: false, error: 'We could not confirm who is deciding, so nothing was decided.' };
+  }
   try {
     await ensureFlagsSchema();
+    if (status !== 'pending') {
+      // Independence first, from the row itself: the person who raised the flag cannot judge the
+      // appeal against it, and nobody decides an appeal about themselves.
+      const f = rows(await db.execute(sql`
+        SELECT f.flagged_by_user_id::text AS raised_by, e.user_id::text AS subject_user
+          FROM hr_employee_flags f LEFT JOIN hr_employees e ON e.id = f.employee_id
+         WHERE f.id = ${flagId}::uuid LIMIT 1`))[0];
+      if (!f) return { ok: false, error: 'That flag no longer exists, so nothing was decided.' };
+      if (f.raised_by && f.raised_by === deciderId) return { ok: false, error: 'You raised this flag, so someone else has to decide the appeal against it.' };
+      if (f.subject_user && f.subject_user === deciderId) return { ok: false, error: 'This flag is about you, so someone else has to decide the appeal.' };
+    }
     const r = rows(await db.execute(sql`
       UPDATE hr_employee_flags SET appeal_status = ${status}, appeal_notes = ${note.slice(0, 4000) || null}
       WHERE id = ${flagId}::uuid
       RETURNING id`));
     if (r.length === 0) return { ok: false, error: 'That flag no longer exists, so nothing was decided.' };
+    // The decision and its reason, under the decider's name. The flag row keeps only the latest
+    // outcome; the audit log keeps each one.
+    const { logAudit } = await import('@/lib/audit');
+    await logAudit({ userId: deciderId || null, action: 'hr.flag.appeal_decided', entity: 'hr_employee_flag', entityId: flagId,
+      diff: { status, notes: note.slice(0, 1000), decidedBy: decider?.name || null } });
     return { ok: true };
   } catch (e: any) {
     logFail('setAppealStatus', e);
