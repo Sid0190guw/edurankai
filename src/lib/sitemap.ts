@@ -92,7 +92,8 @@ export const FIXED_PAGES: readonly string[] = [
   '/p/privacy', '/p/terms', '/p/hiring-philosophy',
   '/aquintutor', '/aquintutor/schools', '/aquintutor/courses', '/aquintutor/paths', '/aquintutor/instructors',
   '/labs', '/academy', '/developers', '/verify',
-  '/products/visvambhara', '/products/akasha-q', '/products/meet',
+  // /products/meet is not listed: it is a short noindex page saying Meet is an internal staff tool.
+  '/products/visvambhara', '/products/akasha-q',
   // The programme charter. Its 28 dense research documents are reachable from the two Part pages.
   '/akasha-q', '/akasha-q/charter/master-system-architecture', '/akasha-q/charter/demonstration-and-credibility', '/akasha-q/demo',
 ];

@@ -1310,6 +1310,34 @@ export async function readEmployeeIdForUser(
   }
 }
 
+/**
+ * Is this employee record this account's own? The separation-of-duties question: "is the person
+ * deciding this the person it is about?"
+ *
+ * ASKED OF THE RECORD, NOT OF ONE PICKED ROW. employeeIdForUser() returns a single row per account
+ * (the active one first), so comparing its answer with a subject id misses an account that holds
+ * more than one record, which is how a rehired person can look like somebody else.
+ *
+ * `ok: false` means the read failed. A caller guarding a decision must refuse on it: a refused
+ * approval can be asked again, a self-approval cannot be taken back.
+ */
+export async function employeeRecordBelongsToUser(
+  userId: string,
+  employeeId: string,
+): Promise<{ ok: boolean; belongs: boolean }> {
+  if (!isUuid(userId) || !isUuid(employeeId)) return { ok: true, belongs: false };
+  try {
+    const r = await (await database()).execute(sql`
+      SELECT 1 FROM hr_employees
+       WHERE id = ${employeeId}::uuid AND user_id = ${userId}::uuid
+       LIMIT 1`);
+    return { ok: true, belongs: rows(r).length > 0 };
+  } catch (e: any) {
+    logFail('employeeRecordBelongsToUser', e);
+    return { ok: false, belongs: false };
+  }
+}
+
 /** Is the signed-in user the reporting manager of this employee record? False on error. */
 export async function userIsReportingManager(
   userId: string,
