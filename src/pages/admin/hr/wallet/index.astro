@@ -2,7 +2,7 @@
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { listWithdrawals, decideWithdrawal, payWithdrawal, credit, getBalance, resolvePaying, ownMoneyRefusal } from '@/lib/hr-wallet';
+import { listWithdrawals, decideWithdrawal, payWithdrawal, credit, getBalance, resolvePaying, ownMoneyRefusal, hrAudit } from '@/lib/hr-wallet';
 import { canAccessSection } from '@/lib/auth/permissions';
 // safeRows keeps "no withdrawal is waiting" apart from "we could not read the withdrawals" — on a
 // payouts console those two sentences differ by somebody not being paid. clip keeps a long name or
@@ -97,6 +97,14 @@ if (Astro.request.method === 'POST') {
           // it. The catch below stays as a second line of defence for a database where the partial
           // unique index could not be built and the collision surfaces some other way.
           const res = await credit(emp, amt, (fd.get('kind') as string) || 'salary', (fd.get('note') as string) || 'Salary credit', user.id, ref, bal.currency);
+          // A hand-entered credit is money the company now owes, linked to no payslip: it leaves an
+          // audit row under the name of whoever entered it, beside the created_by on the ledger line.
+          if (!res.duplicate) {
+            await hrAudit(user.id, 'hr.wallet.manual_credit', String(emp), {
+              amount: amt, currency: bal.currency, kind: (fd.get('kind') as string) || 'salary',
+              note: String(fd.get('note') || '').slice(0, 500) || null, ref,
+            });
+          }
           flash = res.duplicate
             ? 'That disbursement is already recorded — nothing was credited a second time.'
             : 'Credited ' + (bal.currency === 'INR' ? '₹' : bal.currency + ' ') + amt.toLocaleString('en-IN') + ' to wallet.';

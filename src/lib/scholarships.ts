@@ -775,11 +775,18 @@ export async function awardScholarship(actor: Actor, input: AwardInput): Promise
   }
 
   // THE CLAIM IS THE WRITE. Budget and seats are read from the scholarship row and from the awards
-  // already made INSIDE this statement, so two administrators awarding the last seat at the same
-  // instant cannot both succeed. Zero rows back is a REFUSAL, not an error.
+  // already made inside the INSERT. Zero rows back is a REFUSAL, not an error.
+  //
+  // THE ROW LOCK IS WHAT MAKES IT SAFE UNDER CONCURRENCY. One statement on its own is not enough: at
+  // READ COMMITTED two INSERTs that start together each count the awards committed before they
+  // began, neither sees the other's, and both take the last seat or the last of the budget. Locking
+  // the scholarship row first, in the same transaction, makes the second awarder wait until the
+  // first commits; its INSERT then starts afterwards and counts the award just made.
   let inserted: any[] = [];
   try {
-    inserted = rows(await db.execute(sql`
+    inserted = await db.transaction(async (tx: any) => {
+      await tx.execute(sql`SELECT id FROM scholarships WHERE id = ${s.id}::uuid FOR UPDATE`);
+      return rows(await tx.execute(sql`
       INSERT INTO scholarship_awards (
         scholarship_id, user_id, course_id, cohort_key, award_kind, award_value,
         amount_minor, basis_minor, currency, status, reason, valid_from, valid_until, awarded_by)
@@ -804,6 +811,7 @@ export async function awardScholarship(actor: Actor, input: AwardInput): Promise
             WHERE a2.scholarship_id = sc.id AND a2.status IN ('awarded','consumed')) < sc.seats_total
         )
       RETURNING id`));
+    });
   } catch (e: any) {
     const reason = why(e);
     console.error(MOD, 'award INSERT failed for scholarship', s.id, 'user', userId, '-', reason);

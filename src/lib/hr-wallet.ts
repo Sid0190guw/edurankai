@@ -908,9 +908,37 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
       const j: any = await res.json();
       if (!res.ok) {
         await releaseClaim('gateway refused');
-        return { ok: false, error: 'Razorpay: ' + (j?.error?.description || res.status) };
+        return { ok: false, error: 'The payout gateway refused it: ' + (j?.error?.description || res.status) };
       }
-      ref = j.id; paidVia = 'razorpayx';
+      // ACCEPTED IS NOT PAID. With queue_if_low_balance the gateway answers 'queued' when the account
+      // cannot cover it yet, and an IMPS payout usually starts at 'processing'. Either can still fail
+      // or be reversed. Only 'processed' means the money left, so only that is recorded as paid; a
+      // payout still under way stays at 'paying' with its reference until a person confirms it in
+      // the payout channel (resolvePaying), and one the gateway already failed goes back to approved.
+      const gwStatus = String(j?.status || '').toLowerCase();
+      if (/^(failed|rejected|reversed|cancelled)$/.test(gwStatus)) {
+        await releaseClaim('gateway answered ' + gwStatus);
+        return { ok: false, error: 'The payout gateway reports this payout as ' + gwStatus + ', so nothing was paid. The request is back at approved.' };
+      }
+      if (gwStatus !== 'processed') {
+        const gwRef = String(j?.id || '').slice(0, 200);
+        try {
+          await db.execute(sql`UPDATE hr_withdrawal SET payout_ref = ${gwRef || null} WHERE id = ${id} AND status = 'paying'`);
+        } catch (e: any) {
+          console.error('[hr-wallet] payout', id, 'accepted by the gateway as', gwStatus, 'but its reference could not be stored -', e?.cause?.message || e?.message);
+        }
+        await hrAudit(user.id, 'hr.withdrawal.payout_pending', String(id),
+          { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, gatewayStatus: gwStatus || null, payoutRef: gwRef || null });
+        return {
+          ok: false,
+          ref: gwRef || undefined,
+          error: 'The payout gateway accepted this payout' + (gwRef ? ' (reference ' + gwRef + ')' : '')
+            + ' but reports it as ' + (gwStatus || 'not yet processed') + ', so it is not recorded as paid. '
+            + 'It stays at "being released". Once the payout channel shows it processed, confirm it here with that reference; '
+            + 'if it fails there, put it back to approved. Do not release it again.',
+        };
+      }
+      ref = j.id; paidVia = 'payout gateway';
     } catch (e: any) {
       // A NETWORK ERROR IS NOT PROOF THE PAYOUT DID NOT HAPPEN. The instruction may have reached the
       // bank; the answer did not reach us. So the request is left at 'paying' for a human to check
