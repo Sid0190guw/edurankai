@@ -12,11 +12,33 @@ import { holdsCapability, decidesEveryRequest, type ApprovalCapability } from '@
 // paise, which is why an employee is no longer refused a withdrawal of the exact balance they hold.
 import { numeric, toMinor, fromMinor } from '@/lib/money';
 import { sendPushToUser } from '@/lib/push';
+import { employeeRecordBelongsToUser } from '@/lib/org-graph';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 /** Where a wallet notification sends somebody. The page exists (src/pages/portal/employee/wallet.astro). */
 const WALLET_PORTAL_URL = '/portal/employee/wallet';
+
+/**
+ * NOT YOUR OWN MONEY. The sentence to refuse with when `user` would be acting on a wallet or a
+ * withdrawal that is their own, or null when they may go on.
+ *
+ * Holding payouts.approve or payouts.pay is a power over other people's money. Without this, one
+ * account holding both could credit its own wallet, approve its own withdrawal and release it, with
+ * nobody else involved at any step. It is asked at every step separately, so a refusal at one is
+ * not undone by going round it at the next.
+ *
+ * FAILS CLOSED. If the lookup cannot answer, nothing moves: a refused step can be tried again, a
+ * payment to yourself cannot be taken back.
+ */
+export async function ownMoneyRefusal(user: any, employeeId: string, step: 'credit' | 'decide' | 'release' | 'confirm'): Promise<string | null> {
+  const own = await employeeRecordBelongsToUser(String(user?.id || ''), String(employeeId || ''));
+  if (!own.ok) return 'We could not confirm who you are in the organisation just now, so nothing was changed. Try again in a moment.';
+  if (!own.belongs) return null;
+  return step === 'credit'
+    ? 'This wallet is yours, so someone else has to credit it.'
+    : 'This withdrawal is yours, so someone else has to ' + step + ' it.';
+}
 
 /**
  * TELL AN EMPLOYEE WHAT HAPPENED TO THEIR OWN MONEY.
@@ -691,6 +713,8 @@ export async function decideWithdrawal(id: string, user: any, decision: 'approve
   // on every posted decision including one whose id was typed into the form by hand.
   const role = await approverRole(user, w.employee_id, 'payouts.approve');
   if (!role) return { ok: false, error: 'You are not permitted to approve this withdrawal.' };
+  const own = await ownMoneyRefusal(user, String(w.employee_id), 'decide');
+  if (own) return { ok: false, error: own };
   // THE PRECONDITION IS RESTATED IN THE WRITE. Reading 'pending' and then updating unconditionally
   // means two decisions landing together both take effect and the second silently overwrites the
   // first — including an approval overwriting a rejection on a request for money.
@@ -749,6 +773,8 @@ export async function resolvePaying(
   if (String(w.status) !== 'paying') {
     return { ok: false, error: 'That request is ' + String(w.status) + ', not being released. Nothing was changed.' };
   }
+  const own = await ownMoneyRefusal(user, String(w.employee_id), 'confirm');
+  if (own) return { ok: false, error: own };
   const ref = String(channelRef || '').trim().slice(0, 200);
   if (outcome === 'paid' && !ref) {
     return {
@@ -838,6 +864,8 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
   // roles approverRole() answered 'super_admin' and 'hr_head' for. The 'admin' arm was dead ('admin'
   // is not a value of userRoleEnum), and 'reporting_manager' was refused before and is refused now.
   if (!holdsCapability(user, 'payouts.pay')) return { ok: false, error: 'Only HR/admin can release a payout.' };
+  const own = await ownMoneyRefusal(user, String(w.employee_id), 'release');
+  if (own) return { ok: false, error: own };
 
   // ---- CLAIM THE REQUEST BEFORE ANY MONEY MOVES ---------------------------------------------------
   //

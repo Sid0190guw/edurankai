@@ -27,7 +27,7 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // Added with the Fluid Active CPU pass. Same test as every entry above it: the page is public,
   // it is the same bytes for every visitor, and it is not a form. /labs and /academy are catalogue
   // indexes, /verify is the credential-check LANDING (the per-certificate /verify/<cert> page is
-  // one person's record and is deliberately NOT here), /products/meet is a product page.
+  // one person's record and is deliberately NOT here), /products/meet is a short information page.
   '/labs', '/academy', '/verify', '/products/meet',
   // SAMARTH content pages: no database read, no form, the same bytes for everyone. The form pages
   // (/samarth/register, /samarth/partners, /samarth/x/apply) and every private page stay dynamic.

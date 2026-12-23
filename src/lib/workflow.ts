@@ -104,6 +104,7 @@ import {
   getDelegates,
   getReportingChain,
   employeeIdForUser,
+  employeeRecordBelongsToUser,
   type OrgPerson,
 } from '@/lib/org-graph';
 
@@ -2440,6 +2441,28 @@ export async function decideStep(
 
     if (step.stepNo !== instance.currentStep) {
       return { ok: false, error: 'This is waiting on an earlier approval. It will reach you when that one is done.' };
+    }
+
+    // NOBODY DECIDES A REQUEST ABOUT THEMSELVES, BY ANY ARM.
+    //
+    // Routing already never names the subject (routeFor seeds `seen` with them), but the other two
+    // arms of mayAct() never looked at who the request was about: someone who held the standing
+    // capability (`leave.approve`) or stood in as a delegate could approve their own leave, and
+    // nothing at decision time noticed. Separation of duties is checked here, once, for every arm,
+    // because this is the only function that writes a decision.
+    //
+    // FAILS CLOSED, like mayAct(): if we cannot tell whether the actor is the subject, we do not
+    // decide. A refused approval is asked again; a self-approval cannot be taken back. That is why
+    // this asks employeeRecordBelongsToUser(), which reports a failed read, and not
+    // employeeIdForUser(), which answers a failed read with the same null it gives a non-employee.
+    if (instance.subjectEmployeeId) {
+      const own = await employeeRecordBelongsToUser(actorId, instance.subjectEmployeeId);
+      if (!own.ok) {
+        return { ok: false, error: 'We could not confirm who you are in the organisation just now, so nothing was decided. Try again in a moment.' };
+      }
+      if (own.belongs) {
+        return { ok: false, error: 'This request is about you, so someone else has to decide it.' };
+      }
     }
 
     const allowed = await mayAct(user, instance.domain, {

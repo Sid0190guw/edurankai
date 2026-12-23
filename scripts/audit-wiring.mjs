@@ -276,6 +276,7 @@ const NEVER_LINKED = new Map([
   ['/admin/era-editor-demo', 'A component demo, not a product surface.'],
   ['/founder/admin/wellness', 'The founder console is deliberately outside the main admin nav and gated to one account. Not being in a menu is the design.'],
   ['/bootcamp', 'Not open: its labs run on the AquinTutor learning platform, which is not operational, so the footer stopped listing it (owner, 2026-12-22: list nothing that is not live). The page stays for anyone holding its address until the owner decides whether to retire it.'],
+  ['/products/atlas-proctoring', 'Not open: it offers the proctoring service of the AquinTutor platform, which is not operational. Its only link was the homepage products grid, removed as dead code (PR #45), and nothing lists it now (owner, 2026-12-22: list nothing that is not live). The page stays for anyone holding its address until the owner decides whether to retire it.'],
 ]);
 
 // STATIC PAGES ONLY, and that boundary is the difference between a gate people run and one they

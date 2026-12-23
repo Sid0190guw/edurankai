@@ -87,11 +87,16 @@ export async function raiseFlag(opts: {
 
     // Three-strike rule — three Level 1 breaches within the engagement
     // auto-escalate to a Level 2 review (a separate flag row marking it).
+    //
+    // A WARNING THAT WAS OVERTURNED ON APPEAL IS NOT A STRIKE. The count used to include them, so a
+    // person who won an appeal still moved towards a formal review for the thing they were cleared
+    // of. The escalation opens a review by people; it decides nothing on its own.
     let autoEscalated = false;
     if (spec.level === 1) {
       const l1count = rows(await db.execute(sql`
         SELECT COUNT(*)::int AS n FROM hr_employee_flags
         WHERE employee_id = ${opts.employeeId} AND level = 1
+          AND COALESCE(appeal_status, '') <> 'overturned'
       `))[0]?.n || 0;
       if (l1count >= 3 && l1count % 3 === 0) {
         await db.execute(sql`
