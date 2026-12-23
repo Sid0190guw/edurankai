@@ -13,7 +13,7 @@ export const SITE = {
   // by what it studies; "foundation model" is no longer used.
   tagline: 'Working towards artificial superintelligence',
   description:
-    'EduRankAI is a research, consulting and education organisation based in India, working towards artificial superintelligence as a long-term objective. Its research studies how intelligent systems learn, reason and generalise. SAMARTH, its consulting practice, advises businesses, institutions and governments in every country on strategy, operations, finance, people, technology and engineering, and HEI is building an index of higher education institutions.',
+    'EduRankAI is a research, consulting and education organisation based in India, working towards artificial superintelligence as a long-term objective. Its research studies how intelligent systems learn, reason and generalise. SAMARTH, its consulting practice, advises businesses, institutions and governments in every country on strategy, operations, finance, people, technology and engineering. HEI is building an index of higher education institutions.',
   emails: {
     // General / non-HR contact. hr@ is reserved for careers, applications,
     // offers and HR matters only.
@@ -50,7 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: 'Research',
     items: [
       { label: 'Research programme', href: '/research', note: 'The questions, the approach and the long-term objective' },
-      { label: 'ANANTA', href: '/research/ananta', note: 'Model programme' },
+      { label: 'ANANTA', href: '/research/ananta', note: 'AI model programme' },
       { label: 'EVS', href: '/research/evs', note: 'Experimental model programme' },
       { label: 'Announcements', href: '/announcements', note: 'Dated, permanent institutional records' }
     ]

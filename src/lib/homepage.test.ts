@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { SITE, NAV_PRIMARY, NAV_GROUPS } from '@/lib/site';
+import { SITE_PAGES } from '@/lib/site-search';
 
 const raw = readFileSync('src/pages/index.astro', 'utf8');
 const template = raw.replace(/^---[\s\S]*?---/, '').replace(/<style[\s\S]*?<\/style>/g, '');
@@ -87,11 +88,24 @@ describe('the identity every page shares', () => {
 
   it('keeps the menus to what is open: no learning platform, labs or bootcamp', () => {
     const menu = NAV_GROUPS.flatMap((g) => g.items.map((i) => i.href)).concat(NAV_PRIMARY.map((n) => n.href));
-    for (const href of NOT_OPEN) expect(menu, href).not.toContain(href);
+    for (const href of NOT_OPEN) expect(menu.filter((m) => m === href || m.startsWith(href + '/')), href).toEqual([]);
     const footer = readFileSync('src/components/Footer.astro', 'utf8');
     for (const href of NOT_OPEN) expect(linksTo(footer, href), 'footer ' + href).toBe(false);
     const manifest = readFileSync('public/manifest.webmanifest', 'utf8');
     for (const href of NOT_OPEN) expect(linksTo(manifest, href), 'manifest ' + href).toBe(false);
+  });
+
+  it('offers nothing closed in site search, the help chat or the ecosystem open buttons', () => {
+    // The search Browse list and the help chat are one click from every page, the homepage included.
+    const searchable = SITE_PAGES.map((p) => p.href);
+    for (const href of NOT_OPEN.concat(['/developers'])) {
+      expect(searchable.filter((h) => h === href || h.startsWith(href + '/')), 'search ' + href).toEqual([]);
+    }
+    const chat = readFileSync('public/era-help-chat.js', 'utf8');
+    for (const href of NOT_OPEN.concat(['/credentials'])) expect(linksTo(chat, href), 'help chat ' + href).toBe(false);
+    const eco = readFileSync('src/pages/ecosystem/[slug].astro', 'utf8');
+    const map = eco.slice(eco.indexOf('const LIVE_ROUTE'), eco.indexOf('};', eco.indexOf('const LIVE_ROUTE')));
+    expect(map).not.toMatch(/aquintutor|foundational-models/);
   });
 
   it('puts the places a visitor uses in the header, and ANANTA under Research', () => {
@@ -101,11 +115,14 @@ describe('the identity every page shares', () => {
   });
 
   it('no longer calls the research a foundation model programme anywhere a visitor reads it', () => {
-    const files = ['src/pages/index.astro', 'src/pages/about.astro', 'src/pages/faq.astro', 'src/pages/research.astro', 'src/pages/research/ananta.astro', 'src/pages/research/evs.astro', 'src/lib/site.ts', 'src/lib/site-search.ts', 'src/pages/policy/work-culture.astro', 'public/llms.txt', 'public/manifest.webmanifest'];
+    const files = ['src/pages/index.astro', 'src/pages/about.astro', 'src/pages/faq.astro', 'src/pages/research.astro', 'src/pages/research/ananta.astro', 'src/pages/research/evs.astro', 'src/lib/site.ts', 'src/lib/site-search.ts', 'src/pages/policy/work-culture.astro', 'src/pages/careers/campus-ambassador.astro', 'public/llms.txt', 'public/manifest.webmanifest'];
     for (const f of files) {
       // Comments may record the decision; the words a visitor reads may not use the term.
       const copy = readFileSync(f, 'utf8').replace(/^\s*(\/\/|\*|\/\*\*).*$/gm, '');
-      expect(copy, f).not.toMatch(/foundation(al)? models?\b|A new foundation for intelligence/i);
+      expect(copy, f).not.toMatch(/foundation(al)?( AI)? models?\b|A new foundation for intelligence/i);
+      // "A model programme" reads as the idiom for an exemplary one; the programme is an AI model programme.
+      expect(copy, f).not.toMatch(/(?<!AI |experimental )model (research )?programme/i);
+      expect(copy, f).not.toMatch(/frontier AI lab|the Lab Stays Sharp/i);
     }
     // The ANANTA page opens light: the editorial system has no dark hero.
     expect(readFileSync('src/pages/research/ananta.astro', 'utf8')).not.toMatch(/ed-band-night|tone="night"/);
