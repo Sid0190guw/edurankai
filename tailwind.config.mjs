@@ -12,6 +12,23 @@ export default {
         body: ['"DM Sans"', 'sans-serif']
       },
       colors: {
+        // The admin console tokens (src/styles/admin.css), for the few console pages written with
+        // utility classes: bg-o-brand, text-o-mid, border-o-stroke. The variables are defined only
+        // under html[data-surface="admin"], so these utilities change nothing anywhere else. Without
+        // this group the classes generated nothing at all, and a button marked bg-o-brand text-white
+        // was white text on the page.
+        o: {
+          hi: 'var(--o-hi)', soft: 'var(--o-soft)', mid: 'var(--o-mid)', low: 'var(--o-low)',
+          accent: 'var(--o-accent)', on: 'var(--o-on)',
+          panel: 'var(--o-panel)', card: 'var(--o-bg2)', raised: 'var(--o-bg3)', field: 'var(--o-field)',
+          hair: 'var(--o-hair)', stroke: 'var(--o-stroke)', strong: 'var(--o-stroke-hi)',
+          brand: 'var(--o-brand)', 'brand-bright': 'var(--o-brand-bright)',
+          'brand-soft': 'var(--o-brand-soft)', 'brand-line': 'var(--o-brand-line)',
+          good: 'var(--o-good)', 'good-soft': 'var(--o-good-soft)', 'good-line': 'var(--o-good-line)',
+          warn: 'var(--o-warn)', 'warn-soft': 'var(--o-warn-soft)', 'warn-line': 'var(--o-warn-line)',
+          bad: 'var(--o-bad)', 'bad-soft': 'var(--o-bad-soft)', 'bad-line': 'var(--o-bad-line)',
+          info: 'var(--o-info)', 'info-soft': 'var(--o-info-soft)', 'info-line': 'var(--o-info-line)',
+        },
         ink: {
           DEFAULT: '#0E0B08',
           2: '#2E2520',
