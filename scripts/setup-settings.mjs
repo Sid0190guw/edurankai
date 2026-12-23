@@ -20,8 +20,8 @@ console.log("site_settings table ready");
 const seeds = [
   // Site basics
   { key: 'site_name', value: 'EduRankAI', category: 'site', label: 'Site name', description: 'Used in titles and footer', input_type: 'text' },
-  { key: 'site_tagline', value: 'Frontier AI research lab. Building toward ASI.', category: 'site', label: 'Tagline', description: 'Short line in meta description', input_type: 'text' },
-  { key: 'site_description', value: 'EduRankAI is a Bharat-built frontier AI research lab building foundational models, reasoning systems, and the Holistic Education Index.', category: 'site', label: 'Description', description: 'Long description for SEO meta', input_type: 'textarea' },
+  { key: 'site_tagline', value: 'Working towards artificial superintelligence', category: 'site', label: 'Tagline', description: 'Short line in meta description', input_type: 'text' },
+  { key: 'site_description', value: 'EduRankAI is a research, consulting and education organisation based in India, working towards artificial superintelligence as a long-term objective.', category: 'site', label: 'Description', description: 'Long description for SEO meta', input_type: 'textarea' },
   { key: 'site_url', value: 'https://www.edurankai.in', category: 'site', label: 'Canonical URL', description: 'Production URL', input_type: 'text' },
 
   // Emails
