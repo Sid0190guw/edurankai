@@ -28,11 +28,25 @@ async function ctx() {
   return { db, sql };
 }
 
+/**
+ * The most students a whole-course gradebook holds. NOT RAISED, AND NO LONGER SILENT: the roster
+ * reads one row past it, so gradebookMatrix can say `truncated` instead of handing back the first
+ * 500 as though they were the course, and the export declares the cut in the file itself.
+ */
+export const COURSE_ROSTER_LIMIT = 500;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // ================================================================================================
 // CATEGORIES AND SCALE
 // ================================================================================================
 
-export async function courseCategories(courseId: string): Promise<any[]> {
+/**
+ * The course's grade categories. A failed read answers an empty list, which is right for a form and
+ * wrong for a total: with no categories, courseGrade() weighs every score alike. Every caller that
+ * computes a grade from these (gradeForLearner, gradebookMatrix) passes `throwOnError`.
+ */
+export async function courseCategories(courseId: string, opts: { throwOnError?: boolean } = {}): Promise<any[]> {
   await ensureLmsSchema();
   const { db, sql } = await ctx();
   try {
@@ -40,6 +54,7 @@ export async function courseCategories(courseId: string): Promise<any[]> {
       FROM lms_grade_categories WHERE course_id = ${courseId} ORDER BY position, name`));
   } catch (e: any) {
     console.error('[lms/gradebook] courseCategories:', e?.cause?.message || e?.message);
+    if (opts.throwOnError) throw e;
     return [];
   }
 }
@@ -73,8 +88,9 @@ export async function deleteCategory(courseId: string, categoryId: string): Prom
 }
 
 /** The course's letter scale, falling back to the platform default. A course that never set one is
- *  not a course with no scale — it is a course on the default. */
-export async function courseScale(courseId: string): Promise<Band[]> {
+ *  not a course with no scale — it is a course on the default. A read that FAILED is not that, so a
+ *  caller turning grades into letters passes `throwOnError` rather than letter on the default. */
+export async function courseScale(courseId: string, opts: { throwOnError?: boolean } = {}): Promise<Band[]> {
   await ensureLmsSchema();
   const { db, sql } = await ctx();
   try {
@@ -83,6 +99,7 @@ export async function courseScale(courseId: string): Promise<Band[]> {
     if (Array.isArray(bands) && bands.length) return bands as Band[];
   } catch (e: any) {
     console.error('[lms/gradebook] courseScale:', e?.cause?.message || e?.message);
+    if (opts.throwOnError) throw e;
   }
   return DEFAULT_SCALE;
 }
@@ -331,8 +348,16 @@ export async function postAllGrades(assignmentId: string): Promise<number> {
 // ROLL-UP
 // ================================================================================================
 
-/** One learner's course grade, computed from posted grades only. `postedOnly: false` is what an
- *  instructor's own gradebook view uses, so they can see where a section is heading before release. */
+/**
+ * One learner's course grade, worked out now from their posted work. `postedOnly: false` is what an
+ * instructor's own gradebook view uses, so they can see where a section is heading before release.
+ *
+ * A READ THAT FAILS THROWS. This used to answer anyway: a failed score read graded the learner on no
+ * work, and a failed category or scale read totalled them on a flat pool or lettered them on the
+ * default scale, all of it presented as their grade. Every caller already handles a throw: the
+ * transcript shows the course with no live grade, /aquintutor/grades says which course it could not
+ * read, and postFinalGrade() refuses to freeze anything.
+ */
 export async function gradeForLearner(courseId: string, userId: string, opts: { postedOnly?: boolean } = {}): Promise<CourseGrade & { rows: any[] }> {
   await ensureLmsSchema();
   const { db, sql } = await ctx();
@@ -349,9 +374,10 @@ export async function gradeForLearner(courseId: string, userId: string, opts: { 
       ORDER BY a.due_at NULLS LAST, a.created_at`));
   } catch (e: any) {
     console.error('[lms/gradebook] gradeForLearner:', e?.cause?.message || e?.message);
+    throw e;
   }
 
-  const cats = await courseCategories(courseId);
+  const cats = await courseCategories(courseId, { throwOnError: true });
   const specs: CategorySpec[] = cats.map((c: any) => ({
     id: c.id, name: c.name, weight: Number(c.weight || 0), dropLowest: Number(c.drop_lowest || 0),
   }));
@@ -359,17 +385,54 @@ export async function gradeForLearner(courseId: string, userId: string, opts: { 
     .filter((r: any) => r.points != null && !r.excused)
     .map((r: any) => ({ categoryId: r.category_id || null, points: Number(r.points), total: Number(r.total || 0) }));
 
-  const scale = await courseScale(courseId);
+  const scale = await courseScale(courseId, { throwOnError: true });
   const grade = courseGrade(specs, scores, scale);
   return { ...grade, rows: scoreRows };
 }
 
-/** The whole section as a matrix: one row per student, one column per assignment. */
-export async function gradebookMatrix(courseId: string, sectionId: string | null): Promise<{ assignments: any[]; students: any[] }> {
+/**
+ * Whether a section is one of this course's own.
+ *
+ * The export asks this before it reads a single grade. The caller's rights were checked on the
+ * COURSE, so a section id from another course has to be refused, not answered.
+ *
+ * A failed read THROWS. "The database did not answer" must never come back as "that section is not
+ * part of this course".
+ */
+export async function sectionInCourse(courseId: string, sectionId: string): Promise<boolean> {
+  // Not a UUID is not a section of anything, and asking Postgres would only raise 22P02.
+  if (!UUID_RE.test(String(sectionId || ''))) return false;
   await ensureLmsSchema();
   const { db, sql } = await ctx();
+  const found = rows(await db.execute(sql`SELECT 1 AS ok FROM lms_sections
+    WHERE id = ${sectionId} AND course_id = ${courseId} LIMIT 1`));
+  return found.length > 0;
+}
+
+/**
+ * The whole section as a matrix: one row per student, one column per assignment.
+ *
+ * A SECTION ROSTER IS READ THROUGH ITS COURSE. lms_section_members alone knows nothing of courses,
+ * and every caller checks the person's rights on the course only, so the roster has to be bounded
+ * by that same course. The join to lms_sections on course_id makes a section of another course an
+ * empty roster, on the gradebook page and in the export alike.
+ *
+ * `truncated` is true when the whole-course roster reached COURSE_ROSTER_LIMIT and students were
+ * left out. A section roster has no limit, so it is never truncated.
+ *
+ * `failed` is true when one of the reads behind the matrix did not answer: the assignments, the
+ * roster, the grades, the categories or the letter scale. Each failed read still answers what it
+ * would have on an empty course, so the page can draw what it has, but the matrix is then incomplete
+ * or totalled on the wrong basis, and must not be shown or exported as though it were whole. An
+ * empty roster from a failed read is not "nobody is enrolled".
+ */
+export async function gradebookMatrix(courseId: string, sectionId: string | null): Promise<{ assignments: any[]; students: any[]; truncated: boolean; failed: boolean }> {
+  await ensureLmsSchema();
+  const { db, sql } = await ctx();
+  let failed = false;
   const q = async (statement: any): Promise<any[]> => {
     try { return rows(await db.execute(statement)); } catch (e: any) {
+      failed = true;
       console.error('[lms/gradebook] gradebookMatrix:', e?.cause?.message || e?.message);
       return [];
     }
@@ -380,21 +443,34 @@ export async function gradebookMatrix(courseId: string, sectionId: string | null
       ${sectionId ? sql`AND (section_id = ${sectionId} OR section_id IS NULL)` : sql``}
     ORDER BY due_at NULLS LAST, created_at`);
 
-  const roster = sectionId
-    ? await q(sql`SELECT m.user_id, u.name, u.email FROM lms_section_members m
+  let roster: any[];
+  let truncated = false;
+  if (sectionId) {
+    roster = await q(sql`SELECT m.user_id, u.name, u.email FROM lms_section_members m
+        JOIN lms_sections s ON s.id = m.section_id AND s.course_id = ${courseId}
         LEFT JOIN users u ON u.id = m.user_id
-        WHERE m.section_id = ${sectionId} AND m.role = 'student' AND m.status = 'active' ORDER BY u.name`)
-    : await q(sql`SELECT te.user_id, u.name, u.email FROM training_enrollments te
-        LEFT JOIN users u ON u.id = te.user_id WHERE te.course_id = ${courseId} ORDER BY u.name LIMIT 500`);
+        WHERE m.section_id = ${sectionId} AND m.role = 'student' AND m.status = 'active' ORDER BY u.name`);
+  } else {
+    // One row past the limit, so a course of exactly COURSE_ROSTER_LIMIT is not reported as cut short.
+    const read = await q(sql`SELECT te.user_id, u.name, u.email FROM training_enrollments te
+        LEFT JOIN users u ON u.id = te.user_id WHERE te.course_id = ${courseId} ORDER BY u.name
+        LIMIT ${COURSE_ROSTER_LIMIT + 1}`);
+    truncated = read.length > COURSE_ROSTER_LIMIT;
+    roster = read.slice(0, COURSE_ROSTER_LIMIT);
+  }
 
   const grades = await q(sql`SELECT g.user_id, g.assignment_id, g.points, g.pct, g.posted, g.excused
     FROM lms_grades g JOIN lms_assignments a ON a.id = g.assignment_id WHERE a.course_id = ${courseId}`);
 
-  const cats = await courseCategories(courseId);
+  // The weights and the letter scale are reads too. Either one failing would total every learner on
+  // the wrong basis, so each counts towards `failed` like the reads above.
+  let cats: any[] = [];
+  try { cats = await courseCategories(courseId, { throwOnError: true }); } catch { failed = true; }
   const specs: CategorySpec[] = cats.map((c: any) => ({
     id: c.id, name: c.name, weight: Number(c.weight || 0), dropLowest: Number(c.drop_lowest || 0),
   }));
-  const scale = await courseScale(courseId);
+  let scale: Band[] = DEFAULT_SCALE;
+  try { scale = await courseScale(courseId, { throwOnError: true }); } catch { failed = true; }
 
   const students = roster.map((s: any) => {
     const mine = grades.filter((g: any) => g.user_id === s.user_id);
@@ -418,7 +494,7 @@ export async function gradebookMatrix(courseId: string, sectionId: string | null
     return { userId: s.user_id, name: s.name || '(no name)', email: s.email, cells, total };
   });
 
-  return { assignments, students };
+  return { assignments, students, truncated, failed };
 }
 
 // ================================================================================================
@@ -432,8 +508,17 @@ export async function postFinalGrade(courseId: string, sectionId: string | null,
   await ensureLmsSchema();
   const { db, sql } = await ctx();
   try {
-    const computed = await gradeForLearner(courseId, userId, { postedOnly: true });
-    const scale = await courseScale(courseId);
+    // Both reads throw on failure, so a grade is frozen only when it was worked out in full. A frozen
+    // grade is what the transcript shows from then on, and it overwrites any earlier one for the row.
+    let computed: CourseGrade & { rows: any[] };
+    let scale: Band[];
+    try {
+      computed = await gradeForLearner(courseId, userId, { postedOnly: true });
+      scale = await courseScale(courseId, { throwOnError: true });
+    } catch (e: any) {
+      console.error('[lms/gradebook] postFinalGrade read:', e?.cause?.message || e?.message);
+      return { ok: false, error: 'The grade could not be worked out in full just now, so nothing was frozen. Try again in a moment.' };
+    }
     const pct = override?.pct != null ? Number(override.pct) : computed.pct;
     const band = pct != null ? letterFor(pct, scale) : null;
     const letter = override?.letter || (band ? band.letter : null);

@@ -4,6 +4,18 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { csvCell } from '@/lib/csv';
 
+/** The most rows one export holds. One more is read, so a cut is known and said, never silent. */
+const EXPORT_CAP = 5000;
+
+/** The download's headers. One function, so a HEAD answer and the GET it describes cannot drift. */
+function csvHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="applications-${new Date().toISOString().slice(0, 10)}.csv"`,
+    'cache-control': 'no-store',
+  };
+}
+
 export const GET: APIRoute = async ({ locals, request }) => {
   const user = locals.user;
   // A bulk CSV of the applicant pipeline must require the SAME permission that gates the
@@ -16,13 +28,11 @@ export const GET: APIRoute = async ({ locals, request }) => {
     const allowed = await canAccessSection(user as any, 'applications', 'export').catch(() => false);
     if (!allowed) return new Response('Forbidden', { status: 403 });
   }
-  // A bulk download of the applicant pipeline is an administrative action and is recorded as one.
-  // AFTER the gate, so a refusal is not written as an export; logAudit swallows its own failure, so
-  // an audit-table problem can never turn a permitted export into a 500.
-  {
-    const { logAudit } = await import('@/lib/audit');
-    await logAudit({ userId: (user as any)?.id ?? null, action: 'export.applications', entity: 'applications' });
-  }
+
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so it used to read the pipeline and record an export that delivered
+  // nothing. Nothing is read past the gate and no row is written.
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: csvHeaders() });
 
   const url = new URL(request.url);
   const status = url.searchParams.get('status');
@@ -59,9 +69,11 @@ export const GET: APIRoute = async ({ locals, request }) => {
       FROM applications
       ${whereClause}
       ORDER BY created_at DESC
-      LIMIT 5000
+      LIMIT ${EXPORT_CAP + 1}
     `);
-    const rows = Array.isArray(r) ? r : (r?.rows || []);
+    const read = Array.isArray(r) ? r : (r?.rows || []);
+    const truncated = read.length > EXPORT_CAP;
+    const rows = read.slice(0, EXPORT_CAP);
 
     if (rows.length === 0) {
       return new Response('No data', { status: 404 });
@@ -72,15 +84,25 @@ export const GET: APIRoute = async ({ locals, request }) => {
     for (const row of rows as any[]) {
       csvRows.push(columns.map(c => csvCell(row[c])).join(','));
     }
+    // The cut is DECLARED IN THE FILE. A file that stopped at the cap and looks whole is the one
+    // somebody reconciles and cannot explain.
+    if (truncated) {
+      csvRows.push('# This export stopped at ' + EXPORT_CAP.toLocaleString('en-IN') + ' applications and is INCOMPLETE. Narrow it by status or search and export again.');
+    }
     const csv = '\uFEFF' + csvRows.join('\n');
-    const filename = `applications-${new Date().toISOString().slice(0,10)}.csv`;
 
-    return new Response(csv, {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${filename}"`
-      }
+    // A bulk download of the applicant pipeline is an administrative action and is recorded as one.
+    // AFTER the gate, so a refusal is not written as an export, and AFTER the read, so a read that
+    // failed is not written as one either and the row can say what left: how many applications,
+    // whether the cap cut them short, and the filter that chose them. logAudit swallows its own
+    // failure, so an audit-table problem can never turn a permitted export into a 500.
+    const { logAudit } = await import('@/lib/audit');
+    await logAudit({
+      userId: (user as any)?.id ?? null, action: 'export.applications', entity: 'applications',
+      diff: { rows: rows.length, truncated, filter: { status: status || null, search: search || null } },
     });
+
+    return new Response(csv, { headers: csvHeaders() });
   } catch (e: any) {
     // The database's own reason, for the log. e.message is the text of the query that failed.
     console.error('[export/applications]', e?.cause?.message || e?.message);

@@ -77,6 +77,9 @@ import {
   type Metric,
 } from './analytics-workforce';
 import { resolveOrgViewerScope } from './org-chart';
+// The task engine's status reader and never-late list, so "overdue" here is the board's overdue.
+// employee-tasks.ts does not import this module, so the dependency runs one way.
+import { canonicalStatusSql, neverLateStatusSql } from './employee-tasks';
 import { policyCoverage } from './knowledge-base';
 
 // -------------------------------------------------------------------------------------------------
@@ -1473,7 +1476,7 @@ async function projectPanels(scope: DashboardScope, from: string, to: string): P
       SELECT COUNT(*)::int AS tasks,
              COUNT(DISTINCT t.employee_id)::int AS people,
              COUNT(*) FILTER (WHERE t.status = 'done' OR t.completed_at IS NOT NULL)::int AS done,
-             COUNT(*) FILTER (WHERE t.status <> 'done' AND t.completed_at IS NULL
+             COUNT(*) FILTER (WHERE ${canonicalStatusSql(sql`t.status`)} NOT IN (${neverLateStatusSql()})
                                 AND t.due_on IS NOT NULL AND t.due_on < CURRENT_DATE)::int AS overdue
         FROM employee_tasks t
         LEFT JOIN hr_employees e ON e.id = t.employee_id
@@ -1483,13 +1486,15 @@ async function projectPanels(scope: DashboardScope, from: string, to: string): P
     const tasks = head.length ? Number(head[0].tasks) || 0 : 0;
     const done = head.length ? Number(head[0].done) || 0 : 0;
 
+    // Banded by the status as the board reads it, so an older spelling of a status is not a band of
+    // its own.
     const statusRows = rows(await db.execute(sql`
-      SELECT t.status AS band, COUNT(*)::int AS n
+      SELECT ${canonicalStatusSql(sql`t.status`)} AS band, COUNT(*)::int AS n
         FROM employee_tasks t
         LEFT JOIN hr_employees e ON e.id = t.employee_id
        WHERE t.created_at >= ${from}::date
          AND t.created_at < (${to}::date + INTERVAL '1 day') ${dept}
-       GROUP BY t.status`));
+       GROUP BY 1`));
     const banded = suppressBands(prettyBands(toBands(statusRows, 'band', 'n', 'Not recorded')));
 
     const trend = rows(await db.execute(sql`
@@ -1506,7 +1511,8 @@ async function projectPanels(scope: DashboardScope, from: string, to: string): P
       label: 'Tasks',
       blurb: 'Work items raised and finished, across everybody in scope.',
       basis: 'Counts rows in employee_tasks created between ' + from + ' and ' + to
-        + '. Overdue means a due_on in the past with no completion, evaluated today. This is a count '
+        + '. Overdue means a due_on in the past on work still owed by the person it is assigned to, '
+        + 'counted as the task board counts it, evaluated today. This is a count '
         + 'of work items and never a comparison between people: there is no per-person breakdown '
         + 'behind this panel and no way to reach one from this screen.',
       metrics: [
@@ -1515,7 +1521,9 @@ async function projectPanels(scope: DashboardScope, from: string, to: string): P
         metric('Completion rate', tasks > 0 ? (done / tasks) * 100 : null, people, pct,
           'Completed divided by tasks raised in the same window.'),
         metric('Overdue and open', head.length ? Number(head[0].overdue) || 0 : null, people, plain,
-          'Past due_on, not completed. A queue to act on, never a score for anybody.'),
+          'Past due_on and still with the assignee. Left out: completed, cancelled and archived work, '
+            + 'work handed in for review or approval, and drafts not yet given to anyone. A queue to act '
+            + 'on, never a score for anybody.'),
       ],
       bandsTitle: 'Tasks by status',
       bands: people >= MIN_GROUP ? banded.bands : [],

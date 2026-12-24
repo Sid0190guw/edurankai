@@ -39,12 +39,14 @@
  *
  * OVERDUE IS THE ENGINE'S ANSWER, NOT OURS. `isOverdue` comes from
  * employee-tasks.ts, where it is computed by Postgres against CURRENT_DATE in
- * the same query that returned the row. The date arithmetic here only chooses
- * the WORDING ("2 days late" rather than "Due 30 Jul"); it never overrules the
- * flag. Two clocks, one of which is the browser's, must not be allowed to
- * disagree about whether somebody is late.
+ * the same query that returned the row. The date arithmetic, in cardChips()
+ * (src/lib/workforce/task-card-chips.ts), only chooses the WORDING ("2 days
+ * late" rather than "Due 30 Jul"); it never overrules the flag. Two clocks
+ * must not be allowed to disagree about whether somebody is late.
  */
 import type { TaskStatus, TaskPriority } from '@/lib/employee-tasks';
+import { cardChips, shortInstant } from '@/lib/workforce/task-card-chips';
+import { civilToday } from '@/lib/page-safety';
 import StatusBadge from './StatusBadge.astro';
 import PriorityFlag from './PriorityFlag.astro';
 import AvatarStack from './AvatarStack.astro';
@@ -140,71 +142,16 @@ const {
 // annotation is how this file does not add a fifth copy of it.
 const Heading: any = `h${headingLevel}`;
 
-// CLOSED_STATUSES in employee-tasks.ts. Restated because this is a
-// presentational judgement — a finished task is drawn calmly — and the engine
-// is still the only thing that decides what closed MEANS.
-const CLOSED = ['completed', 'cancelled', 'archived'];
-const statusKey = String(status || '').trim().toLowerCase();
-const normalisedStatus = statusKey === 'open' ? 'assigned' : (statusKey === 'done' ? 'completed' : statusKey);
-const isClosed = CLOSED.indexOf(normalisedStatus) >= 0;
-
 // --- dates -----------------------------------------------------------------
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const DAY_MS = 86400000;
-
-const parseDay = (v: string | null | undefined) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ''));
-  if (!m) return null;
-  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-};
-
-const todayUTC = (() => {
-  const n = new Date();
-  return Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate());
-})();
-
-const dueMs = parseDay(dueOn);
-const daysLeft = dueMs === null ? null : Math.round((dueMs - todayUTC) / DAY_MS);
-
-const shortDate = (v: string | null | undefined) => {
-  const ms = parseDay(v);
-  if (ms === null) return '';
-  const d = new Date(ms);
-  const thisYear = new Date().getUTCFullYear();
-  const y = d.getUTCFullYear();
-  return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + (y === thisYear ? '' : ' ' + y);
-};
-
-const plural = (n: number, one: string, many: string) => (n === 1 ? '1 ' + one : n + ' ' + many);
+// The India civil date: civilToday() in src/lib/page-safety.ts, the same date
+// the task's own page uses. The card used to read the UTC date, which said
+// "Due tomorrow" on work due today in India between midnight and 05:30.
+const todayIso = civilToday();
 
 // --- the due chip and the risk chip, and the rule that keeps them to one ----
-//
-// If a task is late, "2 days late" replaces the due date rather than sitting
-// next to it: two chips about the same fact is the nineteen-signal card
-// starting again. Blocked keeps its due chip, because a blocked task is still
-// owed on the day it was owed.
-let dueChip: { tone: string; text: string; muted: boolean } | null = null;
-let riskChip: { tone: string; text: string } | null = null;
-
-const late = !isClosed && (isOverdue || (daysLeft !== null && daysLeft < 0));
-
-if (risk && risk.text) {
-  riskChip = { tone: risk.tone || 'danger', text: risk.text };
-} else if (late) {
-  const by = daysLeft === null ? null : Math.abs(daysLeft);
-  riskChip = { tone: 'overdue', text: by === null ? 'Overdue' : plural(by, 'day late', 'days late') };
-} else if (normalisedStatus === 'blocked') {
-  riskChip = { tone: 'blocked', text: 'Blocked' };
-}
-
-if (dueMs !== null && !late) {
-  let text = 'Due ' + shortDate(dueOn);
-  let tone = 'draft';
-  if (daysLeft === 0) { text = 'Due today'; tone = 'due_soon'; }
-  else if (daysLeft === 1) { text = 'Due tomorrow'; tone = 'due_soon'; }
-  else if (daysLeft !== null && daysLeft > 1 && daysLeft <= 6) { text = 'Due in ' + daysLeft + ' days'; }
-  dueChip = { tone, text, muted: isClosed };
-}
+// Decided by cardChips() in src/lib/workforce/task-card-chips.ts, a pure
+// function with its own tests. The card renders what it returns.
+const { isClosed, dueChip, riskChip } = cardChips({ status, isOverdue, dueOn, todayIso, risk });
 
 const assigneeName = String(assignee?.name || '').trim();
 
@@ -376,13 +323,13 @@ const CLOCK =
             <div class="wf-card__fact"><dt>Assigned by</dt><dd>{assignedByName}</dd></div>
           )}
           {createdAt && (
-            <div class="wf-card__fact"><dt>Created</dt><dd>{shortDate(createdAt) || createdAt.slice(0, 10)}</dd></div>
+            <div class="wf-card__fact"><dt>Created</dt><dd>{shortInstant(createdAt, todayIso) || createdAt.slice(0, 10)}</dd></div>
           )}
           {statusChangedAt && (
-            <div class="wf-card__fact"><dt>Last moved</dt><dd>{shortDate(statusChangedAt) || statusChangedAt.slice(0, 10)}</dd></div>
+            <div class="wf-card__fact"><dt>Last moved</dt><dd>{shortInstant(statusChangedAt, todayIso) || statusChangedAt.slice(0, 10)}</dd></div>
           )}
           {completedAt && (
-            <div class="wf-card__fact"><dt>Completed</dt><dd>{shortDate(completedAt) || completedAt.slice(0, 10)}</dd></div>
+            <div class="wf-card__fact"><dt>Completed</dt><dd>{shortInstant(completedAt, todayIso) || completedAt.slice(0, 10)}</dd></div>
           )}
         </dl>
 

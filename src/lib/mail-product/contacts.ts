@@ -34,6 +34,13 @@ export interface ContactFilter {
   status?: ContactStatus | 'all';
   listId?: string | null;
   segmentId?: string | null;
+  /**
+   * The segment's rules as the caller read them once, with segmentRulesById(). When present these are
+   * applied and the segment is not read again, so every page of an export applies the rules its audit
+   * row records, even if the segment is edited or deleted part-way. Absent, the segment is read on
+   * each call.
+   */
+  segmentRules?: SegmentRules | null;
   tag?: string | null;
 }
 
@@ -163,12 +170,37 @@ async function filterSql(f: ContactFilter): Promise<SQL> {
   if (f.listId && isUuid(f.listId)) {
     where = sql`${where} AND EXISTS (SELECT 1 FROM mail_list_members lm WHERE lm.contact_id = c.id AND lm.list_id = ${f.listId})`;
   }
-  if (f.segmentId && isUuid(f.segmentId)) {
-    const seg = rowsOf(await db.execute(sql`SELECT rules FROM mail_segments WHERE id = ${f.segmentId} LIMIT 1`))[0];
-    const compiled = seg ? rulesSql(coerceRules(seg.rules)) : null;
+  if (f.segmentRules) {
+    const compiled = rulesSql(coerceRules(f.segmentRules));
     if (compiled) where = sql`${where} AND ${compiled}`;
+  } else if (f.segmentId && isUuid(f.segmentId)) {
+    const rules = await readSegmentRules(f.segmentId);
+    // A SEGMENT THAT IS NOT THERE NARROWS TO NOBODY, as a list that is not there does. Read as "no
+    // segment", a deleted or mistyped id widened the list, the count and an export to every contact.
+    // A segment that IS there but has no condition this module can compile is "everyone", which is
+    // what an empty segment means here (see rulesSql).
+    if (!rules) where = sql`${where} AND FALSE`;
+    else {
+      const compiled = rulesSql(rules);
+      if (compiled) where = sql`${where} AND ${compiled}`;
+    }
   }
   return where;
+}
+
+async function readSegmentRules(id: string): Promise<SegmentRules | null> {
+  const seg = rowsOf(await db.execute(sql`SELECT rules FROM mail_segments WHERE id = ${id} LIMIT 1`))[0];
+  return seg ? coerceRules((seg as any).rules) : null;
+}
+
+/**
+ * A segment's rules, read once, or null when there is no such segment. A read that fails THROWS:
+ * "the database did not answer" must never come back as "there is no such segment".
+ */
+export async function segmentRulesById(id: string): Promise<SegmentRules | null> {
+  if (!isUuid(id)) return null;
+  await ensureMailProductSchema();
+  return readSegmentRules(id);
 }
 
 /**

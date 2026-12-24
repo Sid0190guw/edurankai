@@ -7,12 +7,21 @@ import { csvCell } from '@/lib/csv';
 import { normalizeFormFields, type FormField } from '@/lib/forms/form-schema';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
+
+/** The download's headers. One function, so a HEAD answer and the GET it describes cannot drift. */
+function csvHeaders(filename: string): Record<string, string> {
+  return {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${filename}-responses.csv"`,
+    'Cache-Control': 'private, no-store',
+  };
+}
 function dbErrorMessage(error: unknown): string {
   const cause = (error as any)?.cause;
   return String(cause?.message || (error as any)?.message || 'unknown error');
 }
 
-export const GET: APIRoute = async ({ params, locals }) => {
+export const GET: APIRoute = async ({ params, locals, request }) => {
   // Bulk CSV of every respondent's name, email and phone for one form. It sits outside /admin, so
   // NOTHING in src/middleware.ts covers it, and `role !== 'applicant'` admitted every internal role
   // plus the AquinTutor scopes. Forms are the `content` section (middleware.ts:90 maps /admin/forms
@@ -21,6 +30,11 @@ export const GET: APIRoute = async ({ params, locals }) => {
   // be given or refused on its own.
   const denied = await denyAdminApi(locals, { section: 'content', action: 'export', label: 'forms.export' });
   if (denied) return denied;
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so it used to read every response and record an export that delivered
+  // nothing. Nothing is read past the gate and no row is written, which is also why the filename is
+  // the generic one: the form's slug is a read.
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: csvHeaders('form') });
   const id = params.id;
   const form: any = rows(await db.execute(sql`SELECT slug, fields FROM forms WHERE id = ${id} LIMIT 1`))[0];
   if (!form) return new Response('Not found', { status: 404 });
@@ -42,13 +56,11 @@ export const GET: APIRoute = async ({ params, locals }) => {
   }
   const filename = String(form.slug || 'form').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'form';
   // A bulk download of personal data is recorded as an administrative action, after the gate.
-  // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
-  await (await import('@/lib/audit')).logAudit({ userId: (locals as any)?.user?.id ?? null, action: 'export.form_responses', entity: 'forms', entityId: String(params.id || '') });
-  return new Response(lines.join('\n'), {
-    headers: {
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="${filename}-responses.csv"`,
-      'Cache-Control': 'private, no-store',
-    },
+  // logAudit swallows its own failure, so it cannot turn a permitted export into an error. The row
+  // says how many responses left, which is the question an export record exists to answer.
+  await (await import('@/lib/audit')).logAudit({
+    userId: (locals as any)?.user?.id ?? null, action: 'export.form_responses', entity: 'forms', entityId: String(params.id || ''),
+    diff: { rows: resp.length, format: 'csv' },
   });
+  return new Response(lines.join('\n'), { headers: csvHeaders(filename) });
 };

@@ -112,7 +112,11 @@ export async function transcriptFor(userId: string): Promise<Transcript> {
       pct = live.pct;
       letter = live.pct != null ? live.letter : null;
     } catch (e: any) {
+      // gradeForLearner throws when one of its reads failed, rather than answering a grade worked
+      // out on part of the record. The course still appears, with no grade so far, and the page
+      // names it among what could not be read, so a gap is never shown as "nothing graded yet".
       console.error('[lms/transcript] live grade:', e?.cause?.message || e?.message);
+      readFailures.push('the grade so far in ' + String(row.course_title || 'a course'));
     }
     entries.push({
       courseId: row.course_id,

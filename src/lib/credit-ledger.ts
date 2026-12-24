@@ -6,11 +6,15 @@
 // database, and this file can be read for whether it maps correctly rather than whether it counts
 // correctly.
 //
-// PRIOR NOTICE is derived, never trusted to a flag: leave counts as authorised only when an
-// APPROVED request exists whose requested_at is strictly before its start_date. A request filed on
-// or after the day it covers is not prior notice, however it was later approved — which is the
-// whole point of the rule. hr_attendance's own 'on_leave' status is not sufficient on its own,
-// because an admin marking the grid says nothing about whether notice was given.
+// PRIOR NOTICE is derived, never trusted to a flag. A day off counts as authorised leave only when an
+// APPROVED request covers it; hr_attendance's own 'on_leave' status is not sufficient on its own,
+// because an admin marking the grid says nothing about whether anybody asked. Whether NOTICE was
+// given is decided by noticeFor() in credit-hours.ts: the request's requested_at must be strictly
+// before its start_date. A request filed on or after the day it covers is not prior notice, however
+// it was later approved, so the day stays authorised and is counted as a notice breach — which is
+// the whole point of the rule. The one exception is sick and bereavement leave. Nobody can ask for
+// that in advance, so approved sick or bereavement leave is never a notice breach, whenever it was
+// filed.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import {

@@ -13,7 +13,7 @@
 import type { APIRoute } from 'astro';
 import { apiRoute, OPTIONS as PREFLIGHT } from '@/lib/mailapi/route';
 import { ApiError } from '@/lib/mailapi/errors';
-import { exportColumns, exportRows } from '@/lib/mail-contacts';
+import { exportColumns, exportRows, isUuid } from '@/lib/mail-contacts';
 import { toCsv } from '@/lib/mail-csv';
 
 export const OPTIONS = PREFLIGHT;
@@ -29,31 +29,52 @@ export const GET: APIRoute = apiRoute({ endpoint: 'contacts.export', scope: 'ema
   }
   const limit = Math.max(1, Math.min(CAP, Number(q.get('limit')) || CAP));
 
-  const rowsOut = await exportRows(
-    {
-      q: q.get('q') || undefined,
-      status: (q.get('status') as any) || undefined,
-      tag: q.get('tag') || undefined,
-      listId: q.get('list_id') || undefined,
-      orderBy: 'created_at',
-      direction: 'desc',
-    },
-    limit,
-  );
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so it used to read the contact book and record an export that delivered
+  // nothing. The key has been authenticated and charged by apiRoute(); nothing is read past that and
+  // no row is written.
+  if (ctx.request.method === 'HEAD') {
+    return new Response(null, {
+      status: 200,
+      headers: {
+        ...ctx.headers,
+        'Content-Type': format === 'json' ? 'application/json' : 'text/csv; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // The filter as exportRows() applies it, which is therefore the filter the audit row records:
+  // contactFilters() trims the search, reads 'any' as no status, and ignores a list id that is not a
+  // UUID, so none of those is recorded as a narrowing that did not happen.
+  const text = (q.get('q') || '').trim();
+  const status = q.get('status') || '';
+  const listId = q.get('list_id') || '';
+  const filter = {
+    q: text || undefined,
+    status: status && status !== 'any' ? (status as any) : undefined,
+    tag: q.get('tag') || undefined,
+    listId: isUuid(listId) ? listId : undefined,
+  };
+
+  // One row past the limit, so an export of exactly `limit` contacts is not reported as cut short.
+  const read = await exportRows({ ...filter, orderBy: 'created_at', direction: 'desc' }, limit + 1);
+  const truncated = read.length > limit;
+  const rowsOut = read.slice(0, limit);
 
   // A bulk export of people leaves an audit row, whichever door it went out of. There is no signed-in
   // user here, so the row names the API key and its organisation instead.
   const { logAudit } = await import('@/lib/audit');
   await logAudit({
     userId: null, action: 'export.mail_contacts_api', entity: 'mail_contacts', entityId: ctx.auth.keyId,
-    diff: { rows: rowsOut.length, format, orgId: ctx.auth.orgId, requestId: ctx.requestId },
+    diff: { rows: rowsOut.length, truncated, limit, filter, format, orgId: ctx.auth.orgId, requestId: ctx.requestId },
   });
 
   if (format === 'json') {
     return ctx.json({
       object: 'list',
       count: rowsOut.length,
-      truncated: rowsOut.length >= limit,
+      truncated,
       data: rowsOut,
     });
   }
@@ -70,6 +91,7 @@ export const GET: APIRoute = apiRoute({ endpoint: 'contacts.export', scope: 'ema
       'Cache-Control': 'no-store',
       // Stated in a header as well as in the JSON shape, because a CSV has nowhere else to say it.
       'X-Contact-Count': String(rowsOut.length),
+      'X-Export-Truncated': truncated ? 'yes' : 'no',
     },
   });
 });

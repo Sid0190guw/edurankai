@@ -147,16 +147,24 @@ function deliverySignals(f: TeamMemberFacts, now: string): ManagerSignal[] {
     out.push(buildSignal({
       ...base,
       key: 'current_work.overdue',
-      headline: String(d.overdue) + ' ' + plural(d.overdue, 'task has', 'tasks have') + ' passed the due date and is still open.',
+      headline: String(d.overdue) + ' ' + plural(d.overdue, 'task is', 'tasks are')
+        + ' past the due date and still with this person.',
       detail: 'A due date can be wrong as easily as a piece of work can be late. This says the two '
         + 'disagree; it does not say which one is at fault.',
       direction: 'attention',
       evidenceStrength: 'demonstrated',
       inputs: [
-        { label: 'Open tasks past due', value: String(d.overdue), source: 'employee_tasks' },
+        { label: 'Past due, still with this person', value: String(d.overdue), source: 'employee_tasks' },
         { label: 'Open tasks', value: String(d.openTotal), source: 'employee_tasks' },
       ],
-      processing: 'Open employee_tasks rows where due_on is earlier than today.',
+      // The query is factsFor() in read.ts, which leaves out NEVER_LATE_STATUSES from employee-tasks.ts.
+      // This file is pure and imports nothing that reaches a database, so it cannot import that list;
+      // signals.test.ts holds these words to it instead.
+      processing: 'employee_tasks rows assigned to this person whose due_on is earlier than today. The '
+        + 'status is read in canonical form: case and surrounding spaces are ignored, the legacy names '
+        + "are mapped ('open' as assigned, 'done' as completed), and an unrecognised value counts as "
+        + 'assigned. Left out: completed, cancelled and archived (closed), draft (not yet given to them), '
+        + 'under_review (waiting on a reviewer) and approved (signed off).',
       output: String(d.overdue) + ' overdue',
       evidence: [{ label: 'Overdue task rows', kind: 'aggregate', count: d.overdue }],
       confidence: COUNT_CONFIDENCE,
