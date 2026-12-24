@@ -572,7 +572,7 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Erasure requests', table: 'hgov_erasure_request', owner: 'src/lib/horizon/governance/schema.ts' },
 
   // SECURITY SIGNALS AND KEY METADATA. Their CREATEs lived only in TypeScript, so in production the
-  // hourly security scan and the key-metadata endpoint ran against tables nothing had made, and no
+  // daily security scan and the key-metadata endpoint ran against tables nothing had made, and no
   // screen said so. db/security-schema.sql carries both; it is run by hand.
   { module: 'Security signals', table: 'security_signals', owner: 'db/security-schema.sql' },
   { module: 'Encryption key metadata', table: 'crypto_keys', owner: 'db/security-schema.sql' },

@@ -31,7 +31,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
     if (activeKeyId() !== newKeyId) {
       return j({ ok: false, error: 'The deployment still encrypts new data under ' + activeKeyId() + '. Make ' + newKeyId + ' the active key there first; this only records what the deployment already does.' }, 409);
     }
-    await markRotating(oldKeyId, newKeyId);
+    const marked = await markRotating(oldKeyId, newKeyId);
+    if (!marked.ok) return j({ ok: false, error: marked.error }, 409);
     const { logAudit } = await import('@/lib/audit');
     await logAudit({ userId: String((locals as any)?.user?.id || '') || null, action: 'security.key_rotation_recorded', entity: 'crypto_keys', entityId: newKeyId, diff: { oldKeyId, newKeyId } });
     return j({

@@ -13,8 +13,10 @@
 --                     No key material is stored here; keys stay in the deployment environment.
 --
 -- Every statement is idempotent and creates only. Nothing is altered or dropped, so running it twice
--- or against a database that already has the tables changes nothing. There is no BEGIN/COMMIT: each
--- statement stands on its own, so a failure in one does not roll back the other.
+-- or against a database that already has the tables changes nothing. There is no BEGIN/COMMIT, but
+-- the client decides how the statements are grouped: `psql -f` commits each one on its own, while a
+-- paste into the Supabase SQL editor runs the whole file as ONE transaction, so a failure anywhere
+-- there rolls back everything before it. Either way, fix the cause and run the whole file again.
 --
 -- Kept in step with SECURITY_DDL and CRYPTO_DDL. If either changes, change this file too.
 

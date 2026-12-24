@@ -106,10 +106,28 @@ export async function listKeyMetadata(): Promise<CryptoKey[]> {
   return rows(await db.execute(sql`SELECT * FROM crypto_keys ORDER BY created_at ASC`)) as CryptoKey[];
 }
 
-export async function markRotating(oldKeyId: string, newKeyId: string): Promise<void> {
+/**
+ * Record that new data is written under `newKeyId` and that `oldKeyId` is being rotated out.
+ *
+ * THE OLD KEY IS RECORDED EVEN IF THE REGISTRY NEVER HAD IT. ensureCryptoSchema() seeds only the key
+ * that is active when it first runs, and by the time a rotation is recorded that is the NEW key. So a
+ * registry that was empty, or was first seeded after the deployment switched keys, has no row for the
+ * old one; an UPDATE alone changed nothing there and the caller still reported the rotation as
+ * recorded, leaving no trace of a key whose material is still needed to read existing data.
+ *
+ * A RETIRED KEY IS NOT BROUGHT BACK. Retiring says a key's material is no longer needed. A rotation
+ * that names a retired key on either side is refused rather than quietly reversing that decision.
+ */
+export async function markRotating(oldKeyId: string, newKeyId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   await ensureCryptoSchema(); const { db, sql } = await ctx();
+  const prior = rows(await db.execute(sql`SELECT key_id, state FROM crypto_keys WHERE key_id = ${oldKeyId} OR key_id = ${newKeyId}`));
+  const retired = prior.filter((r: any) => String(r.state) === 'retired').map((r: any) => String(r.key_id));
+  if (retired.length) {
+    return { ok: false, error: 'Key ' + retired.join(' and ') + ' is recorded as retired, so this rotation was not recorded.' };
+  }
   await db.execute(sql`INSERT INTO crypto_keys (key_id, purpose, state) VALUES (${newKeyId}, 'data-at-rest', 'active') ON CONFLICT (key_id) DO UPDATE SET state = 'active'`);
-  await db.execute(sql`UPDATE crypto_keys SET state = 'rotating' WHERE key_id = ${oldKeyId}`);
+  await db.execute(sql`INSERT INTO crypto_keys (key_id, purpose, state) VALUES (${oldKeyId}, 'data-at-rest', 'rotating') ON CONFLICT (key_id) DO UPDATE SET state = 'rotating'`);
+  return { ok: true };
 }
 
 export async function retireKey(keyId: string): Promise<void> {
