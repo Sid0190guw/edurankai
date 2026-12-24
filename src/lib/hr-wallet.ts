@@ -763,6 +763,9 @@ export async function resolvePaying(
   user: any,
   outcome: 'paid' | 'approved',
   channelRef: string = '',
+  // Put-back only: the person says the payout channel shows the gateway payout failed, was rejected,
+  // cancelled or reversed. Required when the gateway accepted one (payout_ref is set).
+  confirmedFailed: boolean = false,
 ): Promise<{ ok: boolean; error?: string }> {
   await ensureWalletSchema();
   if (outcome !== 'paid' && outcome !== 'approved') return { ok: false, error: 'That is not an outcome we record.' };
@@ -784,14 +787,37 @@ export async function resolvePaying(
     };
   }
 
+  // A GATEWAY PAYOUT THAT WAS ACCEPTED CAN STILL GO OUT. A queued or processing payout is not a lost
+  // one: put the request back while it is still live and the next release sends a second payout,
+  // and the ledger records one debit for two. So a request holding a gateway reference goes back only
+  // when the person says the channel shows that payout failed, and the reference is cleared then,
+  // kept in the audit row.
+  const gatewayRef = String(w.payout_ref || '').trim();
+  // STILL IN FLIGHT. A release claims the request, then waits on the gateway; putting it back in that
+  // window lets the gateway's answer land on a request that is no longer held. Two minutes is longer
+  // than a release can run.
+  const heldMs = w.paying_at ? Date.now() - new Date(w.paying_at).getTime() : Infinity;
+  if (outcome === 'approved' && Number.isFinite(heldMs) && heldMs < 2 * 60 * 1000) {
+    return { ok: false, error: 'This request was handed to the payout channel less than two minutes ago and may still be in flight. Wait a moment, reload, and check the payout channel. Nothing was changed.' };
+  }
+  if (outcome === 'approved' && gatewayRef && !confirmedFailed) {
+    return {
+      ok: false,
+      error: 'The payout gateway accepted payout ' + gatewayRef + ' for this request, and it can still go out. '
+        + 'Put the request back only once the payout channel shows that payout failed, was rejected, cancelled or reversed, '
+        + 'and tick the box that says so. Nothing was changed.',
+    };
+  }
+
   try {
     if (outcome === 'approved') {
       const back = rows(await db.execute(sql`
-        UPDATE hr_withdrawal SET status = 'approved', paying_at = NULL, paying_by = NULL
+        UPDATE hr_withdrawal SET status = 'approved', paying_at = NULL, paying_by = NULL, payout_ref = NULL
          WHERE id = ${id} AND status = 'paying' RETURNING id`));
       if (!back.length) return { ok: false, error: 'That request changed while this page was open. Reload it.' };
       await hrAudit(user.id, 'hr.withdrawal.payout_not_found', String(id),
-        { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, note: ref || null });
+        { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, note: ref || null,
+          gatewayRef: gatewayRef || null, channelShowedFailed: gatewayRef ? true : null });
       return { ok: true };
     }
 
@@ -847,7 +873,7 @@ export async function hrAudit(userId: string, action: string, entityId: string, 
 
 // Pay out an approved withdrawal via Razorpay (RazorpayX Payouts) if configured;
 // otherwise record a manual settlement reference. Debits the wallet on success.
-export async function payWithdrawal(id: string, user: any, manualRef?: string): Promise<{ ok: boolean; error?: string; ref?: string }> {
+export async function payWithdrawal(id: string, user: any, manualRef?: string): Promise<{ ok: boolean; error?: string; ref?: string; held?: boolean }> {
   await ensureWalletSchema();
   const w = (await safe(sql`SELECT w.*, b.account_number, b.ifsc, b.holder, b.upi_id FROM hr_withdrawal w LEFT JOIN hr_bank_account b ON w.bank_account_id = b.id WHERE w.id = ${id} LIMIT 1`))[0];
   if (!w) return { ok: false, error: 'Not found.' };
@@ -867,6 +893,33 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
   const own = await ownMoneyRefusal(user, String(w.employee_id), 'release');
   if (own) return { ok: false, error: own };
 
+  // AN EARLIER GATEWAY PAYOUT THAT NOBODY CONFIRMED FAILED. resolvePaying clears payout_ref when it
+  // puts a request back on that confirmation, so an approved request that still carries one is a
+  // payout that may yet go out. Releasing again would send a second.
+  if (String(w.payout_ref || '').trim()) {
+    return {
+      ok: false,
+      error: 'This request still carries an earlier gateway payout (reference ' + String(w.payout_ref).trim() + ') that was never '
+        + 'confirmed as failed, so releasing it again could pay twice. Check that payout in the payout channel first. Nothing was sent.',
+    };
+  }
+
+  // NO GATEWAY, NO REFERENCE, NO "PAID". This fell through to the manual branch and recorded the
+  // request as paid with no reference, debited the wallet, and told the employee the money had left,
+  // whenever the gateway could not actually be called: a key missing after a rotation, or a request
+  // with no bank account on file. The page offered "Release through the gateway" all the same.
+  const KEY = process.env.RAZORPAY_KEY_ID, SEC = process.env.RAZORPAY_KEY_SECRET, ACC = process.env.RAZORPAYX_ACCOUNT_NUMBER;
+  const gatewayReady = !!(KEY && SEC && ACC);
+  if (!manualRef && (!gatewayReady || !w.account_number)) {
+    return {
+      ok: false,
+      error: (gatewayReady
+        ? 'This request has no bank account on file, so the payout gateway cannot send it.'
+        : 'The payout gateway is not fully configured, so it cannot send this payout.')
+        + ' Nothing was sent and nothing was recorded. Pay it from the bank and record it here with the UTR or reference.',
+    };
+  }
+
   // ---- CLAIM THE REQUEST BEFORE ANY MONEY MOVES ---------------------------------------------------
   //
   // This function used to read status='approved', call RazorpayX, and THEN update the row. Two people
@@ -885,18 +938,25 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
   if (!claimed.length) {
     return { ok: false, error: 'That payout is already being released, or has been released. Reload the page before trying again.' };
   }
-  /** Put the request back where it was, so a failed payout can be retried deliberately. */
-  const releaseClaim = async (why: string) => {
+  /** Put the request back where it was, so a failed payout can be retried deliberately. True only if
+   *  the request is back at approved: the caller says so only then. */
+  const releaseClaim = async (why: string): Promise<boolean> => {
     try {
-      await db.execute(sql`UPDATE hr_withdrawal SET status = 'approved', paying_at = NULL, paying_by = NULL WHERE id = ${id} AND status = 'paying'`);
+      const back = rows(await db.execute(sql`UPDATE hr_withdrawal SET status = 'approved', paying_at = NULL, paying_by = NULL WHERE id = ${id} AND status = 'paying' RETURNING id`));
+      if (back.length) return true;
+      console.error('[hr-wallet] payout', id, 'failed (' + why + ') and the request was no longer at "paying" when it was put back.');
+      return false;
     } catch (e: any) {
       console.error('[hr-wallet] payout', id, 'failed (' + why + ') AND the request could not be put back to approved — it is stuck at "paying":', e?.cause?.message || e?.message);
+      return false;
     }
   };
+  const backLine = (back: boolean) => back
+    ? ' The request is back at approved.'
+    : ' The request could not be put back to approved, so it still shows as being released: put it back from there.';
 
   let ref = manualRef || null, paidVia = 'manual';
-  const KEY = process.env.RAZORPAY_KEY_ID, SEC = process.env.RAZORPAY_KEY_SECRET, ACC = process.env.RAZORPAYX_ACCOUNT_NUMBER;
-  if (!manualRef && KEY && SEC && ACC && w.account_number) {
+  if (!manualRef && gatewayReady && w.account_number) {
     try {
       const auth = 'Basic ' + Buffer.from(KEY + ':' + SEC).toString('base64');
       const res = await fetch('https://api.razorpay.com/v1/payouts', {
@@ -907,10 +967,58 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
       });
       const j: any = await res.json();
       if (!res.ok) {
-        await releaseClaim('gateway refused');
-        return { ok: false, error: 'Razorpay: ' + (j?.error?.description || res.status) };
+        const back = await releaseClaim('gateway refused');
+        return { ok: false, error: 'The payout gateway refused it: ' + (j?.error?.description || res.status) + '.' + backLine(back) };
       }
-      ref = j.id; paidVia = 'razorpayx';
+      // ACCEPTED IS NOT PAID. With queue_if_low_balance the gateway answers 'queued' when the account
+      // cannot cover it yet, and an IMPS payout usually starts at 'processing'. Either can still fail
+      // or be reversed. Only 'processed' means the money left, so only that is recorded as paid; a
+      // payout still under way stays at 'paying' with its reference until a person confirms it in
+      // the payout channel (resolvePaying), and one the gateway already failed goes back to approved.
+      const gwStatus = String(j?.status || '').toLowerCase();
+      if (/^(failed|rejected|reversed|cancelled)$/.test(gwStatus)) {
+        const back = await releaseClaim('gateway answered ' + gwStatus);
+        return { ok: false, error: 'The payout gateway reports this payout as ' + gwStatus + ', so nothing was paid.' + backLine(back) };
+      }
+      if (gwStatus !== 'processed') {
+        const gwRef = String(j?.id || '').slice(0, 200);
+        // HOLD IT, EVEN IF SOMEBODY PUT IT BACK MEANWHILE. Another person may have put this request
+        // back to approved while the gateway call was open; a live payout now exists, so the request
+        // is held again with its reference rather than left where one more release pays twice.
+        let held = false;
+        try {
+          held = rows(await db.execute(sql`
+            UPDATE hr_withdrawal SET status = 'paying', payout_ref = ${gwRef || null},
+                   paying_at = COALESCE(paying_at, NOW()), paying_by = COALESCE(paying_by, ${user.id}::uuid)
+             WHERE id = ${id} AND status IN ('paying', 'approved') RETURNING id`)).length > 0;
+        } catch (e: any) {
+          console.error('[hr-wallet] payout', id, 'accepted by the gateway as', gwStatus, 'but the request could not be held with its reference -', e?.cause?.message || e?.message);
+        }
+        await hrAudit(user.id, held ? 'hr.withdrawal.payout_pending' : 'hr.withdrawal.payout_pending_unheld', String(id),
+          { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, gatewayStatus: gwStatus || null, payoutRef: gwRef || null });
+        if (!held) {
+          const now = (await safe(sql`SELECT status FROM hr_withdrawal WHERE id = ${id} LIMIT 1`))[0];
+          return {
+            ok: false,
+            ref: gwRef || undefined,
+            error: 'The payout gateway accepted payout ' + (gwRef || '(no reference returned)') + ' for this request, but the request is now '
+              + String(now?.status || 'in an unknown state') + ' and could not be held. Check that payout in the payout channel now: '
+              + 'if it goes out, this request must not be paid again.',
+          };
+        }
+        // HELD, NOT FAILED. Nothing went wrong: the payout exists and is on its way. The page shows this
+        // as a held payout rather than an error, so nobody reads it as "it failed, release it again".
+        return {
+          ok: false,
+          held: true,
+          ref: gwRef || undefined,
+          error: 'The payout gateway accepted this payout' + (gwRef ? ' (reference ' + gwRef + ')' : '')
+            + ' but reports it as ' + (gwStatus || 'not yet processed') + ', so it is not recorded as paid. '
+            + 'It stays at "being released". Once the payout channel shows it processed, confirm it here with that reference; '
+            + 'if it fails there, put it back to approved. Do not release it again.',
+        };
+      }
+      ref = j.id; paidVia = 'payout gateway';
     } catch (e: any) {
       // A NETWORK ERROR IS NOT PROOF THE PAYOUT DID NOT HAPPEN. The instruction may have reached the
       // bank; the answer did not reach us. So the request is left at 'paying' for a human to check
@@ -950,7 +1058,7 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
       // reason reaches the log, and the sentence says which of the two states this ended in.
       let stuckAtPaying = false;
       try {
-        await db.execute(sql`UPDATE hr_withdrawal SET status = 'paid', payout_ref = ${ref}, paid_at = NOW() WHERE id = ${id} AND status = 'paying'`);
+        await db.execute(sql`UPDATE hr_withdrawal SET status = 'paid', payout_ref = ${ref}, paid_at = NOW() WHERE id = ${id} AND status IN ('paying', 'approved')`);
       } catch (e2: any) {
         stuckAtPaying = true;
         console.error('[hr-wallet] payout', id, 'was released, the debit FAILED, and the request could'
@@ -972,7 +1080,15 @@ export async function payWithdrawal(id: string, user: any, manualRef?: string): 
     }
   }
 
-  await db.execute(sql`UPDATE hr_withdrawal SET status = 'paid', payout_ref = ${ref}, paid_at = NOW() WHERE id = ${id} AND status = 'paying'`);
+  // The money has left. Marked paid even if somebody put the request back while it was in flight:
+  // leaving it at approved is how it would be released a second time.
+  const marked = rows(await db.execute(sql`UPDATE hr_withdrawal SET status = 'paid', payout_ref = ${ref}, paid_at = NOW() WHERE id = ${id} AND status IN ('paying', 'approved') RETURNING id`));
+  if (!marked.length) {
+    console.error('[hr-wallet] payout', id, 'was released and debited, but the request could not be marked paid: it changed meanwhile.');
+    await hrAudit(user.id, 'hr.withdrawal.paid_unmarked', String(id),
+      { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, paidVia, payoutRef: ref });
+    return { ok: false, ref: ref || undefined, error: 'The payout was released and the wallet debited, but the request changed while it was being paid and could not be marked paid. Reload and check it before doing anything else with it.' };
+  }
   await hrAudit(user.id, 'hr.withdrawal.paid', String(id),
     { employeeId: w.employee_id, amount: Number(w.amount), currency: w.currency, paidVia, payoutRef: ref });
   // THE MONEY LEFT AND THE PERSON IS TOLD. Nothing announced this before, in any path.

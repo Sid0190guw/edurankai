@@ -2,7 +2,7 @@
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { listWithdrawals, decideWithdrawal, payWithdrawal, credit, getBalance, resolvePaying, ownMoneyRefusal } from '@/lib/hr-wallet';
+import { listWithdrawals, decideWithdrawal, payWithdrawal, credit, getBalance, resolvePaying, ownMoneyRefusal, hrAudit } from '@/lib/hr-wallet';
 import { canAccessSection } from '@/lib/auth/permissions';
 // safeRows keeps "no withdrawal is waiting" apart from "we could not read the withdrawals" — on a
 // payouts console those two sentences differ by somebody not being paid. clip keeps a long name or
@@ -50,7 +50,7 @@ if (Astro.request.method === 'POST') {
   const action = fd.get('action');
   try {
     if (action === 'decide') { const r = await decideWithdrawal(fd.get('id') as string, user, (fd.get('decision') as string) === 'approved' ? 'approved' : 'rejected', (fd.get('note') as string) || ''); flash = r.ok ? 'Decision recorded.' : 'Error: ' + r.error; }
-    else if (action === 'pay') { const r = await payWithdrawal(fd.get('id') as string, user, (fd.get('manual_ref') as string || '').trim() || undefined); flash = r.ok ? ('Paid. Ref ' + (r.ref || '—')) : 'Error: ' + r.error; }
+    else if (action === 'pay') { const r = await payWithdrawal(fd.get('id') as string, user, (fd.get('manual_ref') as string || '').trim() || undefined); flash = r.ok ? ('Paid. Ref ' + (r.ref || '—')) : (r.held ? 'Held: ' : 'Error: ') + r.error; }
     // THE WAY OUT OF 'paying'. This state had none: payWithdrawal() accepts only 'approved', so a
     // payout whose gateway call timed out could not be paid, could not be released, and could not be
     // abandoned — while getBalance() counts it as pending, so the employee could neither receive the
@@ -59,11 +59,11 @@ if (Astro.request.method === 'POST') {
     // A HUMAN CHECKS THE PAYOUT CHANNEL AND SAYS WHICH IT WAS. Nothing here calls a gateway or guesses.
     else if (action === 'resolve_paying') {
       const outcome = String(fd.get('outcome') || '') === 'paid' ? 'paid' : 'approved';
-      const r = await resolvePaying(fd.get('id') as string, user, outcome, (fd.get('channel_ref') as string) || '');
+      const r = await resolvePaying(fd.get('id') as string, user, outcome, (fd.get('channel_ref') as string) || '', String(fd.get('confirm_failed') || '') === 'yes');
       flash = r.ok
         ? (outcome === 'paid'
             ? 'Confirmed as paid. The wallet has been debited and the employee has been told.'
-            : 'Released. The request is back with the approved ones and can be paid again.')
+            : 'Put back. The request is with the approved ones and can be released again.')
         : 'Error: ' + r.error;
     }
     else if (action === 'disburse') {
@@ -97,6 +97,14 @@ if (Astro.request.method === 'POST') {
           // it. The catch below stays as a second line of defence for a database where the partial
           // unique index could not be built and the collision surfaces some other way.
           const res = await credit(emp, amt, (fd.get('kind') as string) || 'salary', (fd.get('note') as string) || 'Salary credit', user.id, ref, bal.currency);
+          // A hand-entered credit is money the company now owes, linked to no payslip: it leaves an
+          // audit row under the name of whoever entered it, beside the created_by on the ledger line.
+          if (!res.duplicate) {
+            await hrAudit(user.id, 'hr.wallet.manual_credit', String(emp), {
+              amount: amt, currency: bal.currency, kind: (fd.get('kind') as string) || 'salary',
+              note: String(fd.get('note') || '').slice(0, 500) || null, ref,
+            });
+          }
           flash = res.duplicate
             ? 'That disbursement is already recorded — nothing was credited a second time.'
             : 'Credited ' + (bal.currency === 'INR' ? '₹' : bal.currency + ' ') + amt.toLocaleString('en-IN') + ' to wallet.';
@@ -186,7 +194,10 @@ const amountOf = (n: any, cur: any) =>
   sym(cur) + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Kept as the name every render below already uses; it now reads the row's own currency. */
 const inr = (n: any, cur?: any) => amountOf(n, cur);
-const rzxReady = !!process.env.RAZORPAYX_ACCOUNT_NUMBER;
+// The gateway can send a payout only with all three settings; payWithdrawal refuses otherwise, so
+// the page offers a gateway release only when they are all present, and a request with no bank
+// account on file is always recorded by hand.
+const rzxReady = !!(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET && process.env.RAZORPAYX_ACCOUNT_NUMBER);
 ---
 <AdminLayout title="Wallet & payouts" activeNav="">
   <div class="admin-page" style="max-width:1000px;">
@@ -202,10 +213,12 @@ const rzxReady = !!process.env.RAZORPAYX_ACCOUNT_NUMBER;
         the difference between somebody re-reading a sentence and somebody assuming it worked. */}
     {msg && (msg.indexOf('Error') === 0
       ? <div style="margin:0 0 16px;background:var(--o-bad-soft);border:1px solid var(--o-bad-line);color:var(--o-bad);border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.6;">{msg}</div>
+      : msg.indexOf('Held') === 0
+      ? <div style="margin:0 0 16px;background:var(--o-warn-soft);border:1px solid var(--o-warn-line);color:var(--o-warn);border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.6;">{msg}</div>
       : <div style="margin:0 0 16px;background:var(--o-good-soft);border:1px solid var(--o-good-line);color:var(--o-good);border-radius:8px;padding:10px 14px;font-size:13px;line-height:1.6;">{msg}</div>)}
 
     <div style="background:var(--o-bg2);border:1px solid var(--o-stroke);border-radius:12px;padding:16px 18px;margin-bottom:18px;font-size:12.5px;color:var(--o-soft);line-height:1.7;">
-      Payout channel: {rzxReady ? <span style="color:var(--o-good);font-weight:700;">Payout gateway, automatic on release</span> : <span style="color:var(--o-warn);font-weight:700;">manual settlement</span>}. {rzxReady ? '' : 'Add the payout gateway account number in the deployment settings to enable automatic bank payouts; until then, pay from your bank and record the UTR or reference on release.'}
+      Payout channel: {rzxReady ? <span style="color:var(--o-good);font-weight:700;">payout gateway: a release sends the payout, and it is recorded as paid only once the gateway reports it processed</span> : <span style="color:var(--o-warn);font-weight:700;">manual settlement</span>}. {rzxReady ? '' : 'The payout gateway needs its key, secret and account number in the deployment settings before it can send payouts; until then, pay from your bank and record the UTR or reference on release.'}
     </div>
 
     {/* SAID ONCE, ABOVE EVERY LIST IT AFFECTS. Without it a payouts console with an unreadable
@@ -265,8 +278,8 @@ const rzxReady = !!process.env.RAZORPAYX_ACCOUNT_NUMBER;
         <div style="flex:1;"><div style="color:var(--o-hi);font-weight:700;overflow-wrap:anywhere;" title={String(w.full_name || '')}>{clip(w.full_name || 'No employee record for this request', 60)} · {inr(w.amount, w.currency)}</div><div style="color:var(--o-mid);font-size:12px;overflow-wrap:anywhere;">approved by {w.decided_by_role || 'somebody whose role was not recorded'} · to {clip(w.bank_holder || w.upi_id || 'no payee on file', 60)}</div></div>
         <form method="POST" style="display:flex;gap:6px;align-items:center;">
           <input type="hidden" name="action" value="pay"/><input type="hidden" name="id" value={w.id}/>
-          {!rzxReady && <input name="manual_ref" class="fi" style="width:150px;" placeholder="UTR / reference"/>}
-          <button class="wbtn" style="background:var(--o-good-fill);color:var(--o-on)">{rzxReady ? 'Release through the gateway' : 'Mark paid'}</button>
+          {!(rzxReady && w.bank_acc) && <input name="manual_ref" class="fi" style="width:150px;" placeholder="UTR / reference" required aria-label="UTR or reference of the bank payment"/>}
+          <button class="wbtn" style="background:var(--o-good-fill);color:var(--o-on)">{rzxReady && w.bank_acc ? 'Release through the gateway' : 'Record as paid'}</button>
         </form>
       </div>
     ))}
@@ -281,25 +294,42 @@ const rzxReady = !!process.env.RAZORPAYX_ACCOUNT_NUMBER;
     {beingReleased.length > 0 && (<div>
       <h2 style="font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:0.04em;text-transform:uppercase;color:var(--o-warn);font-weight:700;margin:24px 0 10px;">Being released · needs a human · {beingReleased.length}</h2>
       <p style="color:var(--o-soft);font-size:12.5px;line-height:1.7;margin:0 0 10px;max-width:70ch;">
-        The payout instruction was sent and no confirmation came back, so these are held rather than
-        retried — pressing again could pay twice. Check the payout channel for each one, then say what
-        you found. Until then the amount counts against the employee's balance and they can neither
-        receive it nor request it again.
+        Each of these was handed to the payout channel and is not confirmed yet: either the gateway
+        accepted it and it is still queued or processing (its reference is shown), or the instruction
+        was sent and no answer came back. Either way it can still go out, so it is held rather than
+        retried; releasing again could pay twice. Check the payout channel: confirm it once it shows
+        processed, or put it back once it shows the payout failed, was rejected, cancelled or reversed.
+        Until then the amount counts against the employee's balance.
       </p>
       {beingReleased.map((w: any) => (
         <div class="wrow" style="border-color:var(--o-warn-line);">
           <div style="flex:1;">
             <div style="color:var(--o-hi);font-weight:700;">{w.full_name || 'Employee'} · {inr(w.amount, w.currency)}</div>
             <div style="color:var(--o-mid);font-size:12px;">{w.employee_code} · held since {w.paying_at ? new Date(w.paying_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'unknown'}</div>
+            <div style="color:var(--o-mid);font-size:12px;overflow-wrap:anywhere;">{w.payout_ref ? 'Accepted by the gateway as payout ' + w.payout_ref + ': it can still go out.' : 'No gateway reference: the instruction was sent and no answer came back.'}</div>
           </div>
-          <form method="POST" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <input type="hidden" name="action" value="resolve_paying"/>
-            <input type="hidden" name="id" value={w.id}/>
-            <label class="fl" style="width:100%;margin:0;">Reference from the payout channel — required to confirm</label>
-            <input name="channel_ref" class="fi" style="width:180px;" placeholder="UTR / payout id"/>
-            <button name="outcome" value="paid" class="wbtn" style="background:var(--o-good-fill);color:var(--o-on)">It went out</button>
-            <button name="outcome" value="approved" class="wbtn" style="background:transparent;border:1px solid var(--o-stroke-hi);color:var(--o-warn);">It did not — release</button>
-          </form>
+          <div style="display:grid;gap:8px;">
+            <form method="POST" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input type="hidden" name="action" value="resolve_paying"/>
+              <input type="hidden" name="id" value={w.id}/>
+              <input type="hidden" name="outcome" value="paid"/>
+              <label class="fl" style="width:100%;margin:0;">Reference from the payout channel, required to confirm</label>
+              <input name="channel_ref" class="fi" style="width:180px;" placeholder="UTR / payout id" value={w.payout_ref || ''} required/>
+              <button class="wbtn" style="background:var(--o-good-fill);color:var(--o-on)">It went out</button>
+            </form>
+            <form method="POST" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input type="hidden" name="action" value="resolve_paying"/>
+              <input type="hidden" name="id" value={w.id}/>
+              <input type="hidden" name="outcome" value="approved"/>
+              {w.payout_ref && (
+                <label style="display:flex;gap:6px;align-items:center;font-size:12px;color:var(--o-soft);">
+                  <input type="checkbox" name="confirm_failed" value="yes" required/>
+                  The payout channel shows payout {w.payout_ref} failed, was rejected, cancelled or reversed
+                </label>
+              )}
+              <button class="wbtn" style="background:transparent;border:1px solid var(--o-stroke-hi);color:var(--o-warn);">{w.payout_ref ? 'It failed: put it back' : 'It did not go out: put it back'}</button>
+            </form>
+          </div>
         </div>
       ))}
     </div>)}
@@ -309,7 +339,7 @@ const rzxReady = !!process.env.RAZORPAYX_ACCOUNT_NUMBER;
       <h2 style="font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:0.04em;text-transform:uppercase;color:var(--o-mid);font-weight:700;margin:24px 0 10px;">Recent</h2>
       {settled.map((w: any) => (
         <div class="wrow" style="opacity:.7;">
-          <div style="flex:1;"><div style="color:var(--o-soft);">{w.full_name} · {inr(w.amount, w.currency)}</div><div style="color:var(--o-mid);font-size:12px;">{w.status === 'paying' ? 'being released — no confirmation back yet; check the payout channel before releasing again' : w.status}{w.payout_ref ? ' · ' + w.payout_ref : ''}</div></div>
+          <div style="flex:1;"><div style="color:var(--o-soft);">{w.full_name} · {inr(w.amount, w.currency)}</div><div style="color:var(--o-mid);font-size:12px;">{w.status}{w.payout_ref ? ' · ' + w.payout_ref : ''}</div></div>
           <span style={`font-family:'Geist Mono',monospace;font-size:11px;font-weight:700;text-transform:uppercase;color:${w.status==='paid'?'var(--o-good)':(w.status==='paying'?'var(--o-warn)':'var(--o-bad)')};`}>{w.status}</span>
         </div>
       ))}

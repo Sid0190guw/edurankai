@@ -41,6 +41,14 @@ export const GET: APIRoute = apiRoute({ endpoint: 'contacts.export', scope: 'ema
     limit,
   );
 
+  // A bulk export of people leaves an audit row, whichever door it went out of. There is no signed-in
+  // user here, so the row names the API key and its organisation instead.
+  const { logAudit } = await import('@/lib/audit');
+  await logAudit({
+    userId: null, action: 'export.mail_contacts_api', entity: 'mail_contacts', entityId: ctx.auth.keyId,
+    diff: { rows: rowsOut.length, format, orgId: ctx.auth.orgId, requestId: ctx.requestId },
+  });
+
   if (format === 'json') {
     return ctx.json({
       object: 'list',
