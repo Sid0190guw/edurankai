@@ -576,6 +576,12 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // screen said so. db/security-schema.sql carries both; it is run by hand.
   { module: 'Security signals', table: 'security_signals', owner: 'db/security-schema.sql' },
   { module: 'Encryption key metadata', table: 'crypto_keys', owner: 'db/security-schema.sql' },
+
+  // LEGAL HOLD. Access to retained communications is logged in legal_access_log BEFORE anything is
+  // shown, so if the table is missing every access is refused. The "Create module tables" button
+  // makes both (bootstrap-modules.ts, 'legal-hold').
+  { module: 'Legal hold matters', table: 'legal_matters', owner: 'src/lib/legal-hold.ts' },
+  { module: 'Legal hold access log', table: 'legal_access_log', owner: 'src/lib/legal-hold.ts' },
 ];
 
 /**
