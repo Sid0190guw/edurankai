@@ -7,9 +7,23 @@ import { normalizeFormFields, type FormField } from '@/lib/forms/form-schema';
 
 function rows(result: any): any[] { return Array.isArray(result) ? result : (result?.rows || []); }
 
-export const GET: APIRoute = async ({ params, locals }) => {
+/** The download's headers. One function, so a HEAD answer and the GET it describes cannot drift. */
+function jsonHeaders(filename: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${filename}-responses.json"`,
+    'Cache-Control': 'private, no-store',
+  };
+}
+
+export const GET: APIRoute = async ({ params, locals, request }) => {
   const denied = await denyAdminApi(locals, { section: 'content', action: 'export', label: 'forms.export.json' });
   if (denied) return denied;
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so it used to read every response for a download that delivered nothing.
+  // Nothing is read past the gate, which is also why the filename is the generic one: the form's slug
+  // is a read.
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: jsonHeaders('form') });
 
   const id = params.id;
   if (!id) return new Response('Not found', { status: 404 });
@@ -47,11 +61,13 @@ export const GET: APIRoute = async ({ params, locals }) => {
   };
 
   const filename = String(form.slug || 'form').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'form';
-  return new Response(JSON.stringify(body, null, 2), {
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': `attachment; filename="${filename}-responses.json"`,
-      'Cache-Control': 'private, no-store',
-    },
+  // The same people leave in this file as in the CSV, so it is recorded the same way: one row, after
+  // the gate and after the reads, saying how many responses left and in which format. It was the one
+  // door out of the response workspace that recorded nothing. logAudit swallows its own failure, so
+  // it cannot turn a permitted export into an error.
+  await (await import('@/lib/audit')).logAudit({
+    userId: (locals as any)?.user?.id ?? null, action: 'export.form_responses', entity: 'forms', entityId: String(id),
+    diff: { rows: responses.length, format: 'json' },
   });
+  return new Response(JSON.stringify(body, null, 2), { headers: jsonHeaders(filename) });
 };

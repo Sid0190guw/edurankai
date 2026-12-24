@@ -123,7 +123,7 @@ import { ensureOnce } from '@/lib/ensure-once';
 import { logAudit } from '@/lib/audit';
 import { notifyUser } from '@/lib/notify';
 import { checkDriveLink, SHARING_WARNING, type DriveLinkCheck } from '@/lib/daily-report';
-import { CLOSED_STATUSES, canonicalStatus, isOverdueForAssignee } from '@/lib/employee-tasks';
+import { CLOSED_STATUSES, canonicalStatus, canonicalStatusSql, isOverdueForAssignee, isClosedSql } from '@/lib/employee-tasks';
 // The activity ledger owns the hour of record. This module calls INTO it and never around it.
 // src/lib/eims-activity.ts does not import this file, so the dependency runs one way only.
 import { verifyActivity, getActivity } from '@/lib/eims-activity';
@@ -2019,6 +2019,10 @@ export interface InternWork {
   assigned: number;
   completed: number;
   inProgress: number;
+  /**
+   * Past the due date and still owed by the intern: isOverdueForAssignee(), the board's own rule. Work
+   * handed in for review or approval, and a draft nobody has been given, is not counted.
+   */
   overdue: number;
 }
 
@@ -2120,10 +2124,14 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
     // ------------------------------------------------------------------------------------------
     let taskRows: any[] = [];
     try {
+      // Open work first, then by due date, so the LIMIT drops closed rows before open ones. Unordered,
+      // a mentee with a long history of finished work could lose open rows to it at random, and with
+      // them the overdue, assigned and in-progress counts below.
       taskRows = rows(await db.execute(sql`
         SELECT employee_id::text AS employee_id, status, due_on
           FROM employee_tasks
          WHERE employee_id::text IN (SELECT x FROM jsonb_array_elements_text(${idsJson}::jsonb) AS t(x))
+         ORDER BY ${isClosedSql(sql`status`)}, due_on ASC NULLS LAST
          LIMIT ${MAX_ROWS * 4}`));
     } catch (e: any) {
       logFail('mentorDashboard tasks', e);
@@ -2131,6 +2139,9 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
 
     // Allocated hours belong to the activity ledger. Asked for tolerantly, because the column exists
     // only where that pass has run; a missing column must read as "not recorded", never as zero.
+    //
+    // Cancelled and archived work is owed by nobody, so its hours are left out, as the activity
+    // ledger and the intern's own week leave them out (eims-activity.ts, eims-workload.ts).
     const allocatedBy = new Map<string, number>();
     let allocationKnown = false;
     try {
@@ -2139,6 +2150,7 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
           FROM employee_tasks
          WHERE employee_id::text IN (SELECT x FROM jsonb_array_elements_text(${idsJson}::jsonb) AS t(x))
            AND due_on >= ${weekStart}::date AND due_on <= ${weekEnd}::date
+           AND ${canonicalStatusSql(sql`status`)} NOT IN ('cancelled', 'archived')
          GROUP BY employee_id`));
       allocationKnown = true;
       for (const a of alloc) allocatedBy.set(String(a.employee_id), round2(num(a.allocated)));
@@ -2199,9 +2211,9 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
         if (!closed) {
           work.assigned += 1;
           if (status === 'in_progress' || status === 'under_review') work.inProgress += 1;
-          // The board's rule, not a second one. Work handed in and waiting on review is not the
-          // intern's lateness, and counting it here ranked an intern as at risk for the mentor's own
-          // unreviewed queue.
+          // The board's rule, not a second one: closed, handed-in and draft work is never late
+          // (NEVER_LATE_STATUSES). Counting work waiting on review here ranked an intern as at risk for
+          // the mentor's own unreviewed queue.
           if (isOverdueForAssignee(status, iso(t.due_on), today)) work.overdue += 1;
         }
       }
@@ -2217,7 +2229,7 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
         riskScore += Math.min(20, outstanding);
       }
       if (work.overdue > 0) {
-        risks.push(work.overdue + ' piece' + (work.overdue === 1 ? '' : 's') + ' of work past its date.');
+        risks.push(work.overdue + ' piece' + (work.overdue === 1 ? '' : 's') + ' of work past the due date and still with the intern.');
         riskScore += work.overdue * 4;
       }
       if (ev.revisionRequired > 0) {

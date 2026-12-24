@@ -47,6 +47,10 @@ import {
   type PerfViewer,
 } from '@/lib/performance-scope';
 import { isResponsibleFor } from '@/lib/org-graph';
+// The task engine's own status reader and never-late list, so this screen counts open and late work
+// the way the board does. employee-tasks.ts imports nothing from manager-intelligence, so this
+// dependency runs one way only.
+import { canonicalStatusSql, neverLateStatusSql } from '@/lib/employee-tasks';
 import { personRaised } from '@/lib/hr-flags';
 import { timelineFor, type HrEvent } from '@/lib/hr-events';
 import { readyState, type MtiSchemaState } from './schema';
@@ -264,17 +268,20 @@ export async function teamRoster(viewer: PerfViewer, now: Date): Promise<Roster>
   const list = uuidList(ids);
 
   try {
+    // `status` below is the derived table's column: the stored status read canonically, as the board
+    // reads it, so a legacy 'done' row is closed here and a stored 'Blocked' is blocked.
     for (const r of rowsOf(await db.execute(sql`
       SELECT employee_id::text AS employee_id,
              COUNT(*)::int AS open_tasks,
-             -- Handed in and waiting on a reviewer is not the employee's lateness.
+             -- Closed, handed in, or not yet given to them: never the employee's lateness.
              COUNT(*) FILTER (WHERE due_on IS NOT NULL AND due_on < ${todayIso}::date
-                                AND status NOT IN ('under_review', 'approved'))::int AS overdue,
+                                AND status NOT IN (${neverLateStatusSql()}))::int AS overdue,
              COUNT(*) FILTER (WHERE due_on IS NOT NULL AND due_on >= ${todayIso}::date AND due_on <= ${soonIso}::date)::int AS due_soon,
              COUNT(*) FILTER (WHERE status = 'blocked')::int AS blocked
-        FROM employee_tasks
-       WHERE employee_id IN (${list})
-         AND status NOT IN ('completed', 'cancelled', 'archived')
+        FROM (SELECT et.employee_id, et.due_on, ${canonicalStatusSql(sql`et.status`)} AS status
+                FROM employee_tasks et
+               WHERE et.employee_id IN (${list})) t
+       WHERE status NOT IN ('completed', 'cancelled', 'archived')
        GROUP BY employee_id`))) {
       const e = byId.get(String(r.employee_id));
       if (!e) continue;
@@ -437,6 +444,9 @@ export async function factsFor(
   const facts = zeroFacts(employeeId, fullName, designation, w, failures);
 
   // ---- 1. TASKS: delivery and the task half of capacity, in one aggregate. -----------------------
+  //
+  // `status` is the derived table's column: the stored status read canonically, as the board reads
+  // it, so a legacy 'done' row is completed here and never open or overdue.
   try {
     const r = rowsOf(await db.execute(sql`
       SELECT
@@ -445,7 +455,7 @@ export async function factsFor(
         COUNT(*) FILTER (WHERE status = 'blocked')::int AS blocked,
         COUNT(*) FILTER (WHERE status = 'blocked' AND COALESCE(blocked_reason,'') <> '')::int AS blocked_stated,
         COUNT(*) FILTER (WHERE status = 'under_review')::int AS under_review,
-        COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled','archived','under_review','approved')
+        COUNT(*) FILTER (WHERE status NOT IN (${neverLateStatusSql()})
                            AND due_on IS NOT NULL AND due_on < ${todayIso}::date)::int AS overdue,
         COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled','archived')
                            AND due_on IS NOT NULL AND due_on >= ${todayIso}::date
@@ -460,8 +470,10 @@ export async function factsFor(
                            AND completed_at::date BETWEEN ${w.fromIso}::date AND ${w.toIso}::date
                            AND completed_at::date <= due_on)::int AS completed_on_time,
         MIN(created_at) FILTER (WHERE status NOT IN ('completed','cancelled','archived')) AS oldest_open_at
-      FROM employee_tasks
-     WHERE employee_id = ${employeeId}::uuid`));
+      FROM (SELECT et.due_on, et.priority, et.blocked_reason, et.completed_at, et.created_at,
+                   ${canonicalStatusSql(sql`et.status`)} AS status
+              FROM employee_tasks et
+             WHERE et.employee_id = ${employeeId}::uuid) t`));
     const t = r[0] || {};
     facts.delivery.openTotal = num(t.open_total);
     facts.delivery.inProgress = num(t.in_progress);
@@ -665,11 +677,14 @@ export async function factsFor(
     const teamIds = viewer.reportIds.filter(isUuid);
     facts.capacity.teamSize = teamIds.length;
     if (teamIds.length > 1) {
+      // Open read the same way as activeAssignments above, or the comparison would count a legacy
+      // 'done' row as open for the team and as finished for the person.
       const r = rowsOf(await db.execute(sql`
         SELECT COUNT(*)::numeric / ${teamIds.length}::numeric AS mean_open
-          FROM employee_tasks
-         WHERE employee_id IN (${uuidList(teamIds)})
-           AND status NOT IN ('completed','cancelled','archived')`));
+          FROM (SELECT ${canonicalStatusSql(sql`et.status`)} AS status
+                  FROM employee_tasks et
+                 WHERE et.employee_id IN (${uuidList(teamIds)})) t
+         WHERE status NOT IN ('completed','cancelled','archived')`));
       const mean = Number(r[0]?.mean_open);
       facts.capacity.teamMeanAssignments = Number.isFinite(mean) ? mean : null;
     }

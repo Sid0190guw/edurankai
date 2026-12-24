@@ -14,8 +14,8 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { parse } from 'csv-parse/sync';
 import { denyMailApi } from '@/lib/auth/mail-access';
-import { upsertContact, addToList, listContacts, type ContactFilter } from '@/lib/mail-product/contacts';
-import { ensureMailProductSchema, CONTACT_STATUSES } from '@/lib/mail-product/schema';
+import { upsertContact, addToList, listContacts, segmentRulesById, type ContactFilter, type SegmentRules } from '@/lib/mail-product/contacts';
+import { ensureMailProductSchema, CONTACT_STATUSES, type ContactStatus } from '@/lib/mail-product/schema';
 import { json, fail, reasonOf, isUuid, isEmail, normaliseEmail, str, clampInt } from '@/lib/mail-product/common';
 
 /** Header names this importer recognises without being told. Everything else needs an explicit map. */
@@ -181,19 +181,67 @@ function csvCell(v: unknown): string {
   return /[",\n\r]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
 }
 
+/**
+ * The filter as listContacts will APPLY it, which is therefore the filter the audit rows record.
+ *
+ * filterSql() in src/lib/mail-product/contacts.ts drops, without a word, a status that is not one of
+ * CONTACT_STATUSES and a list or segment id that is not a bare UUID, so the query string is not a
+ * record of what was exported. The filter is decided once, here, by filterSql's own rules, and that
+ * one object is both what is queried and what is written down.
+ */
+function appliedFilter(params: URLSearchParams): ContactFilter {
+  const status = params.get('status') || '';
+  const listId = params.get('listId');
+  const segmentId = params.get('segmentId');
+  return {
+    q: str(params.get('q'), 120) || undefined,
+    // 'all' is the value filterSql reads as no status filter, so an unknown status becomes it.
+    status: (CONTACT_STATUSES as readonly string[]).includes(status) ? (status as ContactStatus) : 'all',
+    // Absent unless it is a UUID: filterSql ignores anything else, so recording it would be a claim.
+    listId: isUuid(listId) ? listId : undefined,
+    segmentId: isUuid(segmentId) ? segmentId : undefined,
+    tag: str(params.get('tag'), 60) || undefined,
+  };
+}
+
+/** The download's headers. One function, so a HEAD answer and the GET it describes cannot drift. */
+function exportHeaders(): Record<string, string> {
+  const stamp = new Date().toISOString().slice(0, 10);
+  return {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="edurankai-contacts-${stamp}.csv"`,
+    'cache-control': 'no-store',
+  };
+}
+
 export const GET: APIRoute = async ({ request, locals }) => {
   const denied = await denyMailApi(locals, { label: 'mail.product.contacts.export' });
   if (denied) return denied;
 
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so the whole export used to stream into a queue nobody read, and an
+  // export that delivered nothing was recorded as 'complete'. No contact is read and no row is written.
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: exportHeaders() });
+
   const url = new URL(request.url);
-  const filter: ContactFilter = {
-    q: str(url.searchParams.get('q'), 120) || undefined,
-    status: (url.searchParams.get('status') || 'all') as any,
-    listId: url.searchParams.get('listId'),
-    segmentId: url.searchParams.get('segmentId'),
-    tag: str(url.searchParams.get('tag'), 60) || undefined,
-  };
+  const filter = appliedFilter(url.searchParams);
   const cap = clampInt(url.searchParams.get('max'), 1, 1_000_000, 200_000);
+
+  // A SEGMENT IS READ ONCE, HERE, before anything is recorded or exported. Its rules go into the
+  // filter, so every page applies them and both rows record them: the row can then say which contacts
+  // left even after the segment is edited or deleted. A segment that is not there is refused rather
+  // than exported, and a read that failed is a failed export, never a missing segment.
+  if (filter.segmentId) {
+    let rules: SegmentRules | null = null;
+    try {
+      rules = await segmentRulesById(filter.segmentId);
+    } catch (e: any) {
+      console.error('[api/mail/product/contacts-io] segment read failed:', reasonOf(e));
+      return fail('The segment could not be read just now, so nothing was exported. Try again in a moment.', 503);
+    }
+    if (!rules) return fail('That segment no longer exists, so nothing was exported.', 404);
+    filter.segmentRules = rules;
+  }
 
   const encoder = new TextEncoder();
   let cursor: string | null = null;
@@ -261,12 +309,5 @@ export const GET: APIRoute = async ({ request, locals }) => {
     },
   });
 
-  const stamp = new Date().toISOString().slice(0, 10);
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="edurankai-contacts-${stamp}.csv"`,
-      'cache-control': 'no-store',
-    },
-  });
+  return new Response(stream, { headers: exportHeaders() });
 };

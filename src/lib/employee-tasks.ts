@@ -144,11 +144,28 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 export const CLOSED_STATUSES: TaskStatus[] = ['completed', 'cancelled', 'archived'];
 
 /**
- * Handed in and waiting on a reviewer. Still open, so still outstanding work, but never the assignee's
- * lateness: the wait is the reviewer's. IS_OVERDUE and isOverdueForAssignee() both read this list, so
- * a count made in SQL and a count made in code cannot disagree about who is late.
+ * Handed in. `under_review` is waiting on a reviewer. `approved` has been signed off and is waiting
+ * to be closed, which is bookkeeping (see approved -> completed in TRANSITIONS below). Both are still
+ * open, so both are still outstanding work, and neither is the assignee's lateness: the work they
+ * owed has been handed in.
  */
-export const WITH_REVIEWER_STATUSES: TaskStatus[] = ['under_review', 'approved'];
+export const HANDED_IN_STATUSES: TaskStatus[] = ['under_review', 'approved'];
+
+/**
+ * Not given to anyone yet. createTask() writes 'draft' only when asked to hold a task back until it
+ * is deliberately assigned, and nobody can be late with work they have not been given.
+ */
+export const NOT_YET_GIVEN_STATUSES: TaskStatus[] = ['draft'];
+
+/**
+ * Never the assignee's lateness, whatever the due date says: closed, handed in, or not yet given to
+ * them. IS_OVERDUE and isOverdueForAssignee() both leave out exactly this list, and so do the
+ * overdue counts on the manager screen (src/lib/manager-intelligence/read.ts, through
+ * neverLateStatusSql()), so none of them keeps a list of its own.
+ */
+export const NEVER_LATE_STATUSES: TaskStatus[] = [
+  ...CLOSED_STATUSES, ...HANDED_IN_STATUSES, ...NOT_YET_GIVEN_STATUSES,
+];
 
 /**
  * The old names, mapped once. 'open' meant "given out, not started" — that is `assigned`. 'done'
@@ -167,12 +184,17 @@ export function isTaskStatus(v: unknown): v is TaskStatus {
   return typeof v === 'string' && STATUS_SET.has(v);
 }
 
-/** Canonical form of any status string, or null if it is not one we know at all. */
+/**
+ * Canonical form of any status string, or null if it is not one we know at all. canonicalStatusSql()
+ * is the same reading in SQL, for a status that is still in the database.
+ */
 export function canonicalStatus(v: unknown): TaskStatus | null {
   const s = String(v ?? '').trim().toLowerCase();
   if (!s) return null;
   if (STATUS_SET.has(s)) return s as TaskStatus;
-  return STATUS_ALIASES[s] ?? null;
+  // An own key only. A plain lookup handed back Object.prototype members for 'constructor' and
+  // '__proto__', which are neither a status nor null.
+  return Object.prototype.hasOwnProperty.call(STATUS_ALIASES, s) ? STATUS_ALIASES[s] : null;
 }
 
 /**
@@ -793,39 +815,88 @@ const eq = (column: SQL, value: string | null | undefined): SQL => {
 const statusList = (list: TaskStatus[]): SQL => sql.join(list.map((s) => sql`${s}`), sql`, `);
 
 /**
- * THE NORMALISER. Reads the stored status in the canonical vocabulary whatever was written.
+ * THE NORMALISER, for any column that holds a task status. It reads the stored value the way code
+ * reads it with `canonicalStatus(v) || 'assigned'`, so the board and a count made in JavaScript file
+ * the same row under the same status:
  *
- * Built from TASK_STATUSES rather than restated, so adding a status cannot leave this fragment
- * behind — a hand-written list here that drifted from the union would silently file real tasks as
- * 'assigned' and nobody would see it happen.
+ *   - case and surrounding spaces are ignored: lower(btrim(column)), as trim().toLowerCase() does;
+ *   - a TASK_STATUSES value is itself;
+ *   - an old name maps through STATUS_ALIASES ('open' is 'assigned', 'done' is 'completed');
+ *   - anything else, an empty string and NULL included, is 'assigned'.
+ *
+ * Built from TASK_STATUSES and STATUS_ALIASES rather than restated, so adding a status or an alias
+ * cannot leave this fragment behind: a hand-written list here that drifted from the union would
+ * silently file real tasks as 'assigned' and nobody would see it happen.
+ *
+ * One difference is left, and it is stated here rather than discovered: btrim() strips spaces only,
+ * where trim() strips every kind of whitespace, so a status with a tab or a line break at either end
+ * reads as 'assigned' here and as its trimmed name in code. No write in this file stores one; every
+ * write stores a canonical value.
  */
-const CANON: SQL = sql`(CASE
-    WHEN t.status IN (${statusList(TASK_STATUSES)}) THEN t.status
-    WHEN t.status = 'open' THEN 'assigned'
-    WHEN t.status = 'done' THEN 'completed'
+export function canonicalStatusSql(column: SQL): SQL {
+  const v = sql`lower(btrim(${column}))`;
+  const aliases = sql.join(
+    Object.keys(STATUS_ALIASES).map((from) => sql`WHEN ${v} = ${from} THEN ${STATUS_ALIASES[from]}`),
+    sql` `,
+  );
+  return sql`(CASE
+    WHEN ${v} IN (${statusList(TASK_STATUSES)}) THEN ${v}
+    ${aliases}
     ELSE 'assigned' END)`;
+}
 
-/** Late, and still owed BY THE ASSIGNEE. Closed statuses are never late — there is nothing left to be
-    late for. Work handed in and waiting on a reviewer (WITH_REVIEWER_STATUSES) is not late either:
-    the wait is the reviewer's, and counting it would show a reviewer's delay as the employee's. */
-const IS_OVERDUE: SQL = sql`(t.due_on IS NOT NULL AND t.due_on < CURRENT_DATE
-    AND ${CANON} NOT IN (${statusList(CLOSED_STATUSES)})
-    AND ${CANON} NOT IN (${statusList(WITH_REVIEWER_STATUSES)}))`;
+/** The stored status of the task row `t`, read canonically. No query in this file reads t.status raw. */
+const CANON: SQL = canonicalStatusSql(sql`t.status`);
 
 /**
- * IS_OVERDUE for a row already in hand, for code that counts in JavaScript rather than in SQL. The
- * same three tests on the same two lists, and the status is read the way CANON reads it, with an
- * unknown value taken as 'assigned'.
+ * NEVER_LATE_STATUSES as a bound list, for `NOT IN (...)` over a status that has already been read
+ * through canonicalStatusSql(). For a module that counts late work in its own query, so that it uses
+ * this list instead of writing its own.
+ */
+export function neverLateStatusSql(): SQL {
+  return statusList(NEVER_LATE_STATUSES);
+}
+
+/**
+ * Whether the status in `column` reads as closed (CLOSED_STATUSES), read canonically. As an ORDER BY
+ * key it puts open work first: false sorts before true.
+ */
+export function isClosedSql(column: SQL): SQL {
+  return sql`(${canonicalStatusSql(column)} IN (${statusList(CLOSED_STATUSES)}))`;
+}
+
+/**
+ * Late, and still owed BY THE ASSIGNEE: a due date earlier than CURRENT_DATE, on a status that is not
+ * in NEVER_LATE_STATUSES. Closed work has nothing left to be late for. Work handed in is waiting on a
+ * reviewer (under_review) or on being closed (approved), and counting it would show that wait as the
+ * employee's lateness. A draft has not been given to anyone.
+ */
+const IS_OVERDUE: SQL = sql`(t.due_on IS NOT NULL AND t.due_on < CURRENT_DATE
+    AND ${CANON} NOT IN (${statusList(NEVER_LATE_STATUSES)}))`;
+
+/** Exactly YYYY-MM-DD. A date of any other shape is not compared. */
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * IS_OVERDUE for a row already in hand, for code that counts in JavaScript rather than in SQL.
  *
- * `todayIso` should be the date CURRENT_DATE gives, which is UTC on this database (see today() in
- * attendance.ts). Pass the India date instead and this count and the board's disagree for five and a
- * half hours every night.
+ * Late means what IS_OVERDUE means: a due date earlier than today, on a status that is not in
+ * NEVER_LATE_STATUSES. The status is read with `canonicalStatus(status) || 'assigned'`, which is how
+ * canonicalStatusSql() reads it in SQL, so a legacy 'done' is closed and a value nobody knows is
+ * 'assigned'. Both dates are compared by their first ten characters, which must read as YYYY-MM-DD;
+ * when either does not, the answer is false.
+ *
+ * `todayIso` should be the date CURRENT_DATE gives, because that is the date IS_OVERDUE compares
+ * against. src/lib/db/index.ts sets no session time zone, so CURRENT_DATE is the server default's
+ * date, which today() in attendance.ts records as UTC. Pass the India date instead and this count and
+ * the board's disagree for five and a half hours every night.
  */
 export function isOverdueForAssignee(status: unknown, dueOnIso: string | null | undefined, todayIso: string): boolean {
   const due = String(dueOnIso || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || !(due < String(todayIso || ''))) return false;
+  const today = String(todayIso || '').slice(0, 10);
+  if (!ISO_DAY_RE.test(due) || !ISO_DAY_RE.test(today) || !(due < today)) return false;
   const s = canonicalStatus(status) || 'assigned';
-  return CLOSED_STATUSES.indexOf(s) < 0 && WITH_REVIEWER_STATUSES.indexOf(s) < 0;
+  return NEVER_LATE_STATUSES.indexOf(s) < 0;
 }
 
 /**
@@ -1726,6 +1797,9 @@ export async function listBoard(
     const archivedClause = includeArchived ? sql`` : sql`AND ${CANON} <> 'archived'`;
     const limit = Math.min(Math.max(Number(opts.limit) || 400, 1), 1000);
 
+    // Open work first, as every other list here reads it. Ordered by due date alone, finished work,
+    // which has the oldest dates, filled the LIMIT on a busy board and pushed current and late work
+    // off it, so the columns and the late tally disagreed with every screen that counts all rows.
     const list = rows(await db.execute(sql`
       SELECT ${BOARD_TASK_COLUMNS}, ${VIEWER_ROLE_COLUMNS(viewer)}
         FROM employee_tasks t
@@ -1734,7 +1808,7 @@ export async function listBoard(
          ${priorityClause}
          ${overdueClause}
          ${archivedClause}
-       ORDER BY (t.due_on IS NULL), t.due_on ASC,
+       ORDER BY ${isClosedSql(sql`t.status`)}, (t.due_on IS NULL), t.due_on ASC,
                 CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
                 t.created_at DESC
        LIMIT ${limit}`)).map(mapBoardTask);

@@ -1,5 +1,4 @@
-import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { describe, it, expect, vi } from 'vitest';
 import {
   MIN_OBSERVATIONS,
   emptySectionSentence,
@@ -8,6 +7,11 @@ import {
   signalsInSection,
 } from './signals';
 import { buildSignal, SignalContractError, type TeamMemberFacts } from './types';
+
+// The task engine's status lists, which the overdue sentence below must name. employee-tasks.ts
+// imports the database module, so that import is a fake here. signals.ts itself imports neither.
+vi.mock('@/lib/db', () => ({ db: { execute: async () => [] } }));
+import { NEVER_LATE_STATUSES, TASK_STATUSES } from '@/lib/employee-tasks';
 
 // vitest, not src/lib/test-shim.ts: the shim's it() is synchronous and never awaits, so a test
 // written against it can pass while asserting nothing. Everything here is pure and synchronous, but
@@ -214,24 +218,31 @@ describe('overdue says what factsFor counts', () => {
     signalsFor(facts({ delivery: { ...facts().delivery, overdue: n } }), NOW).find((s) => s.key === 'current_work.overdue');
 
   it('is past due and still with this person, in the right number', () => {
-    expect(overdue(1)!.headline).toBe(
-      '1 task is past the due date and still with this person. Work handed in for review is not counted.');
-    expect(overdue(3)!.headline).toBe(
-      '3 tasks are past the due date and still with this person. Work handed in for review is not counted.');
+    expect(overdue(1)!.headline).toBe('1 task is past the due date and still with this person.');
+    expect(overdue(3)!.headline).toBe('3 tasks are past the due date and still with this person.');
     expect(overdue(0)).toBeUndefined();
   });
 
-  it('names the statuses it leaves out, in its label and in how it was worked out', () => {
+  it('names exactly the statuses the count leaves out', () => {
     const s = overdue(2)!;
     expect(s.inputs[0]).toEqual({ label: 'Past due, still with this person', value: '2', source: 'employee_tasks' });
-    expect(s.processing).toContain('not completed, cancelled or archived');
-    expect(s.processing).toContain('under_review or approved are left out');
+    // The query leaves out NEVER_LATE_STATUSES (src/lib/manager-intelligence/read-tasks.test.ts holds
+    // factsFor to that list). This sentence has to name the same statuses, no more and no fewer.
+    const leftOut = /Left out: ([^.]*)\.$/.exec(s.processing);
+    expect(leftOut).not.toBeNull();
+    const named = (leftOut![1].match(/[a-z_]+/g) || []).filter((w) => TASK_STATUSES.indexOf(w as any) >= 0);
+    expect([...named].sort()).toEqual([...NEVER_LATE_STATUSES].sort());
+    expect(s.processing).toContain('under_review (waiting on a reviewer)');
+    expect(s.processing).toContain('approved (signed off)');
+    expect(s.processing).toContain('draft (not yet given to them)');
   });
 
-  it('matches the query the count comes from', () => {
-    // If factsFor stops leaving review work out, this sentence is wrong, so the two are read together.
-    const read = readFileSync('src/lib/manager-intelligence/read.ts', 'utf8').replace(/\s+/g, ' ');
-    expect(read).toContain("status NOT IN ('completed','cancelled','archived','under_review','approved') "
-      + 'AND due_on IS NOT NULL AND due_on < ${todayIso}::date)::int AS overdue');
+  it('says how a stored status is read, as the query reads it', () => {
+    const s = overdue(2)!;
+    expect(s.processing).toContain('case and surrounding spaces are ignored');
+    expect(s.processing).toContain("('open' as assigned, 'done' as completed)");
+    expect(s.processing).toContain('an unrecognised value counts as assigned');
+    // ASCII only in this sentence: it is shown on screen and copied into notes.
+    expect(/^[\x20-\x7e]*$/.test(s.processing)).toBe(true);
   });
 });

@@ -4,7 +4,19 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { csvCell } from '@/lib/csv';
 
-export const GET: APIRoute = async ({ locals }) => {
+/** The most rows one export holds. One more is read, so a cut is known and said, never silent. */
+const EXPORT_CAP = 5000;
+
+/** The download's headers. One function, so a HEAD answer and the GET it describes cannot drift. */
+function csvHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="users-${new Date().toISOString().slice(0, 10)}.csv"`,
+    'cache-control': 'no-store',
+  };
+}
+
+export const GET: APIRoute = async ({ locals, request }) => {
   const user = locals.user;
   // A bulk CSV of the user directory must require the SAME permission that gates the
   // matching admin section. `role !== 'applicant'` was not that check: every internal role —
@@ -16,12 +28,12 @@ export const GET: APIRoute = async ({ locals }) => {
     const allowed = await canAccessSection(user as any, 'users', 'export').catch(() => false);
     if (!allowed) return new Response('Forbidden', { status: 403 });
   }
-  // A bulk download of the user directory is an administrative action and is recorded as one, after
-  // the gate. logAudit swallows its own failure, so it can never turn a permitted export into a 500.
-  {
-    const { logAudit } = await import('@/lib/audit');
-    await logAudit({ userId: (user as any)?.id ?? null, action: 'export.users', entity: 'users' });
-  }
+
+  // A HEAD REQUEST GETS THE HEADERS AND NOTHING ELSE. Astro answers HEAD by running this GET and
+  // throwing the body away, so it used to read the user directory and record an export that delivered
+  // nothing. Nothing is read past the gate and no row is written.
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: csvHeaders() });
+
   try {
     const r = await db.execute(sql`
       SELECT
@@ -30,22 +42,40 @@ export const GET: APIRoute = async ({ locals }) => {
         role as "Role",
         is_active as "Active",
         created_at as "Joined"
-      FROM users ORDER BY created_at DESC LIMIT 5000
+      FROM users ORDER BY created_at DESC LIMIT ${EXPORT_CAP + 1}
     `);
-    const rows = Array.isArray(r) ? r : (r?.rows || []);
+    const read = Array.isArray(r) ? r : (r?.rows || []);
+    const truncated = read.length > EXPORT_CAP;
+    const rows = read.slice(0, EXPORT_CAP);
     if (rows.length === 0) return new Response('No data', { status: 404 });
     const columns = Object.keys(rows[0] as any);
     const csvRows = [columns.map(csvCell).join(',')];
     for (const row of rows as any[]) {
       csvRows.push(columns.map(c => csvCell(row[c])).join(','));
     }
-    return new Response('\uFEFF' + csvRows.join('\n'), {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="users-${new Date().toISOString().slice(0,10)}.csv"`
-      }
+    // The cut is DECLARED IN THE FILE. A file that stopped at the cap and looks whole is the one
+    // somebody reconciles and cannot explain.
+    if (truncated) {
+      csvRows.push('# This export stopped at ' + EXPORT_CAP.toLocaleString('en-IN') + ' rows and is INCOMPLETE.');
+    }
+
+    // A bulk download of the user directory is an administrative action and is recorded as one, AFTER
+    // the gate and AFTER the read, so a refusal or a failed read is never written as an export and the
+    // row can say how many accounts left and whether the cap cut them short. logAudit swallows its own
+    // failure, so it can never turn a permitted export into a 500.
+    const { logAudit } = await import('@/lib/audit');
+    await logAudit({
+      userId: (user as any)?.id ?? null, action: 'export.users', entity: 'users',
+      diff: { rows: rows.length, truncated },
     });
+
+    return new Response('\uFEFF' + csvRows.join('\n'), { headers: csvHeaders() });
   } catch (e: any) {
-    return new Response('Export failed: ' + e.message, { status: 500 });
+    // The database's own reason goes to the log, never to the caller: e.message is the text of the
+    // query that failed, and the reason is on e.cause.
+    console.error('[export/users]', e?.cause?.message || e?.message);
+    return new Response('The export could not be made just now. Nothing was changed; please try again in a minute.', {
+      status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
 };
