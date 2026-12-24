@@ -44,6 +44,24 @@ describe('the homepage', () => {
     expect(code).not.toMatch(/What you can do|ACTIONS|Start here/);
   });
 
+  it('has no announcements list and no line explaining its figures, and no page copy calls the records permanent', () => {
+    // Owner, 2026-12-24: the announcements section goes entirely, words like "permanent" go, and the
+    // sentence under the three panels goes. The announcements stay one click away, in the header.
+    // The hashed record text (canonicalRecord) keeps its "Permanent address:" line: it is frozen.
+    expect(code).not.toMatch(/publishedAnnouncements|hmNews|hm-news|Dated, permanent/);
+    expect(code).not.toMatch(/computed, not illustrated|ed-figcap/);
+    // The homepage figure's caption describes the figure, not how the page was made.
+    expect(readFileSync('src/components/figures/LearningField.astro', 'utf8').replace(/^\s*(\/\/|\*|\/\*\*).*$/gm, '')).not.toMatch(/pre-computed|as you read/);
+    expect(navPrimaryFor('/').map((n) => n.href)).toContain('/announcements');
+    const read = ['src/pages/index.astro', 'src/lib/site.ts', 'src/lib/site-search.ts', 'src/pages/404.astro', 'src/pages/announcements/index.astro',
+      'src/pages/announcements/[slug].astro', 'src/pages/announcements/[slug]/v/[n].astro', 'src/pages/research.astro', 'src/pages/research/models.astro',
+      'src/pages/research/evs.astro', 'src/pages/about.astro', 'public/llms.txt'];
+    for (const f of read) {
+      const copy = readFileSync(f, 'utf8').replace(/^\s*(\/\/|\*|\/\*\*).*$/gm, '');
+      expect(copy, f).not.toMatch(/permanent|cannot change without|do not change silently|every one kept|earlier version kept|every earlier version stays readable|preserved exactly/i);
+    }
+  });
+
   it('counts open positions exactly as /careers does, and says so when it cannot', () => {
     expect(raw).toMatch(/openRoles: \(\) => openPostingCount\(\)/);
     expect(readFileSync('src/pages/careers.astro', 'utf8')).toMatch(/openPostingCount/);
