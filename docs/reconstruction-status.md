@@ -12,7 +12,7 @@ Each item below was merged after CI passed. It was then checked on `https://www.
 |---|---|
 | #23 | Institutional homepage, public announcements, image credits |
 | #24 | HEI directory, browsable by letter or by search |
-| #25 | Homepage, research, ANANTA, EVS and about pages. Official records with permanent IDs, versions and SHA-256 fingerprints. Search. |
+| #25 | Homepage, research, AI model programme, EVS and about pages. Official records with permanent IDs, versions and SHA-256 fingerprints. Search. |
 | #26 | SAMARTH and SAMARTH X: their own header and footer, no side panel, and a rebuilt hub and programme page. The hub covers primary, secondary, tertiary and manufacturing sectors. The capacity objective is labelled as an objective, and founder sustenance stipends are labelled as planned with no amount. |
 | #27 | HEI: its own header and footer on every HEI page, one v1.0 framework shared by three pages, and rebuilt hub, framework and About pages |
 | #28 | Sitewide audit. See below. |

@@ -8,12 +8,13 @@ export const SITE = {
   // WHAT EDURANKAI IS, in the words every page shares: the default meta description, the Organization
   // and WebSite structured data on every page, the FAQ's answer to "What is EduRankAI?".
   // Owner, 2026-12-22: EduRankAI is working towards artificial superintelligence, and that is the first
-  // thing it says. It is said as the long-term objective it is, never as something reached, and the
-  // description names only what is open and working today (SAMARTH, HEI). The research is described
-  // by what it studies; "foundation model" is no longer used.
+  // thing it says, never as something reached. The research is described by what it studies;
+  // "foundation model" is no longer used. Owner, 2026-12-24: the homepage does not mention SAMARTH at
+  // all, and this description is in the structured data of every page, the homepage included, so it
+  // describes the research organisation and HEI; SAMARTH describes itself on its own pages.
   tagline: 'Working towards artificial superintelligence',
   description:
-    'EduRankAI is a research, consulting and education organisation based in India, working towards artificial superintelligence as a long-term objective. Its research studies how intelligent systems learn, reason and generalise. SAMARTH, its consulting practice, advises businesses, institutions and governments in every country on strategy, operations, finance, people, technology and engineering. HEI is building an index of higher education institutions.',
+    'EduRankAI is an artificial intelligence research organisation based in India, working towards artificial superintelligence. Its research studies how intelligent systems learn, reason and generalise. HEI, its Holistic Education Index, describes higher education institutions by what they do for the people who study there.',
   emails: {
     // General / non-HR contact. hr@ is reserved for careers, applications,
     // offers and HR matters only.
@@ -29,7 +30,7 @@ export const SITE = {
 /** The links shown in the institutional header on wide screens, in the order a visitor most often
  *  needs them. Everything else is one click away in the menu (NAV_GROUPS). Careers is a header link
  *  since the owner asked for open positions to be easy to find (2026-12-21); it is a link like the
- *  others, not a call to action. ANANTA is reached through Research. */
+ *  others, not a call to action. The AI model programme is reached through Research. */
 export const NAV_PRIMARY = [
   { label: 'SAMARTH', href: '/samarth' },
   { label: 'HEI', href: '/hei' },
@@ -50,7 +51,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: 'Research',
     items: [
       { label: 'Research programme', href: '/research', note: 'The questions, the approach and the long-term objective' },
-      { label: 'ANANTA', href: '/research/ananta', note: 'AI model programme' },
+      { label: 'AI model programme', href: '/research/models', note: 'The research questions and the first model' },
       { label: 'EVS', href: '/research/evs', note: 'Experimental model programme' },
       { label: 'Announcements', href: '/announcements', note: 'Dated, permanent institutional records' }
     ]
@@ -74,3 +75,21 @@ export const NAV_GROUPS: NavGroup[] = [
     ]
   }
 ];
+
+/** What the homepage leaves out of the shared header, menu and footer. Owner, 2026-12-24: "in the
+ *  homepage don't mention SAMARTH ... not at all". The homepage states the direction, the research,
+ *  open positions and HEI; every other page keeps the full menus, SAMARTH included. */
+export const HOME_OMITS: readonly string[] = ['/samarth'];
+const omittedOnHome = (href: string) => HOME_OMITS.some((p) => href === p || href.startsWith(p + '/'));
+const isHome = (path: string) => (path.replace(/\/+$/, '') || '/') === '/';
+
+/** The header links for a page: all of them, except on the homepage. */
+export function navPrimaryFor(path: string): NavItem[] {
+  return isHome(path) ? NAV_PRIMARY.filter((i) => !omittedOnHome(i.href)) : NAV_PRIMARY;
+}
+
+/** The menu groups for a page (header panel and footer): all of them, except on the homepage. */
+export function navGroupsFor(path: string): NavGroup[] {
+  if (!isHome(path)) return NAV_GROUPS;
+  return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !omittedOnHome(i.href)) })).filter((g) => g.items.length > 0);
+}

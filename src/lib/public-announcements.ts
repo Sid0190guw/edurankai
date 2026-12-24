@@ -10,11 +10,17 @@
 // what was decided, what it means, and what it does not mean.
 //
 // AN OFFICIAL RECORD, NOT A WEB PAGE. Every announcement has:
-//  - a permanent identifier (ERA-PUB-yyyy-nnn) and a permanent slug, never changed or reused;
+//  - a permanent identifier (ERA-PUB-yyyy-nnn), never changed or reused, and a slug that is never
+//    reused. A slug changes only when the words in it may no longer be published; the old address
+//    then redirects to the new one, and is kept as its SHA-256 only (formerSlugSha256), so the
+//    retired words are not republished in the source either;
 //  - numbered versions. The text of every released version is preserved: the current text lives in
 //    the entry, every earlier text in public-announcements-archive.ts, and each version's SHA-256
 //    is recorded below. public-announcements.test.ts recomputes every hash, so a released text that
-//    is edited without a new version fails the build. A correction is a new version with a note;
+//    is edited without a new version fails the build. A correction is a new version with a note.
+//    The one exception is a version whose text may no longer be published at all (`unpublished`):
+//    its text and note are removed, and its number, date and SHA-256 stay listed, so a copy someone
+//    kept can still be checked against the hash;
 //  - a canonical plain-text record (canonicalRecord) served at /announcements/<slug>/record-v<n>.txt,
 //    whose SHA-256 anyone can check against the hash printed on the page. The hash shows the text is
 //    the one released; it says nothing about whether a claim in it is right.
@@ -74,10 +80,13 @@ export interface PublicationVersion {
   note: string;
   /** SHA-256 (hex) of canonicalRecord() for this version. */
   sha256: string;
+  /** YYYY-MM-DD from which this version's text is no longer published. Its text and note are not
+   *  kept anywhere in the site; the number, date and hash stay listed. Never the current version. */
+  unpublished?: string;
 }
 
 /** The cover a publication is shown with. 'photo' uses the entry's register photograph. */
-export type CoverKind = 'ananta' | 'evs' | 'hei' | 'document';
+export type CoverKind = 'model' | 'evs' | 'hei' | 'document';
 
 export interface PublicAnnouncement extends AnnouncementContent {
   /** Permanent identifier, ERA-PUB-yyyy-nnn. */
@@ -98,6 +107,9 @@ export interface PublicAnnouncement extends AnnouncementContent {
   versions: PublicationVersion[];
   /** Set only if the record is withdrawn. It then stays at its address with this notice. */
   withdrawn?: { date: string; reason: string };
+  /** SHA-256 of each slug the record was published under before this one. A request for one of
+   *  them is redirected here (publication-records.ts, announcementByFormerSlug). */
+  formerSlugSha256?: string[];
 }
 
 export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
@@ -171,25 +183,29 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
   },
   {
     id: 'ERA-PUB-2026-002',
-    slug: 'ananta-first-model-september-2027',
+    slug: 'first-ai-model-september-2027',
+    // The programme is not named on the site (owner, 2026-12-24). Version 4 removed the name, the
+    // record moved to this address, and the texts of versions 1 to 3, which named it, are no longer
+    // published; their hashes stay below.
+    formerSlugSha256: ['fdb5aaee9dd38c25b283f06633c3ef80852c1d3e8b7b23c4b8dd4c5b49115317'],
     category: 'research',
-    kicker: 'ANANTA',
+    kicker: 'AI model programme',
     issuedBy: 'EduRankAI',
-    title: 'The first ANANTA model is planned for release by September 2027',
-    dek: 'ANANTA is EduRankAI\'s AI model research programme. Its first model is planned for release by September 2027. EVS, the existing experimental model programme, continues to develop the capabilities that contribute to it.',
+    title: 'EduRankAI\'s first AI model is planned for release by September 2027',
+    dek: 'EduRankAI\'s AI model research programme plans to release its first model by September 2027. EVS, the existing experimental model programme, continues to develop the capabilities that contribute to it.',
     published: '2026-12-13',
-    cover: 'ananta',
+    cover: 'model',
     facts: [
       { label: 'First model', value: 'Planned for release by September 2027' },
       { label: 'Experimental programme', value: 'EVS, in progress now' },
-      { label: 'Research questions', value: 'Published on the ANANTA programme page' },
+      { label: 'Research questions', value: 'Published on the AI model programme page' },
       { label: 'Not covered here', value: 'Architecture, size, training data and evaluation results' },
     ],
     sections: [
       {
-        heading: 'The questions behind ANANTA',
+        heading: 'The questions behind the programme',
         paragraphs: [
-          'ANANTA studies how a model can learn, reason and generalise more like a careful human learner: from fewer, better-structured examples, with reasoning as its primary operation, and with knowledge it can revise as it learns more. The programme has published the questions it is working on:',
+          'The programme studies how a model can learn, reason and generalise more like a careful human learner: from fewer, better-structured examples, with reasoning as its primary operation, and with knowledge it can revise as it learns more. It has published the questions it is working on:',
         ],
         list: [
           'Can a model learn a subject from one well-written textbook, rather than from vast quantities of text?',
@@ -202,32 +218,33 @@ export const PUBLIC_ANNOUNCEMENTS: readonly PublicAnnouncement[] = [
       {
         heading: 'Where it is evaluated',
         paragraphs: [
-          'ANANTA models are evaluated on reasoning across domains, including mathematics, the sciences, language and education. Education is one of those domains rather than the whole of the programme: explaining a concept to a particular learner, from what that learner already knows, is a demanding test of whether a model represents a subject or only reproduces text about it.',
+          'The programme\'s models are evaluated on reasoning across domains, including mathematics, the sciences, language and education. Education is one of those domains rather than the whole of the programme: explaining a concept to a particular learner, from what that learner already knows, is a demanding test of whether a model represents a subject or only reproduces text about it.',
         ],
       },
       {
-        heading: 'EVS and ANANTA',
+        heading: 'EVS and the AI model programme',
         paragraphs: [
-          'EVS is EduRankAI\'s existing experimental model development programme. Its capabilities are being enhanced progressively, and that work contributes to ANANTA.',
-          'The first ANANTA model is one release within the programme. It is not the completion of EduRankAI\'s research architecture, which continues to be developed after it.',
+          'EVS is EduRankAI\'s existing experimental model development programme. Its capabilities are being enhanced progressively, and that work contributes to the AI model programme.',
+          'The first model is one release within the programme. It is not the completion of EduRankAI\'s research architecture, which continues to be developed after it.',
         ],
       },
       {
         heading: 'What this announcement does not cover',
         paragraphs: [
-          'This announcement does not describe ANANTA\'s architecture, size, training data or evaluation results. That information is confidential research and is not published here. Results will be published with the evaluation that produced them.',
+          'This announcement does not describe the model\'s architecture, size, training data or evaluation results. That information is confidential research and is not published here. Results will be published with the evaluation that produced them.',
         ],
       },
     ],
     related: [
-      { label: 'The ANANTA programme', href: '/research/ananta', note: 'Purpose, research questions, evaluation and governance.' },
+      { label: 'The AI model programme', href: '/research/models', note: 'Purpose, research questions, evaluation and governance.' },
       { label: 'EVS, the experimental programme', href: '/research/evs', note: 'Where architectures and learning methods are tested first.' },
       { label: 'Research careers', href: '/careers', note: 'Open research and engineering roles.' },
     ],
     versions: [
-      { version: 1, date: '2026-12-13', note: 'Original publication.', sha256: '820d431034384681821e5290bb92238aa9633c29866ed4564f5cc1748fa51b98' },
-      { version: 2, date: '2026-12-13', note: 'Revised on the day of publication. The opening analogy was replaced by a statement of what the programme studies; the section on education now describes evaluation across domains, of which education is one; links to the ANANTA and EVS programme pages were added. The facts announced are unchanged.', sha256: '36e8d438fb7dcccf823ade8154f73109dbe5aaf7ec1d1db43d673a28618032ef' },
-      { version: 3, date: '2026-12-22', note: 'ANANTA is now described as EduRankAI\'s AI model research programme; the term "foundation model" is no longer used. The facts announced are unchanged.', sha256: 'cea7dbfc4891fe6c761022f8ee1a7ce4ccc1944c2c38f07c8fbc53c501063c2e' },
+      { version: 1, date: '2026-12-13', note: 'Original publication.', sha256: '820d431034384681821e5290bb92238aa9633c29866ed4564f5cc1748fa51b98', unpublished: '2026-12-24' },
+      { version: 2, date: '2026-12-13', note: '', sha256: '36e8d438fb7dcccf823ade8154f73109dbe5aaf7ec1d1db43d673a28618032ef', unpublished: '2026-12-24' },
+      { version: 3, date: '2026-12-22', note: '', sha256: 'cea7dbfc4891fe6c761022f8ee1a7ce4ccc1944c2c38f07c8fbc53c501063c2e', unpublished: '2026-12-24' },
+      { version: 4, date: '2026-12-24', note: 'The programme is no longer named in this record, and the record has a new address. The texts of versions 1 to 3 are no longer published; their SHA-256 values remain listed with the record. The facts announced are unchanged.', sha256: 'b0fcd42d5b6abb82c139c583c66a18c4300929484b0e4b330636c3b05f1d38a4' },
     ],
   },
 ];
@@ -248,6 +265,16 @@ export function publishedAnnouncements(now: Date = new Date()): PublicAnnounceme
 export function announcementBySlug(slug: unknown, now: Date = new Date()): PublicAnnouncement | null {
   const s = String(slug || '');
   return publishedAnnouncements(now).find((a) => a.slug === s) || null;
+}
+
+/** A published record by its permanent identifier, whatever its current address. */
+export function announcementById(id: string, now: Date = new Date()): PublicAnnouncement | null {
+  return publishedAnnouncements(now).find((a) => a.id === id) || null;
+}
+
+/** Whether a version's text is still published (served, readable and downloadable). */
+export function isTextPublished(v: PublicationVersion): boolean {
+  return !v.unpublished;
 }
 
 export function categoryLabel(id: string): string {

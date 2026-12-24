@@ -1,6 +1,6 @@
 # EduRankAI design system
 
-This is the system the rebuilt pages use: the homepage, research, ANANTA, EVS, about, announcements, search, image credits, accessibility, and every HEI and SAMARTH page. It lives in `src/styles/editorial.css` and is scoped under `.ed`, so nothing leaks into pages that have not been rebuilt yet. `docs/route-register.md` lists which pages are which.
+This is the system the rebuilt pages use: the homepage, research, the AI model programme, EVS, about, announcements, search, image credits, accessibility, and every HEI and SAMARTH page. It lives in `src/styles/editorial.css` and is scoped under `.ed`, so nothing leaks into pages that have not been rebuilt yet. `docs/route-register.md` lists which pages are which.
 
 ## Principles
 

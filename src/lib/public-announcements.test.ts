@@ -7,11 +7,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import {
   PUBLIC_ANNOUNCEMENTS, ANNOUNCEMENT_CATEGORIES, publishedAnnouncements, announcementBySlug,
   categoriesInUse, otherAnnouncements, formatAnnouncementDate, todayInIndia, isAnnouncementCategory,
-  canonicalRecord, currentVersion, citationText, citationBibtex, RECORD_BASE,
+  canonicalRecord, currentVersion, citationText, citationBibtex, RECORD_BASE, announcementById, isTextPublished,
   type PublicAnnouncement, type AnnouncementContent,
 } from './public-announcements';
 import { ARCHIVED_VERSIONS } from './public-announcements-archive';
-import { versionContent, versionRecord, recordJson, recordOgImage, coverCaption } from './publication-records';
+import { versionContent, versionRecord, recordJson, recordOgImage, coverCaption, announcementByFormerSlug } from './publication-records';
 import { EDITORIAL_IMAGES, ALL_EDITORIAL_IMAGES, IMAGE_WIDTHS, imageSrc } from '@/data/editorial-images';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -80,10 +80,18 @@ describe('official records', () => {
         expect(isRealDate(v.date), a.slug + ' v' + v.version).toBe(true);
         expect(v.date >= a.published, a.slug + ' v' + v.version).toBe(true);
         if (i > 0) expect(v.date >= a.versions[i - 1].date, a.slug + ' v' + v.version).toBe(true);
-        expect(v.note.trim().length, a.slug + ' v' + v.version).toBeGreaterThan(0);
+        // A version whose text is no longer published keeps no note beyond the first one's marker.
+        if (!v.unpublished || v.version === 1) expect(v.note.trim().length, a.slug + ' v' + v.version).toBeGreaterThan(0);
         expect(v.sha256, a.slug + ' v' + v.version).toMatch(/^[0-9a-f]{64}$/);
+        if (v.unpublished) {
+          expect(isRealDate(v.unpublished), a.slug + ' v' + v.version).toBe(true);
+          expect(v.unpublished >= v.date, a.slug + ' v' + v.version).toBe(true);
+        }
       });
       expect(a.versions[0].note).toBe('Original publication.');
+      // The current text is always published; a withdrawn text is replaced by a new version first.
+      expect(currentVersion(a).unpublished, a.slug).toBeUndefined();
+      for (const v of a.versions.filter((x) => x.unpublished)) expect(currentVersion(a).date >= v.unpublished!, a.slug).toBe(true);
       if (a.withdrawn) {
         expect(isRealDate(a.withdrawn.date), a.slug).toBe(true);
         expect(a.withdrawn.date >= a.published, a.slug).toBe(true);
@@ -93,9 +101,16 @@ describe('official records', () => {
   });
 
   it('keep the text of every released version, and every published SHA-256 matches its text', () => {
-    // A released text edited without a new version fails here: its hash no longer matches.
+    // A released text edited without a new version fails here: its hash no longer matches. A text that
+    // is no longer published is not kept at all, so only its published hash remains.
     for (const a of PUBLIC_ANNOUNCEMENTS) {
       for (const v of a.versions) {
+        if (v.unpublished) {
+          expect(versionContent(a, v.version), a.slug + ' v' + v.version + ' text is not served').toBeNull();
+          expect(versionRecord(a, v.version), a.slug + ' v' + v.version).toBeNull();
+          expect(ARCHIVED_VERSIONS[a.slug]?.[v.version], a.slug + ' v' + v.version + ' text is not kept').toBeUndefined();
+          continue;
+        }
         const c = versionContent(a, v.version);
         expect(c, a.slug + ' v' + v.version + ' text is kept').toBeTruthy();
         expect(sha256(canonicalRecord(a, v, c!)), a.slug + ' v' + v.version).toBe(v.sha256);
@@ -116,7 +131,7 @@ describe('official records', () => {
 
   it('serve each record text exactly as hashed: LF line endings and one trailing newline', () => {
     for (const a of PUBLIC_ANNOUNCEMENTS) {
-      for (const v of a.versions) {
+      for (const v of a.versions.filter(isTextPublished)) {
         const r = versionRecord(a, v.version)!;
         expect(r.text.startsWith('EduRankAI official record\nIdentifier: ' + a.id + '\n'), a.slug).toBe(true);
         expect(r.text).not.toMatch(/\r/);
@@ -135,7 +150,16 @@ describe('official records', () => {
       expect(j.versions.length).toBe(a.versions.length);
       for (const v of j.versions) {
         expect(v.sha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(v.text).toBe(RECORD_BASE + '/announcements/' + a.slug + '/record-v' + v.version + '.txt');
+        const src = a.versions.find((x) => x.version === v.version)!;
+        if (src.unpublished) {
+          // Listed with its hash, but with no text, no page and no note.
+          expect(v.text).toBeNull();
+          expect(v.page).toBeNull();
+          expect(v.note).toBeUndefined();
+          expect(v.textPublished).toBe(false);
+        } else {
+          expect(v.text).toBe(RECORD_BASE + '/announcements/' + a.slug + '/record-v' + v.version + '.txt');
+        }
       }
       const cur = currentVersion(a);
       expect(citationText(a)).toContain(a.id + ', version ' + cur.version);
@@ -146,7 +170,7 @@ describe('official records', () => {
 
   it('are shown with a cover the site draws, and any share preview or photograph exists', () => {
     for (const a of PUBLIC_ANNOUNCEMENTS) {
-      expect(['ananta', 'evs', 'hei', 'document']).toContain(a.cover);
+      expect(['model', 'evs', 'hei', 'document']).toContain(a.cover);
       if (a.cover !== 'document') expect(coverCaption(a).length, a.slug).toBeGreaterThan(20);
       const og = recordOgImage(a);
       if (og) expect(existsSync('public' + og), a.slug + ' share preview ' + og).toBe(true);
@@ -179,7 +203,7 @@ describe('official records', () => {
 
   it('contain no emoji, no promotional or roadmap language, and no company names, in any version', () => {
     for (const a of PUBLIC_ANNOUNCEMENTS) {
-      const texts = [...textOf(a), ...a.versions.flatMap((v) => contentText(versionContent(a, v.version)!))];
+      const texts = [...textOf(a), ...a.versions.filter(isTextPublished).flatMap((v) => contentText(versionContent(a, v.version)!))];
       for (const t of texts) {
         expect(t, a.slug).not.toMatch(EMOJI);
         expect(t, a.slug).not.toMatch(OVERCLAIM);
@@ -189,28 +213,62 @@ describe('official records', () => {
     }
   });
 
-  it('describe the July 2027 HEI rankings and the September 2027 ANANTA model without overstating either', () => {
-    const hei = PUBLIC_ANNOUNCEMENTS.find((a) => a.slug === 'hei-inaugural-rankings-july-2027');
-    const ananta = PUBLIC_ANNOUNCEMENTS.find((a) => a.slug === 'ananta-first-model-september-2027');
-    expect(hei && ananta).toBeTruthy();
+  it('describe the July 2027 HEI rankings and the September 2027 first AI model without overstating either', () => {
+    const hei = PUBLIC_ANNOUNCEMENTS.find((a) => a.id === 'ERA-PUB-2026-001');
+    const model = PUBLIC_ANNOUNCEMENTS.find((a) => a.id === 'ERA-PUB-2026-002');
+    expect(hei && model).toBeTruthy();
     const heiText = textOf(hei!).join(' ');
     expect(heiText).toMatch(/July 2027/);
     // Until then the list is a directory, and must say so.
     expect(heiText).toMatch(/working directory, not a ranking/);
-    const anantaText = textOf(ananta!).join(' ');
-    expect(anantaText).toMatch(/September 2027/);
-    expect(anantaText).toMatch(/EVS/);
+    const modelText = textOf(model!).join(' ');
+    expect(modelText).toMatch(/September 2027/);
+    expect(modelText).toMatch(/EVS/);
     // The first release is not the completion of the wider research architecture.
-    expect(anantaText).toMatch(/not the completion/);
+    expect(modelText).toMatch(/not the completion/);
     // Confidential technical detail is named as withheld, never given.
-    expect(anantaText).not.toMatch(/\b\d+(\.\d+)?\s*(B|M|billion|million)\s*(param|token)/i);
+    expect(modelText).not.toMatch(/\b\d+(\.\d+)?\s*(B|M|billion|million)\s*(param|token)/i);
   });
 
-  it('the current ANANTA text does not describe children or present education as the whole programme', () => {
-    const ananta = PUBLIC_ANNOUNCEMENTS.find((a) => a.slug === 'ananta-first-model-september-2027')!;
-    const now = contentText(ananta).join(' ');
+  it('the current model text does not describe children or present education as the whole programme', () => {
+    const model = PUBLIC_ANNOUNCEMENTS.find((a) => a.id === 'ERA-PUB-2026-002')!;
+    const now = contentText(model).join(' ');
     expect(now).not.toMatch(/child|blackboard/i);
     expect(now).toMatch(/Education is one of those domains/);
+  });
+});
+
+describe('a record whose address changed', () => {
+  // The old slug is not written here either: it is rebuilt from bytes, and only its hash is stored.
+  const oldSlug = Buffer.from('YW5hbnRhLWZpcnN0LW1vZGVsLXNlcHRlbWJlci0yMDI3', 'base64').toString('utf8');
+
+  it('is found from its former slug, which is stored only as a hash', () => {
+    const a = announcementByFormerSlug(oldSlug);
+    expect(a?.id).toBe('ERA-PUB-2026-002');
+    expect(a?.slug).toBe('first-ai-model-september-2027');
+    for (const r of PUBLIC_ANNOUNCEMENTS) for (const h of r.formerSlugSha256 || []) expect(h).toMatch(/^[0-9a-f]{64}$/);
+    expect(announcementBySlug(oldSlug)).toBeNull();
+    for (const s of ['', 'first-ai-model-september-2027', '../x', null, 'A-B']) expect(announcementByFormerSlug(s as any)).toBeNull();
+  });
+
+  it('is redirected to from the former slug by every record route', () => {
+    for (const f of ['src/pages/announcements/[slug].astro', 'src/pages/announcements/[slug]/[file].ts', 'src/pages/announcements/[slug]/v/[n].astro']) {
+      const src = readFileSync(f, 'utf8');
+      expect(src, f).toMatch(/announcementByFormerSlug\(/);
+      expect(src, f).toMatch(/301/);
+    }
+  });
+
+  it('answers 410 for a version whose text is no longer published, and links to no such text', () => {
+    const files = readFileSync('src/pages/announcements/[slug]/[file].ts', 'utf8');
+    expect(files).toMatch(/status: 410/);
+    const v = readFileSync('src/pages/announcements/[slug]/v/[n].astro', 'utf8');
+    expect(v).toMatch(/Astro\.response\.status = 410/);
+    const page = readFileSync('src/pages/announcements/[slug].astro', 'utf8');
+    expect(page).toMatch(/\{!x\.unpublished && <a href=\{recordTxt\(x\.version\)\}/);
+    expect(page).toMatch(/a\.versions\.filter\(\(x\) => !x\.unpublished\)/);
+    const a = announcementById('ERA-PUB-2026-002')!;
+    expect(a.versions.filter((x) => x.unpublished).map((x) => x.version)).toEqual([1, 2, 3]);
   });
 });
 
@@ -332,21 +390,22 @@ describe('the HEI pages agree with the July 2027 announcement', () => {
 });
 
 describe('the core pages state the long-term objective without claiming it', () => {
-  const pages = ['src/pages/index.astro', 'src/pages/research.astro', 'src/pages/research/ananta.astro', 'src/pages/research/evs.astro', 'src/pages/about.astro'];
+  const pages = ['src/pages/index.astro', 'src/pages/research.astro', 'src/pages/research/models.astro', 'src/pages/research/evs.astro', 'src/pages/about.astro'];
   const copyOf = (f: string) => readFileSync(f, 'utf8').replace(/^---[\s\S]*?---/, '').replace(/<style[\s\S]*?<\/style>/g, '');
 
   it('never says superintelligence or general intelligence has been reached', () => {
     for (const f of pages) expect(copyOf(f), f).not.toMatch(ACHIEVED);
   });
 
-  it('wherever superintelligence is named, it is named as an objective that no system meets today', () => {
+  it('wherever superintelligence is named, it is named as an aim or an objective', () => {
+    // Owner, 2026-12-24: no "no such system exists today" disclaimer. The aim is stated as one
+    // ("working towards", "objective"), which is what keeps it from reading as reached.
     for (const f of pages) {
       const copy = copyOf(f);
       if (!/superintelligen/i.test(copy)) continue;
-      expect(copy, f).toMatch(/objective/i);
+      expect(copy, f).toMatch(/objective|working towards/i);
     }
-    expect(copyOf('src/pages/index.astro')).toMatch(/No such system exists today/);
-    expect(copyOf('src/pages/research.astro')).toMatch(/No such system exists today/);
+    expect(copyOf('src/pages/index.astro')).toMatch(/Working towards artificial superintelligence/);
   });
 
   it('state no published result, and no model size, that does not exist', () => {
