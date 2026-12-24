@@ -78,9 +78,9 @@ export function recordJson(a: PublicAnnouncement): Record<string, unknown> {
 export function coverCaption(a: PublicAnnouncement): string {
   switch (a.cover) {
     case 'model':
-      return 'Cover: the first 26 partial sums of the series 1 - 1/3 + 1/5 - ..., described by Madhava of Sangamagrama, computed for this page. The sums close in on π/4 without reaching it.';
+      return 'Cover: the first 26 partial sums of the series 1 - 1/3 + 1/5 - ..., described by Madhava of Sangamagrama. The sums close in on π/4 without reaching it.';
     case 'evs':
-      return 'Cover: two optimisers on the same loss surface, computed for this page. Textbook behaviour, shown to illustrate the questions; not a result from EVS.';
+      return 'Cover: two optimisers on the same loss surface. Textbook behaviour, shown to illustrate the questions; not a result from EVS.';
     case 'hei':
       return 'Cover: the four areas the HEI methodology assesses, around the student. A diagram of the method, not data.';
     default:

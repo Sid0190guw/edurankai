@@ -53,7 +53,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Research programme', href: '/research', note: 'The questions, the approach and the long-term objective' },
       { label: 'AI model programme', href: '/research/models', note: 'The research questions and the first model' },
       { label: 'EVS', href: '/research/evs', note: 'Experimental model programme' },
-      { label: 'Announcements', href: '/announcements', note: 'Dated, permanent institutional records' }
+      { label: 'Announcements', href: '/announcements', note: 'Decisions and research announcements, by date' }
     ]
   },
   {
