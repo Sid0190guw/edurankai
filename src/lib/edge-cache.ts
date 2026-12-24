@@ -39,7 +39,7 @@ const PUBLIC_CACHEABLE_EXACT = new Set([
   // Public announcements and the photograph credits. Both are rendered from static modules
   // (src/lib/public-announcements.ts, src/data/editorial-images.ts): no database read, no form.
   '/announcements', '/image-credits',
-  '/research/ananta', '/research/evs',
+  '/research/models', '/research/evs',
   // The HEI framework page: methodology tables, the same for everyone. A failed read marks the render
   // degraded, which the middleware never lets the CDN keep.
   '/hei/v1',

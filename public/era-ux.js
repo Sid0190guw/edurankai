@@ -36,7 +36,7 @@
     hTick();
   } catch (e) {}
 
-  // 4. Scroll-reveal (marketing / AquinTutor pages only; fail-safe + motion-aware)
+  // 4. Scroll-reveal (marketing pages only; fail-safe + motion-aware)
   try {
     if (!reduce && !isApp && 'IntersectionObserver' in window) {
       document.documentElement.classList.add('era-reveal-on');

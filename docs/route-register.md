@@ -102,7 +102,7 @@ Generated from source by `npx tsx scripts/route-register.mts`. Do not edit by ha
 | `/profile/[slug]` | Base layout | legacy | public | yes | dynamic |
 | `/r/[slug]` | own document | legacy | public | no | dynamic |
 | `/receipt/[order]` | Base layout | legacy | public, personalised | yes | dynamic |
-| `/research/ananta` | Base layout | editorial | public | yes | edge |
+| `/research/models` | Base layout | editorial | public | yes | edge |
 | `/research/evs` | Base layout | editorial | public | yes | edge |
 | `/research` | Base layout | editorial | public | yes | edge |
 | `/reset-password` | Base layout | legacy | public | no | dynamic |

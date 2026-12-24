@@ -85,7 +85,7 @@ export function xmlResponse(xml: string, complete = true): Response {
 /** Fixed pages. No dates: nobody has recorded when each last changed, and a guess is worse than none. */
 export const FIXED_PAGES: readonly string[] = [
   '/', '/about', '/contact', '/faq', '/ecosystem', '/events', '/accessibility', '/image-credits',
-  '/research', '/research/ananta', '/research/evs', '/announcements',
+  '/research', '/research/models', '/research/evs', '/announcements',
   '/hei', '/hei/v1',
   '/careers', '/careers/departments', '/careers/opportunities', '/careers/campus-ambassador',
   '/policy/hiring', '/policy/recruitment', '/policy/work-culture', '/policy/working-hours', '/policy/candidate-transparency',

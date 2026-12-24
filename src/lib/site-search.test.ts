@@ -24,21 +24,21 @@ describe('site search', () => {
   });
 
   it('splits a query into words and ignores punctuation and single letters', () => {
-    expect(queryTokens('  ANANTA, model! a ')).toEqual(['ananta', 'model']);
+    expect(queryTokens('  Reasoning, model! a ')).toEqual(['reasoning', 'model']);
     expect(queryTokens('')).toEqual([]);
     expect(queryTokens('e')).toEqual([]);
     expect(queryTokens('Économie')).toEqual(['economie']);
   });
 
   it('requires every word, and ranks a title match above a body match', () => {
-    expect(scoreText(['ananta', 'zebra'], 'ANANTA', 'programme')).toBe(0);
-    expect(scoreText(['ananta'], 'ANANTA', '')).toBeGreaterThan(scoreText(['ananta'], 'Research', 'about ANANTA'));
+    expect(scoreText(['evs', 'zebra'], 'EVS', 'programme')).toBe(0);
+    expect(scoreText(['evs'], 'EVS', '')).toBeGreaterThan(scoreText(['evs'], 'Research', 'about EVS'));
   });
 
   it('finds the programme pages, the records and the SAMARTH services', () => {
-    const ananta = searchStatic('ananta');
-    expect(ananta[0].href).toBe('/research/ananta');
-    expect(ananta.some((r) => r.href === '/announcements/ananta-first-model-september-2027')).toBe(true);
+    const models = searchStatic('ai model programme');
+    expect(models[0].href).toBe('/research/models');
+    expect(searchStatic('first model').some((r) => r.href === '/announcements/first-ai-model-september-2027')).toBe(true);
     expect(searchStatic('jobs').some((r) => r.href === '/careers')).toBe(true);
     expect(searchStatic('consultancy').some((r) => r.kind === 'service')).toBe(true);
     expect(searchStatic('')).toEqual([]);
