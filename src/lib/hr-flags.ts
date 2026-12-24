@@ -12,6 +12,39 @@ const logFail = (tag: string, e: any) =>
   console.error('[hr-flags] ' + tag, e?.cause?.message || e?.message);
 
 /**
+ * WHETHER A PERSON RAISED A FLAG, AS ONE SQL CONDITION EVERY COUNT SHARES.
+ *
+ * A strike is a flag a person raised; the attendance monitors' warnings and the automatic escalation
+ * row are advisory and never count. That was tested as `flagged_by_user_id IS NOT NULL`, but the
+ * column is REFERENCES users(id) ON DELETE SET NULL, so deleting the account of whoever raised flags
+ * silently turned all of them into monitor flags and dropped them out of the three-strike count. The
+ * raiser's name survives the deletion, so it decides when the id is gone: every automated writer
+ * names itself ("Attendance monitor", "... (attendance monitor)", "System (auto-escalation)"), and
+ * raiseFlag() adds "(monitor)" to the name of any flag raised without an account.
+ * A flag with neither an id nor a name is not counted, which is the direction that cannot escalate
+ * anybody on a record nobody can attribute.
+ *
+ * `alias` is a table alias from this module's own queries, never user input.
+ */
+export function personRaised(alias = '') {
+  if (alias && !/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error('personRaised: bad alias');
+  const a = alias ? alias + '.' : '';
+  return sql.raw('(' + a + 'flagged_by_user_id IS NOT NULL OR (COALESCE(' + a + 'is_escalation, false) = false'
+    + ' AND ' + a + "flagged_by_name IS NOT NULL AND " + a + "flagged_by_name !~* 'monitor'"
+    + ' AND ' + a + "flagged_by_name <> 'System (auto-escalation)'))");
+}
+
+/** The strikes that stand behind an escalation row `f`: level-1 flags on the same person, raised by a
+    person, not overturned, and no later than the escalation itself. */
+function strikesBehind(alias: string) {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error('strikesBehind: bad alias');
+  const f = sql.raw(alias);
+  return sql`(SELECT COUNT(*)::int FROM hr_employee_flags s
+     WHERE s.employee_id = ${f}.employee_id AND s.level = 1 AND s.id <> ${f}.id AND s.created_at <= ${f}.created_at
+       AND COALESCE(s.appeal_status, '') <> 'overturned' AND ${personRaised('s')})`;
+}
+
+/**
  * Create the flag table if it is absent. Idempotent, safe on every call.
  *
  * WAS a hand-rolled `let ready` memo with `catch (_) {}` inside it. That combination is worse than
@@ -81,11 +114,18 @@ export async function raiseFlag(opts: {
   // after an investigation and the employee's reply, and storing it here recorded a decision nobody
   // had taken, such as a termination, as the action taken.
   const actionTaken = String(opts.actionTaken || '').trim() || 'None yet. Pending review; the employee is heard before anything is decided.';
+  // A FLAG RAISED WITH NO PERSON'S ACCOUNT IS A MONITOR'S, AND ITS NAME SAYS SO. personRaised() tells a
+  // deleted raiser's flags from a monitor's by the name, so an automated caller that passed a
+  // person's name (whoever started a run) would otherwise turn its advisory warning into a strike.
+  const givenName = String(opts.flaggedByName || '').trim();
+  const byName = opts.flaggedByUserId ? (givenName || null)
+    : /monitor/i.test(givenName) ? givenName
+    : givenName ? givenName + ' (monitor)' : 'Monitor';
 
   try {
     const ins = rows(await db.execute(sql`
       INSERT INTO hr_employee_flags (employee_id, level, breach_type, description, action_taken, flagged_by_user_id, flagged_by_name)
-      VALUES (${opts.employeeId}, ${spec.level}, ${opts.breachType}, ${opts.description}, ${actionTaken}, ${opts.flaggedByUserId || null}, ${opts.flaggedByName || null})
+      VALUES (${opts.employeeId}, ${spec.level}, ${opts.breachType}, ${opts.description}, ${actionTaken}, ${opts.flaggedByUserId || null}, ${byName ? byName.slice(0, 200) : null})
       RETURNING id
     `));
     const flagId = ins[0]?.id;
@@ -100,14 +140,14 @@ export async function raiseFlag(opts: {
     // NOR IS A FLAG NO PERSON RAISED. The attendance monitors raise hours_breach warnings on their
     // own; automated detection is advisory, so those warnings are recorded and shown but never count
     // towards an escalation, and raising one never triggers it. A strike is a flag a person raised
-    // (flagged_by_user_id set).
+    // (personRaised(), which survives the raiser's account being deleted).
     let autoEscalated = false;
     if (spec.level === 1 && opts.flaggedByUserId) {
       const l1count = rows(await db.execute(sql`
         SELECT COUNT(*)::int AS n FROM hr_employee_flags
         WHERE employee_id = ${opts.employeeId} AND level = 1
           AND COALESCE(appeal_status, '') <> 'overturned'
-          AND flagged_by_user_id IS NOT NULL
+          AND ${personRaised()}
       `))[0]?.n || 0;
       if (l1count >= 3 && l1count % 3 === 0) {
         await db.execute(sql`
@@ -128,14 +168,34 @@ export async function raiseFlag(opts: {
   }
 }
 
+/** One person's flags, newest first. `person_raised` says whether the row can be a strike, and
+    `strikes_behind`, on an escalation row, how many strikes still stand behind it. */
 export async function listFlags(employeeId: string) {
   await ensureFlagsSchema();
   return rows(await db.execute(sql`
-    SELECT id, level, breach_type, description, action_taken, flagged_by_name,
-      is_escalation, escalated_from_count, appeal_status, appeal_notes, created_at
-    FROM hr_employee_flags WHERE employee_id = ${employeeId}
-    ORDER BY created_at DESC
+    SELECT f.id, f.level, f.breach_type, f.description, f.action_taken, f.flagged_by_name,
+      f.is_escalation, f.escalated_from_count, f.appeal_status, f.appeal_notes, f.created_at,
+      ${personRaised('f')} AS person_raised,
+      CASE WHEN f.is_escalation THEN ${strikesBehind('f')} END AS strikes_behind
+    FROM hr_employee_flags f WHERE f.employee_id = ${employeeId}
+    ORDER BY f.created_at DESC
   `));
+}
+
+/** The strikes on a list of flag rows (from listFlags): level 1, raised by a person, not overturned.
+    The one count every screen shows, so a profile badge cannot disagree with the escalation rule. */
+export function standingStrikes(flags: any[]): number {
+  return flags.filter((f) => Number(f.level) === 1 && !f.is_escalation && !!f.person_raised
+    && String(f.appeal_status || '') !== 'overturned').length;
+}
+
+/** An escalation row that no longer has three standing strikes behind it: raised automatically from
+    monitor warnings before they stopped counting, or left behind when a strike was overturned. */
+export function escalationUnsupported(f: { is_escalation?: any; isEscalation?: any; strikes_behind?: any; strikesBehind?: any; appeal_status?: any; appealStatus?: any }): boolean {
+  const esc = !!(f.is_escalation ?? f.isEscalation);
+  const behind = f.strikes_behind ?? f.strikesBehind;
+  const appeal = String((f.appeal_status ?? f.appealStatus) || '');
+  return esc && appeal !== 'overturned' && behind !== null && behind !== undefined && Number(behind) < 3;
 }
 
 export const APPEAL_STATUSES = ['pending', 'upheld', 'modified', 'overturned'] as const;
@@ -174,36 +234,53 @@ export async function setAppealStatus(
     return { ok: false, error: 'Unknown appeal outcome.' };
   }
   const note = String(notes || '').trim();
-  if (status !== 'pending' && note.length < 15) {
-    return { ok: false, error: 'Give the reason for this decision, in at least 15 characters. An appeal outcome with no rationale on the record cannot be defended to the person it is about.' };
-  }
   const deciderId = String(decider?.id || '');
-  if (status !== 'pending' && !/^[0-9a-f-]{36}$/i.test(deciderId)) {
-    return { ok: false, error: 'We could not confirm who is deciding, so nothing was decided.' };
-  }
+  const deciderOk = /^[0-9a-f-]{36}$/i.test(deciderId);
   try {
     await ensureFlagsSchema();
-    if (status !== 'pending') {
-      // Independence first, from the row itself: the person who raised the flag cannot judge the
-      // appeal against it, and nobody decides an appeal about themselves.
-      const f = rows(await db.execute(sql`
-        SELECT f.flagged_by_user_id::text AS raised_by, e.user_id::text AS subject_user
-          FROM hr_employee_flags f LEFT JOIN hr_employees e ON e.id = f.employee_id
-         WHERE f.id = ${flagId}::uuid LIMIT 1`))[0];
-      if (!f) return { ok: false, error: 'That flag no longer exists, so nothing was decided.' };
+    // The row first: its current outcome decides which rules apply, and its people decide who may
+    // apply them.
+    const f = rows(await db.execute(sql`
+      SELECT f.flagged_by_user_id::text AS raised_by, e.user_id::text AS subject_user,
+             COALESCE(f.appeal_status, '') AS current_status, f.is_escalation,
+             ${deciderOk ? sql`EXISTS (SELECT 1 FROM hr_employee_flags s
+                 WHERE s.employee_id = f.employee_id AND s.level = 1 AND s.id <> f.id AND s.created_at <= f.created_at
+                   AND COALESCE(s.appeal_status, '') <> 'overturned' AND s.flagged_by_user_id = ${deciderId}::uuid)` : sql`false`} AS raised_a_strike
+        FROM hr_employee_flags f LEFT JOIN hr_employees e ON e.id = f.employee_id
+       WHERE f.id = ${flagId}::uuid LIMIT 1`))[0];
+    if (!f) return { ok: false, error: 'That flag no longer exists, so nothing was decided.' };
+    const current = String(f.current_status || '');
+
+    // LODGING AN APPEAL IS OPEN; CHANGING A DECISION IS A DECISION. Marking an undecided flag as
+    // "appeal lodged" needs nobody's independence. But setting a DECIDED appeal back to pending used
+    // to skip every check below, so the person who raised a flag could undo an independent
+    // "overturned" with no reason, and the flag counted as a strike again. Reopening is now held to
+    // the same rules as deciding.
+    const isDecision = status !== 'pending' || (current !== '' && current !== 'pending');
+    if (isDecision) {
+      if (note.length < 15) {
+        return { ok: false, error: 'Give the reason for this decision, in at least 15 characters. An appeal outcome with no rationale on the record cannot be defended to the person it is about.' };
+      }
+      if (!deciderOk) return { ok: false, error: 'We could not confirm who is deciding, so nothing was decided.' };
+      // Independence: the person who raised the flag cannot judge the appeal against it, nobody
+      // decides an appeal about themselves, and for an escalation (which no person raised) nobody
+      // who raised one of the strikes behind it decides the appeal against it.
       if (f.raised_by && f.raised_by === deciderId) return { ok: false, error: 'You raised this flag, so someone else has to decide the appeal against it.' };
       if (f.subject_user && f.subject_user === deciderId) return { ok: false, error: 'This flag is about you, so someone else has to decide the appeal.' };
+      if (f.is_escalation && f.raised_a_strike) return { ok: false, error: 'You raised one of the strikes behind this escalation, so someone else has to decide the appeal against it.' };
     }
+    if (status === current && !note) return { ok: false, error: 'That is already the recorded outcome, so nothing changed.' };
+    // Only if nobody changed it meanwhile; an empty note never wipes the reason already on record.
     const r = rows(await db.execute(sql`
-      UPDATE hr_employee_flags SET appeal_status = ${status}, appeal_notes = ${note.slice(0, 4000) || null}
-      WHERE id = ${flagId}::uuid
+      UPDATE hr_employee_flags SET appeal_status = ${status}, appeal_notes = COALESCE(${note.slice(0, 4000) || null}, appeal_notes)
+      WHERE id = ${flagId}::uuid AND COALESCE(appeal_status, '') = ${current}
       RETURNING id`));
-    if (r.length === 0) return { ok: false, error: 'That flag no longer exists, so nothing was decided.' };
+    if (r.length === 0) return { ok: false, error: 'That flag changed while this page was open, so nothing was decided. Reload it.' };
     // The decision and its reason, under the decider's name. The flag row keeps only the latest
     // outcome; the audit log keeps each one.
     const { logAudit } = await import('@/lib/audit');
-    await logAudit({ userId: deciderId || null, action: 'hr.flag.appeal_decided', entity: 'hr_employee_flag', entityId: flagId,
-      diff: { status, notes: note.slice(0, 1000), decidedBy: decider?.name || null } });
+    await logAudit({ userId: deciderOk ? deciderId : null, action: 'hr.flag.appeal_decided', entity: 'hr_employee_flag', entityId: flagId,
+      diff: { status, previous: current || null, notes: note.slice(0, 1000), decidedBy: decider?.name || null } });
     return { ok: true };
   } catch (e: any) {
     logFail('setAppealStatus', e);
@@ -222,7 +299,11 @@ export interface FlagRow {
   description: string;
   actionTaken: string | null;
   flaggedByName: string | null;
+  /** A person raised it, so it can be a strike. Monitor warnings and the escalation row cannot. */
+  personRaised: boolean;
   isEscalation: boolean;
+  /** On an escalation row, the strikes that still stand behind it; null on every other row. */
+  strikesBehind: number | null;
   appealStatus: AppealStatus | null;
   appealNotes: string | null;
   createdAt: string;
@@ -243,6 +324,8 @@ export async function recentFlags(limit = 100): Promise<FlagsResult> {
     const r = rows(await db.execute(sql`
       SELECT f.id, f.employee_id, f.level, f.breach_type, f.description, f.action_taken,
         f.flagged_by_name, f.is_escalation, f.appeal_status, f.appeal_notes, f.created_at,
+        ${personRaised('f')} AS person_raised,
+        CASE WHEN f.is_escalation THEN ${strikesBehind('f')} END AS strikes_behind,
         e.full_name AS employee_name, e.email AS employee_email
       FROM hr_employee_flags f
       LEFT JOIN hr_employees e ON e.id = f.employee_id
@@ -267,7 +350,9 @@ export async function recentFlags(limit = 100): Promise<FlagsResult> {
           description: String(x.description || ''),
           actionTaken: x.action_taken || null,
           flaggedByName: x.flagged_by_name || null,
+          personRaised: !!x.person_raised,
           isEscalation: !!x.is_escalation,
+          strikesBehind: x.strikes_behind === null || x.strikes_behind === undefined ? null : Number(x.strikes_behind),
           appealStatus: (APPEAL_STATUSES as readonly string[]).includes(appeal) ? (appeal as AppealStatus) : null,
           appealNotes: x.appeal_notes || null,
           createdAt: String(x.created_at),

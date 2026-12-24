@@ -135,6 +135,11 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // so /admin/setup listed them as "this button cannot make them" and the only way to create them was
   // a hand-run psql. db/horizon-governance-schema.sql is the same DDL and still works by hand.
   { name: 'horizon-governance', run: async () => (await import('@/lib/horizon/governance/schema')).ensureGovernanceSchema() },
+  // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
+  // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
+  // carries them. Without legal_access_log no access can be logged, so the held-records page refuses
+  // every read: correct, but it had no way to be put right from the console.
+  { name: 'legal-hold', run: async () => (await import('@/lib/legal-hold')).ensureLegalHoldSchema() },
   // These two have no exported ensure; a harmless READ triggers the same internal bootstrap.
   { name: 'error-log', run: async () => (await import('@/lib/logger')).recentErrors(1) },
   { name: 'job-queue', run: async () => (await import('@/lib/job-queue')).claimBatch(0) },
