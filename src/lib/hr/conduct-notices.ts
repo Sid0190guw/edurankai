@@ -376,6 +376,9 @@ export async function withdrawNotice(id: string, reason: string, by: { id: strin
   if (!got.ok) return got;
   const n = got.value;
   if (!n || n.status === 'withdrawn') return { ok: false, error: 'That notice is already withdrawn, or could not be found.' };
+  // NOBODY WITHDRAWS A NOTICE ABOUT THEMSELVES. decideAppeal() refuses the person a notice is about,
+  // and withdrawing marks the flag overturned, the same result, so it is refused here too.
+  if (n.employeeUserId && n.employeeUserId === by.id) return { ok: false, error: 'This notice is about you, so somebody else has to withdraw it.' };
   try {
     const r = rows(await db.execute(sql`
       UPDATE hr_conduct_notices SET status = 'withdrawn', withdrawn_reason = ${because}, withdrawn_by_name = ${by.name.slice(0, 200)}, withdrawn_at = NOW()

@@ -47,6 +47,7 @@ import {
   type PerfViewer,
 } from '@/lib/performance-scope';
 import { isResponsibleFor } from '@/lib/org-graph';
+import { personRaised } from '@/lib/hr-flags';
 import { timelineFor, type HrEvent } from '@/lib/hr-events';
 import { readyState, type MtiSchemaState } from './schema';
 import {
@@ -629,7 +630,11 @@ export async function factsFor(
           WHERE f.employee_id = ${employeeId}::uuid
             AND f.level = 1
             -- A note overturned on appeal, or withdrawn (which marks it overturned), no longer stands.
-            AND COALESCE(f.appeal_status, '') <> 'overturned') AS informal_notes,
+            AND COALESCE(f.appeal_status, '') <> 'overturned'
+            -- A note a PERSON wrote. The attendance monitors' warnings say of themselves that they are
+            -- not a finding; counting them here showed managers "conduct notes held by HR" that no
+            -- one in HR had written.
+            AND ${personRaised('f')}) AS informal_notes,
         (SELECT COUNT(*)::int FROM hr_feedback fb
           WHERE fb.subject_employee_id = ${employeeId}::uuid
             AND fb.theme = 'strength' AND fb.visible_to_manager) AS strength_notes,

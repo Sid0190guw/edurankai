@@ -559,8 +559,9 @@ function behaviourSignals(f: TeamMemberFacts, now: string): ManagerSignal[] {
       direction: 'attention',
       evidenceStrength: 'stated',
       inputs: [{ label: 'Informal conduct notes on record', value: String(b.informalConductNotes), source: 'hr_employee_flags:count_only' }],
-      processing: 'Count of level-1 hr_employee_flags rows. No description, breach type, action or date '
-        + 'is read, and levels 2 and 3 are excluded from the query entirely.',
+      processing: 'Count of level-1 hr_employee_flags rows that a person raised and that still stand. '
+        + 'Attendance-monitor warnings and anything overturned or withdrawn are not counted. No description, '
+        + 'breach type, action or date is read, and levels 2 and 3 are excluded from the query entirely.',
       output: String(b.informalConductNotes) + ' on record',
       evidence: [{ label: 'Informal notes held by HR', kind: 'aggregate', count: b.informalConductNotes }],
       confidence: COUNT_CONFIDENCE,
