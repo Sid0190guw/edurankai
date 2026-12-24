@@ -9,6 +9,7 @@ import AdminLayout from '@/layouts/AdminLayout.astro';
 import {
   canAccessHeldRecords, openMatter, closeMatter, listMatters,
   accessLogForMatter, disclosureText, DISCLOSURE_VERSION,
+  resolveSubjects, subjectLabels, matterSubjects,
 } from '@/lib/legal-hold';
 import { logAudit } from '@/lib/audit';
 
@@ -18,19 +19,33 @@ if (!canAccessHeldRecords(user as any)) return Astro.redirect('/admin');
 
 let msg = '';
 let err = '';
+// What was typed, kept when the matter was refused, so a typo in one email does not cost the reason.
+let keptForm = { title: '', reason: '', subjects: '' };
 
 if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
   const action = String(fd.get('_action') || '');
   try {
     if (action === 'open') {
-      const r = await openMatter({
-        title: String(fd.get('title') || ''),
-        reason: String(fd.get('reason') || ''),
-        openedBy: user.id,
-        subjectUserIds: String(fd.get('subjects') || '').split(',').map((s) => s.trim()).filter(Boolean),
-      });
-      if (r.ok) msg = `Matter ${r.reference} opened.`; else err = r.error || 'Could not open.';
+      // THE PEOPLE ARE CHECKED BEFORE THE MATTER EXISTS. Each entry must be an account email or an
+      // account id, and at least one is required; a matter's scope cannot be changed once opened.
+      const people = await resolveSubjects(String(fd.get('subjects') || ''));
+      if (!people.ok) {
+        err = people.error;
+        keptForm = { title: String(fd.get('title') || ''), reason: String(fd.get('reason') || ''), subjects: String(fd.get('subjects') || '') };
+      } else {
+        const r = await openMatter({
+          title: String(fd.get('title') || ''),
+          reason: String(fd.get('reason') || ''),
+          openedBy: user.id,
+          subjectUserIds: people.ids,
+        });
+        if (r.ok) msg = `Matter ${r.reference} opened.`;
+        else {
+          err = r.error || 'Could not open.';
+          keptForm = { title: String(fd.get('title') || ''), reason: String(fd.get('reason') || ''), subjects: String(fd.get('subjects') || '') };
+        }
+      }
     } else if (action === 'close') {
       await closeMatter(String(fd.get('id') || ''), user.id);
       msg = 'Matter closed. No further access can be logged against it.';
@@ -48,6 +63,12 @@ const closedResult = await listMatters('closed');
 const open = openResult.ok ? openResult.rows : [];
 const closed = closedResult.ok ? closedResult.rows : [];
 const mattersError = openResult.ok ? (closedResult.ok ? null : closedResult.reason) : openResult.reason;
+
+// WHO EACH OPEN MATTER COVERS, by name. The console never showed a matter's people, so a matter
+// that named nobody, or the wrong person, looked like every other one until an access was refused.
+const labelsResult = await subjectLabels(open.flatMap((m) => matterSubjects(m.subjectUserIds)));
+const labelOf = new Map((labelsResult.ok ? labelsResult.rows : []).map((r) => [r.id, r.label]));
+const namesFor = (m: any): string => matterSubjects(m.subjectUserIds).map((id) => labelOf.get(id) || id).join(', ');
 
 const selectedId = String(Astro.url.searchParams.get('matter') || '');
 const accessResult = selectedId ? await accessLogForMatter(selectedId) : null;
@@ -86,15 +107,20 @@ const when = (s: string) => { try { return new Date(s).toLocaleString('en-IN', {
       <form method="POST" style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
         <input type="hidden" name="_action" value="open" />
         <label style="font-size:11px;color:#8a8a94;">Title
-          <input name="title" required maxlength="200" placeholder="e.g. Harassment complaint HR-118" style={inp} />
+          <input name="title" required maxlength="200" placeholder="e.g. Harassment complaint HR-118" style={inp} value={keptForm.title} />
         </label>
         <label style="font-size:11px;color:#8a8a94;">Reason &mdash; at least 20 characters, specific
           <textarea name="reason" required rows="3" minlength="20" maxlength="4000"
-            placeholder="What happened, who raised it, when, and what you need to establish." style={inp}></textarea>
+            placeholder="What happened, who raised it, when, and what you need to establish." style={inp}>{keptForm.reason}</textarea>
         </label>
-        <label style="font-size:11px;color:#8a8a94;">Subject user IDs (comma separated, optional)
-          <input name="subjects" style={inp} placeholder="Leave blank if not yet known" />
+        <label style="font-size:11px;color:#8a8a94;">People this matter concerns &mdash; account email or user ID, at least one
+          <input name="subjects" required style={inp} value={keptForm.subjects} placeholder="name@edurankai.in, another@edurankai.in" />
         </label>
+        <p style="font-size:11px;color:#8a8a94;margin:0;line-height:1.55;">
+          Only conversations involving these people can be read under the matter, and each is checked
+          against a real account before the matter opens. The list cannot be changed later: to cover
+          someone else, open a new matter with its own reason.
+        </p>
         <button type="submit" style="background:#FF4F00;border:0;color:#fff;font-weight:700;font-size:12.5px;padding:9px 16px;border-radius:6px;cursor:pointer;align-self:flex-start;">Open matter</button>
       </form>
     </details>
@@ -131,6 +157,11 @@ const when = (s: string) => { try { return new Date(s).toLocaleString('en-IN', {
               <span style="font-family:'Geist Mono',monospace;color:#FF4F00;">{m.reference}</span> &nbsp;{m.title}
             </p>
             <p style="font-size:11.5px;color:#8a8a94;margin:3px 0 0;">Opened {when(m.openedAt)}</p>
+            {matterSubjects(m.subjectUserIds).length > 0 ? (
+              <p style="font-size:11.5px;color:#a0a0a8;margin:3px 0 0;">Covers: {namesFor(m)}</p>
+            ) : (
+              <p style="font-size:11.5px;color:#fbbf24;margin:3px 0 0;">Names nobody, so nothing can be read under it. Close it and open a matter that names the people it concerns.</p>
+            )}
             <p style="font-size:12px;color:#a0a0a8;margin:8px 0 0;line-height:1.55;">{m.reason}</p>
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;">
@@ -150,13 +181,19 @@ const when = (s: string) => { try { return new Date(s).toLocaleString('en-IN', {
     {selectedId && (
       <>
         <h2 style="font-family:'Fraunces',serif;font-size:17px;margin:20px 0 8px;">Access log</h2>
-        {accesses.length === 0 ? (
+        {accessError ? (
+          <div style="border:1px solid #7f1d1d;background:rgba(127,29,29,0.2);border-radius:12px;padding:14px;">
+            <p style="font-size:12.5px;color:#fca5a5;margin:0 0 6px;font-weight:700;">The access log could not be read.</p>
+            <p style="font-size:12px;color:#d4d4d8;margin:0;line-height:1.6;">This is not a statement that nothing was accessed under this matter.</p>
+            <p style="font-size:11.5px;color:#8a8a94;margin:8px 0 0;font-family:'Geist Mono',monospace;word-break:break-word;">{accessError}</p>
+          </div>
+        ) : accesses.length === 0 ? (
           <div style={card}><p style="font-size:12.5px;color:#8a8a94;margin:0;">Nothing has been accessed under this matter yet.</p></div>
         ) : (
           <div style="border:1px solid #2a2a30;border-radius:12px;overflow:hidden;">
             <table style="width:100%;border-collapse:collapse;font-size:12px;">
               <thead><tr style="background:#12121a;">
-                {['When', 'Who looked', 'Source', 'Items', 'Justification'].map((h) => (
+                {['When', 'Who looked', 'Whose records', 'Source', 'Items', 'Justification'].map((h) => (
                   <th style="text-align:left;padding:8px 10px;font-size:9.5px;text-transform:uppercase;letter-spacing:0.08em;color:#8a8a94;font-weight:700;">{h}</th>
                 ))}
               </tr></thead>
@@ -165,6 +202,7 @@ const when = (s: string) => { try { return new Date(s).toLocaleString('en-IN', {
                   <tr style="border-top:1px solid #1a1a22;">
                     <td style="padding:7px 10px;color:#8a8a94;white-space:nowrap;">{when(a.createdAt)}</td>
                     <td style="padding:7px 10px;color:#e8e8ee;">{a.accessedByName || a.accessedBy}</td>
+                    <td style="padding:7px 10px;color:#a0a0a8;">{a.subjectName || a.subjectUserId || 'Not recorded'}</td>
                     <td style="padding:7px 10px;color:#a0a0a8;">{a.sourceKind}</td>
                     <td style="padding:7px 10px;color:#a0a0a8;font-family:monospace;">{a.itemCount}</td>
                     <td style="padding:7px 10px;color:#a0a0a8;">{a.justification}</td>

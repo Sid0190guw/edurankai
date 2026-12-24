@@ -10,10 +10,17 @@
 // Only a count is taken first, so the log records the real extent of what is about to be shown.
 //
 // A MATTER REACHES ONLY THE PEOPLE IT NAMES. The conversations listed are those that involve a
-// person the matter names, a conversation outside that set cannot be opened, and the access is
-// logged against each named person it reads, so each of them finds it in their own history.
+// person the matter names, the list names only those people (everybody else in a conversation is a
+// count), and a conversation outside that set cannot be opened. Each access is logged against every
+// person whose records it shows: the named people for the list, and for one opened conversation the
+// named members plus every sender whose messages it shows, named in the matter or not. Each of them
+// finds it in their own history.
 // A log written after the fact is a log that can be skipped by whatever failed in between — the
 // only version that holds anyone to account is the one written first.
+//
+// A READ THAT FAILS AFTER THE LOG IS NOT AN EMPTY RESULT. The log says what was about to be shown;
+// if the read then fails, or returns nothing although the count before it found something, the page
+// says the records could not be read. It never prints "no conversations" or "no messages" for that.
 //
 // WHAT THIS CANNOT PRODUCE. Portal direct messages are end-to-end encrypted with no key escrow, so
 // message CONTENT is unrecoverable — permanently, for everyone, including the founder. This page
@@ -31,11 +38,16 @@ const user = Astro.locals.user!;
 if (!canAccessHeldRecords(user as any)) return Astro.redirect('/admin');
 
 const MIN_REASON = 20;
+/** The most conversations one listing shows. */
+const LIST_LIMIT = 100;
 
 let err = '';
 let granted = false;
 let threads: any[] = [];
 let messages: any[] = [];
+// Set when the access was logged but the records could not be read, or came back empty although
+// the count taken before them was not. Rendered instead of any empty state.
+let readError = '';
 let openedThreadId = '';
 let usedMatter = '';
 let usedReason = '';
@@ -76,19 +88,24 @@ if (Astro.request.method === 'POST') {
     // Count what is about to be disclosed BEFORE disclosing it, so the log records the real extent.
     // Counting reads no conversation; the conversations are read only after the log is written.
     const thread = openedThreadId ? await threadScope(openedThreadId, named) : null;
-    const total = openedThreadId ? null : await countHeldThreads(named);
-    if (openedThreadId && thread === null || !openedThreadId && total === null) {
+    const counted = openedThreadId ? null : await countHeldThreads(named);
+    if (openedThreadId && thread === null || !openedThreadId && counted === null) {
       err = 'The extent of this access could not be checked, so it was not permitted. Try again.';
     } else if (thread && !thread.subjects.length) {
       err = 'That conversation does not involve anyone this matter names, so it cannot be opened under it.';
     } else {
+      // The list shows at most LIST_LIMIT conversations, so nobody's row claims more than that.
+      const bySubject: Record<string, number> = {};
+      if (counted) for (const id of named) bySubject[id] = Math.min(counted.bySubject[id] || 0, LIST_LIMIT);
+      const expected = thread ? thread.messages : Math.min(counted ? counted.total : 0, LIST_LIMIT);
       const res = await logAccess({
         matterId,
         accessedBy: user.id,
-        subjectUserIds: thread ? thread.subjects : named,
+        subjectUserIds: thread ? thread.people : named,
         sourceKind: openedThreadId ? 'dm' : 'group',
         sourceId: openedThreadId || null,
-        itemCount: thread ? thread.messages : Math.min(total || 0, 100),
+        itemCount: expected,
+        itemCountBySubject: thread ? undefined : bySubject,
         justification,
         ip: (Astro.clientAddress || '').toString().slice(0, 64) || null,
       });
@@ -100,12 +117,25 @@ if (Astro.request.method === 'POST') {
         granted = true;
         usedMatter = matterId;
         usedReason = justification;
-        if (openedThreadId) messages = await heldThreadMessages(openedThreadId);
-        else threads = await listHeldThreads({ subjectUserIds: named, limit: 100 });
+        const read = openedThreadId
+          ? await heldThreadMessages(openedThreadId)
+          : await listHeldThreads({ subjectUserIds: named, limit: LIST_LIMIT });
+        const got = read.ok ? read.rows.length : 0;
+        if (!read.ok) {
+          readError = 'The access was recorded, but the records could not be read just now, so nothing is shown. '
+            + 'This is a fault, not an empty result. Try again; the log keeps this attempt. (' + read.reason + ')';
+        } else if (got === 0 && expected > 0) {
+          readError = 'The count taken before this access found ' + expected + (openedThreadId ? ' messages' : ' conversations')
+            + ', but the read returned none. Treat this as a failed read, not as an empty result, and try again.';
+        } else if (openedThreadId) messages = read.rows;
+        else threads = read.rows;
+        // A SECOND RECORD, IN THE GENERAL AUDIT TRAIL. This call passed `detail`, which logAudit has
+        // no field for, and no `entity`, which audit_log requires, so every insert failed and no
+        // legal_hold.read entry ever existed. legal_access_log above is the record that gates access.
         await logAudit({
-          userId: user.id, action: 'legal_hold.read',
-          detail: `matter=${matterId} thread=${openedThreadId || 'index'} items=${openedThreadId ? messages.length : threads.length}`,
-        } as any).catch(() => {});
+          userId: user.id, action: 'legal_hold.read', entity: 'legal_matter', entityId: matterId,
+          diff: { thread: openedThreadId || null, expected, shown: got, people: thread ? thread.people.length : named.length, readFailed: !read.ok },
+        });
       }
     }
   }
@@ -179,12 +209,16 @@ const fmt = (s: string | null) => (s ? new Date(s).toLocaleString('en-GB', { dat
       </div>
     )}
 
-    {granted && !openedThreadId && (
+    {granted && readError && (
+      <div style="background:#2a1215;border:1px solid #5b1d24;color:#fca5a5;padding:11px 14px;border-radius:10px;font-size:12.5px;margin-bottom:16px;line-height:1.6;">{readError}</div>
+    )}
+
+    {granted && !readError && !openedThreadId && (
       <div style="background:#0f0f14;border:1px solid #1a1a1f;border-radius:12px;overflow:hidden;">
         <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
           <div style="min-width:680px;">
             <div style="background:#15151a;border-bottom:1px solid #1a1a1f;padding:10px 14px;display:grid;grid-template-columns:1.6fr 1fr 90px 1.1fr 110px;gap:10px;font-size:10px;color:#8a8a94;text-transform:uppercase;font-family:'Geist Mono',monospace;letter-spacing:0.08em;font-weight:700;">
-              <div>Participants</div><div>Kind</div><div>Messages</div><div>Last activity</div><div></div>
+              <div>Named in the matter</div><div>Kind</div><div>Messages</div><div>Last activity</div><div></div>
             </div>
             {threads.length === 0 && (
               <p style="padding:14px;font-size:12.5px;color:#8a8a94;margin:0;">No conversations involving the people this matter names were found.</p>
@@ -194,7 +228,7 @@ const fmt = (s: string | null) => (s ? new Date(s).toLocaleString('en-GB', { dat
                 <input type="hidden" name="matter_id" value={usedMatter} />
                 <input type="hidden" name="justification" value={usedReason} />
                 <input type="hidden" name="thread_id" value={t.id} />
-                <div style="font-size:12.5px;color:#fff;">{t.participants.length ? t.participants.join(', ') : 'Unknown'}</div>
+                <div style="font-size:12.5px;color:#fff;">{t.participants.length ? t.participants.join(', ') : 'Unknown'}{t.otherParticipants ? ' and ' + t.otherParticipants + (t.otherParticipants === 1 ? ' other' : ' others') : ''}</div>
                 <div style="font-size:11.5px;color:#9aa6b6;">{t.title || t.kind}</div>
                 <div style="font-size:11.5px;color:#9aa6b6;font-family:'Geist Mono',monospace;">{t.messageCount}</div>
                 <div style="font-size:11px;color:#8a8a94;font-family:'Geist Mono',monospace;">{fmt(t.lastAt)}</div>
@@ -206,7 +240,7 @@ const fmt = (s: string | null) => (s ? new Date(s).toLocaleString('en-GB', { dat
       </div>
     )}
 
-    {granted && openedThreadId && (
+    {granted && !readError && openedThreadId && (
       <div style="background:#0f0f14;border:1px solid #1a1a1f;border-radius:12px;overflow:hidden;">
         <div style="overflow-x:auto;-webkit-overflow-scrolling:touch;">
           <div style="min-width:620px;">
