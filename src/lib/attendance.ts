@@ -565,7 +565,7 @@ export interface Shift {
   note: string | null;
 }
 
-function parseWorkingDays(raw: unknown): number[] {
+export function parseWorkingDays(raw: unknown): number[] {
   return String(raw || '')
     .split(',')
     .map((s) => Number(String(s).trim()))

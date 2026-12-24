@@ -10,7 +10,8 @@
 // Getting this wrong suspends a real person who did nothing wrong, and the wrong version is the one
 // that is easier to write. So a day counts against somebody ONLY when all of these hold:
 //
-//   - it is a WORKING day for them: not a weekend, not a holiday on their calendar;
+//   - it is a WORKING day for them: a day of the shift they were rostered on that day (Monday to
+//     Friday when nobody is rostered), and not a holiday on their calendar;
 //   - it is on or after their joining date, and before today (today is still in progress);
 //   - hr_attendance holds no record of presence for it — no row at all, or a row saying 'absent';
 //   - they were not on approved leave, working from home, or otherwise accounted for.
@@ -67,6 +68,9 @@ import { withDbTimeout } from '@/lib/db-timeout';
 // sequential scan; `department_id = $1` is an index lookup. idIn also emits `IN (…)` rather than
 // `= ANY(${array})`, which this driver renders as a row constructor and Postgres rejects.
 import { idEq, idIn } from '@/lib/workforce/scale';
+// The same weekday numbering and the same working_days parser the attendance module uses for
+// shiftOn(), so this rule and the timesheet cannot disagree about which days a shift works.
+import { isoWeekday, parseWorkingDays } from '@/lib/attendance';
 
 // -------------------------------------------------------------------------------------------------
 // CONSTANTS FIRST. `const` is not hoisted, and a binding under its first reader has taken pages down.
@@ -83,6 +87,19 @@ export const WARN_AT_DAYS: readonly number[] = Object.freeze([5, 7]);
 
 /** hr_attendance.status values that mean the day IS accounted for. Absence is the absence of these. */
 const ACCOUNTED_FOR: readonly string[] = Object.freeze(['present', 'wfh', 'on_leave', 'holiday']);
+
+/**
+ * Working days for somebody nobody has rostered: Monday to Friday, as ISO weekday numbers
+ * (1 = Monday .. 7 = Sunday). It is also what a new shift defaults to (hr_shifts.working_days).
+ */
+export const DEFAULT_WORKING_DAYS: readonly number[] = Object.freeze([1, 2, 3, 4, 5]);
+
+/** One roster row, reduced to what the day-walk needs. `to` is inclusive; null means still open. */
+export interface RosterSpan {
+  from: string;
+  to: string | null;
+  workingDays: readonly number[];
+}
 
 /**
  * How far back anything here reads, and how far back the day-walk counts.
@@ -203,11 +220,69 @@ export function ensureLapseSchema(): Promise<void> {
  * the sweep that raises the flag cannot arrive at different answers about the same week — which
  * they could have, silently, while the counting lived inside the per-person read.
  */
+/**
+ * The working days that applied to somebody ON ONE DATE.
+ *
+ * A person's weekly rest is the shift they were rostered on that day, not Saturday and Sunday for
+ * everybody: somebody on a Tuesday-to-Saturday shift is not absent on a Monday, and counting them as
+ * absent is how this rule would pause a person who did nothing wrong. Roster rows run from one date
+ * to another, inclusive, so somebody moved between shifts is judged by the shift in force on each
+ * day. The choice matches shiftOn() in attendance.ts: the latest effective_from that covers the
+ * date wins, and a row closed to the day before its own start covers no day at all.
+ *
+ * Nobody rostered on that date: Monday to Friday, which is what this rule assumed for everybody
+ * before rosters were read. A shift whose working days cannot be read names no working day, so
+ * nobody is counted absent against it.
+ */
+export function workingDaysOn(dateIso: string, spans: readonly RosterSpan[]): readonly number[] {
+  let best: RosterSpan | null = null;
+  for (const s of spans) {
+    if (s.from > dateIso) continue;
+    if (s.to !== null && s.to < dateIso) continue;
+    if (!best || s.from > best.from) best = s;
+  }
+  return best ? best.workingDays : DEFAULT_WORKING_DAYS;
+}
+
+/**
+ * Every roster row for these people that overlaps the read window, grouped by employee.
+ *
+ * hr_roster_assignments and hr_shifts are created by the same ensureAttendanceSchema() batch as
+ * hr_holidays, which this module already reads, so reading them adds no table the rule did not
+ * already depend on. A failed read throws like every other read here: an assessment that cannot see
+ * somebody's roster must not fall back to guessing their weekly rest.
+ */
+async function rosterSpansFor(ids: readonly string[], label: string): Promise<Map<string, RosterSpan[]>> {
+  const out = new Map<string, RosterSpan[]>();
+  if (!ids.length) return out;
+  for (const r of rowsOf(await withDbTimeout(db.execute(sql`
+    SELECT r.employee_id::text AS employee_id,
+           to_char(r.effective_from, 'YYYY-MM-DD') AS f,
+           to_char(r.effective_to, 'YYYY-MM-DD') AS t,
+           s.working_days
+      FROM hr_roster_assignments r
+      JOIN hr_shifts s ON s.id = r.shift_id
+     WHERE ${idIn(sql`r.employee_id`, ids)}
+       AND (r.effective_to IS NULL OR r.effective_to >= CURRENT_DATE - INTERVAL '120 days')`),
+    label, LAPSE_DB_MS))) {
+    const id = String((r as any).employee_id);
+    const list = out.get(id) || [];
+    list.push({
+      from: String((r as any).f),
+      to: (r as any).t ? String((r as any).t) : null,
+      workingDays: parseWorkingDays((r as any).working_days),
+    });
+    out.set(id, list);
+  }
+  return out;
+}
+
 function walkBack(
   employeeId: string,
   emp: { date_of_joining?: any },
   accounted: Set<string>,
   holidays: Set<string>,
+  spans: readonly RosterSpan[],
   threshold: number,
 ): LapseAssessment {
   const joined = emp?.date_of_joining ? new Date(String(emp.date_of_joining)) : null;
@@ -222,9 +297,9 @@ function walkBack(
     if (joined && d < joined) break;                    // before they started is not absence
 
     const iso = d.toISOString().slice(0, 10);
-    const dow = d.getUTCDay();
-    if (dow === 0 || dow === 6) continue;               // not a working day
-    if (holidays.has(iso)) continue;                    // not a working day
+    // Not a working day FOR THEM: their rostered weekly rest first, then their holiday calendar.
+    if (!workingDaysOn(iso, spans).includes(isoWeekday(iso) || 0)) continue;
+    if (holidays.has(iso)) continue;
     if (accounted.has(iso)) break;                      // the streak ends here
 
     dates.push(iso);
@@ -297,7 +372,9 @@ export async function assessEmployee(
       'hr-sweep.assessEmployee.holidays', LAPSE_DB_MS))
       .map((r: any) => String(r.d)));
 
-  return walkBack(employeeId, emp, accounted, holidays, threshold);
+  const spans = (await rosterSpansFor([employeeId], 'hr-sweep.assessEmployee.roster')).get(employeeId) || [];
+
+  return walkBack(employeeId, emp, accounted, holidays, spans, threshold);
 }
 
 /**
@@ -746,6 +823,9 @@ export async function assessAll(
         set.add(String((a as any).d));
       }
 
+      // Each person's roster across the window, in one read for the whole chunk.
+      const rosterBy = await rosterSpansFor(chunk, 'hr-sweep.assessAll.roster');
+
       for (const emp of emps) {
         const id = String((emp as any).id);
         const empty: LapseAssessment = { employeeId: id, days: 0, state: 'clear', dates: [], skipped: null, threshold };
@@ -755,7 +835,7 @@ export async function assessAll(
           continue;
         }
         const dept = (emp as any).department_id ? String((emp as any).department_id) : '';
-        byId.set(id, walkBack(id, emp as any, accountedBy.get(id) || new Set<string>(), holidaysFor(dept), threshold));
+        byId.set(id, walkBack(id, emp as any, accountedBy.get(id) || new Set<string>(), holidaysFor(dept), rosterBy.get(id) || [], threshold));
       }
     }
 
