@@ -82,6 +82,7 @@ import { logAudit } from '@/lib/audit';
 import {
   isoDate, parseIso, weekStartOf, weekEndOf, weekLabel, requiredWeeklyHours,
 } from '@/lib/credit-week';
+import { civilToday } from '@/lib/page-safety';
 import { STATUTORY } from '@/lib/engagement-policy';
 import { leaveType, ensureLeaveSchema } from '@/lib/hr-leave';
 import { startWorkflow, getInstance, decideStep, cancelWorkflow, instanceForRecord } from '@/lib/workflow';
@@ -786,7 +787,9 @@ export async function proposeSchedule(input: ProposeInput): Promise<ProposeResul
   if (!ws) return { ok: false, error: 'That week could not be read.' };
   // The screen offers this week and later only (plannableWeeks); a request built by hand is held to
   // the same rule here, because a plan for a week already over is a claim about work already done.
-  const thisWeek = weekStartOf(isoDate(new Date()));
+  // "This week" is the India week. The UTC date kept the week that had just ended in India open until
+  // 05:30 every Monday.
+  const thisWeek = weekStartOf(civilToday());
   if (thisWeek && ws < thisWeek) {
     return { ok: false, error: 'A schedule is a plan, so it can be proposed for this week or a later one, not for a week that has already passed.' };
   }

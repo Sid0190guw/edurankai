@@ -199,43 +199,69 @@ export const GET: APIRoute = async ({ request, locals }) => {
   let cursor: string | null = null;
   let written = 0;
 
+  // A bulk download of personal data is recorded as an administrative action, after the gate.
+  // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
+  //
+  // TWO ROWS, BECAUSE THE BODY IS WRITTEN AFTER THIS HANDLER RETURNS. The first is written here,
+  // before the stream exists, and says only that the export STARTED, with the filter and the cap. A
+  // single row written at this point used to read as a finished export even when the stream failed
+  // part-way. The second is written by the stream once it stops, with the rows it actually wrote and
+  // how it ended. A started row with no second row is an export that never reached its end.
+  const { logAudit } = await import('@/lib/audit');
+  const actor = (locals as any)?.user?.id ?? null;
+  await logAudit({ userId: actor, action: 'export.mail_product_contacts', entity: 'mail_contacts', diff: { state: 'started', cap, filter } });
+
   const stream = new ReadableStream({
     async start(controller) {
+      let state: 'complete' | 'truncated' | 'failed' = 'complete';
       // A BOM, so a spreadsheet opens UTF-8 names correctly instead of mangling every non-ASCII one.
       controller.enqueue(encoder.encode('﻿' + ['email', 'first_name', 'last_name', 'status', 'tags', 'source', 'created_at'].join(',') + '\n'));
       try {
         // Bounded loop: pages of 500 until the cursor runs out or the cap is reached. There is no
         // path here that holds the whole result set.
+        let leftOver = false;
         for (;;) {
           const page = await listContacts({ ...filter, cursor, limit: 500 });
           for (const c of page.rows) {
+            // Checked before the write, so a row left in the last page is seen. Checked after it, a
+            // cap that fell inside the last page dropped the rest of that page with no note at all.
+            if (written >= cap) { leftOver = true; break; }
             controller.enqueue(encoder.encode([
               csvCell(c.email), csvCell(c.first_name), csvCell(c.last_name), csvCell(c.status),
               csvCell((c.tags || []).join(' ')), csvCell(c.source), csvCell(c.created_at),
             ].join(',') + '\n'));
             written++;
-            if (written >= cap) break;
           }
           cursor = page.nextCursor;
-          if (!cursor || written >= cap) break;
+          if (!cursor || leftOver || written >= cap) break;
         }
         // The cap is DECLARED IN THE FILE, not silently applied. A truncated export that looks
         // complete is the export somebody reconciles against and cannot explain.
-        if (written >= cap && cursor) {
+        if (leftOver || (written >= cap && cursor)) {
+          state = 'truncated';
           controller.enqueue(encoder.encode(`# This export stopped at the ${cap.toLocaleString('en-IN')}-row limit and is INCOMPLETE. Narrow the filter and export again.\n`));
         }
       } catch (e: any) {
+        state = 'failed';
         console.error('[api/mail/product/contacts-io] export failed:', reasonOf(e));
-        controller.enqueue(encoder.encode('# The export FAILED part-way and this file is incomplete: ' + reasonOf(e).replace(/[\r\n]+/g, ' ') + '\n'));
+        try {
+          controller.enqueue(encoder.encode('# The export FAILED part-way and this file is incomplete: ' + reasonOf(e).replace(/[\r\n]+/g, ' ') + '\n'));
+        } catch (e2: any) {
+          // The reader has gone (an abandoned download closes the stream), so the warning has no
+          // file to go into. Said here instead, and the row below still records how far it got.
+          console.error('[api/mail/product/contacts-io] could not mark the file incomplete:', reasonOf(e2));
+        }
       }
-      controller.close();
+      await logAudit({ userId: actor, action: 'export.mail_product_contacts', entity: 'mail_contacts', diff: { state, rows: written, cap, filter } });
+      try {
+        controller.close();
+      } catch (e: any) {
+        console.error('[api/mail/product/contacts-io] close:', reasonOf(e));
+      }
     },
   });
 
   const stamp = new Date().toISOString().slice(0, 10);
-  // A bulk download of personal data is recorded as an administrative action, after the gate.
-  // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
-  await (await import('@/lib/audit')).logAudit({ userId: (locals as any)?.user?.id ?? null, action: 'export.mail_product_contacts', entity: 'mail_contacts' });
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',

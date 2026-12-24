@@ -144,6 +144,13 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 export const CLOSED_STATUSES: TaskStatus[] = ['completed', 'cancelled', 'archived'];
 
 /**
+ * Handed in and waiting on a reviewer. Still open, so still outstanding work, but never the assignee's
+ * lateness: the wait is the reviewer's. IS_OVERDUE and isOverdueForAssignee() both read this list, so
+ * a count made in SQL and a count made in code cannot disagree about who is late.
+ */
+export const WITH_REVIEWER_STATUSES: TaskStatus[] = ['under_review', 'approved'];
+
+/**
  * The old names, mapped once. 'open' meant "given out, not started" — that is `assigned`. 'done'
  * meant "finished" — that is `completed`. Any other string in the column (there should be none) is
  * read as `assigned`, which is the safe direction: it keeps the task visible and outstanding rather
@@ -799,11 +806,27 @@ const CANON: SQL = sql`(CASE
     ELSE 'assigned' END)`;
 
 /** Late, and still owed BY THE ASSIGNEE. Closed statuses are never late — there is nothing left to be
-    late for. Work handed in and waiting on a reviewer (under_review, approved) is not late either:
+    late for. Work handed in and waiting on a reviewer (WITH_REVIEWER_STATUSES) is not late either:
     the wait is the reviewer's, and counting it would show a reviewer's delay as the employee's. */
 const IS_OVERDUE: SQL = sql`(t.due_on IS NOT NULL AND t.due_on < CURRENT_DATE
     AND ${CANON} NOT IN (${statusList(CLOSED_STATUSES)})
-    AND ${CANON} NOT IN ('under_review', 'approved'))`;
+    AND ${CANON} NOT IN (${statusList(WITH_REVIEWER_STATUSES)}))`;
+
+/**
+ * IS_OVERDUE for a row already in hand, for code that counts in JavaScript rather than in SQL. The
+ * same three tests on the same two lists, and the status is read the way CANON reads it, with an
+ * unknown value taken as 'assigned'.
+ *
+ * `todayIso` should be the date CURRENT_DATE gives, which is UTC on this database (see today() in
+ * attendance.ts). Pass the India date instead and this count and the board's disagree for five and a
+ * half hours every night.
+ */
+export function isOverdueForAssignee(status: unknown, dueOnIso: string | null | undefined, todayIso: string): boolean {
+  const due = String(dueOnIso || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || !(due < String(todayIso || ''))) return false;
+  const s = canonicalStatus(status) || 'assigned';
+  return CLOSED_STATUSES.indexOf(s) < 0 && WITH_REVIEWER_STATUSES.indexOf(s) < 0;
+}
 
 /**
  * The assignee, re-derived from the row rather than taken on trust.

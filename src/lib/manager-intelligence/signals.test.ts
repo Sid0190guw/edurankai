@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   MIN_OBSERVATIONS,
   emptySectionSentence,
@@ -205,5 +206,32 @@ describe('blocked work distinguishes a stated cause from none', () => {
     });
     expect(signalsFor(withCause, NOW).find((s) => s.key === 'current_work.blocked')!.direction).toBe('neutral');
     expect(signalsFor(noCause, NOW).find((s) => s.key === 'current_work.blocked')!.direction).toBe('attention');
+  });
+});
+
+describe('overdue says what factsFor counts', () => {
+  const overdue = (n: number) =>
+    signalsFor(facts({ delivery: { ...facts().delivery, overdue: n } }), NOW).find((s) => s.key === 'current_work.overdue');
+
+  it('is past due and still with this person, in the right number', () => {
+    expect(overdue(1)!.headline).toBe(
+      '1 task is past the due date and still with this person. Work handed in for review is not counted.');
+    expect(overdue(3)!.headline).toBe(
+      '3 tasks are past the due date and still with this person. Work handed in for review is not counted.');
+    expect(overdue(0)).toBeUndefined();
+  });
+
+  it('names the statuses it leaves out, in its label and in how it was worked out', () => {
+    const s = overdue(2)!;
+    expect(s.inputs[0]).toEqual({ label: 'Past due, still with this person', value: '2', source: 'employee_tasks' });
+    expect(s.processing).toContain('not completed, cancelled or archived');
+    expect(s.processing).toContain('under_review or approved are left out');
+  });
+
+  it('matches the query the count comes from', () => {
+    // If factsFor stops leaving review work out, this sentence is wrong, so the two are read together.
+    const read = readFileSync('src/lib/manager-intelligence/read.ts', 'utf8').replace(/\s+/g, ' ');
+    expect(read).toContain("status NOT IN ('completed','cancelled','archived','under_review','approved') "
+      + 'AND due_on IS NOT NULL AND due_on < ${todayIso}::date)::int AS overdue');
   });
 });

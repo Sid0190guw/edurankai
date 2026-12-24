@@ -123,7 +123,7 @@ import { ensureOnce } from '@/lib/ensure-once';
 import { logAudit } from '@/lib/audit';
 import { notifyUser } from '@/lib/notify';
 import { checkDriveLink, SHARING_WARNING, type DriveLinkCheck } from '@/lib/daily-report';
-import { CLOSED_STATUSES, canonicalStatus } from '@/lib/employee-tasks';
+import { CLOSED_STATUSES, canonicalStatus, isOverdueForAssignee } from '@/lib/employee-tasks';
 // The activity ledger owns the hour of record. This module calls INTO it and never around it.
 // src/lib/eims-activity.ts does not import this file, so the dependency runs one way only.
 import { verifyActivity, getActivity } from '@/lib/eims-activity';
@@ -2199,8 +2199,10 @@ export async function mentorDashboard(userId: string, weekStartIso?: string | nu
         if (!closed) {
           work.assigned += 1;
           if (status === 'in_progress' || status === 'under_review') work.inProgress += 1;
-          const due = iso(t.due_on);
-          if (due && due < today) work.overdue += 1;
+          // The board's rule, not a second one. Work handed in and waiting on review is not the
+          // intern's lateness, and counting it here ranked an intern as at risk for the mentor's own
+          // unreviewed queue.
+          if (isOverdueForAssignee(status, iso(t.due_on), today)) work.overdue += 1;
         }
       }
 

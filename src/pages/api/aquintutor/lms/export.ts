@@ -41,10 +41,15 @@ export const GET: APIRoute = async ({ url, locals }) => {
       console.error('[lms/export] slug:', e?.cause?.message || e?.message);
     }
 
-    // The BOM keeps a spreadsheet from mangling non-ASCII names on open, which is most of them here.
     // A bulk download of personal data is recorded as an administrative action, after the gate.
     // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
-    await (await import('@/lib/audit')).logAudit({ userId: user?.id ?? null, action: 'export.gradebook', entity: 'lms' });
+    // The row says what left: which course, which section (null for the whole course), how many
+    // students. Without them it could not answer the one question an export audit exists for.
+    await (await import('@/lib/audit')).logAudit({
+      userId: user?.id ?? null, action: 'export.gradebook', entity: 'lms', entityId: courseId,
+      diff: { sectionId, rows: matrix.students.length },
+    });
+    // The BOM keeps a spreadsheet from mangling non-ASCII names on open, which is most of them here.
     return new Response('﻿' + csv, {
       status: 200,
       headers: {

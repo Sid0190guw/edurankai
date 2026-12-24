@@ -5,7 +5,7 @@
 // segment can be posted as JSON in `segment` for the filter that has not been saved yet.
 import type { APIRoute } from 'astro';
 import { denyAdminApi } from '@/lib/auth/api-guard';
-import { exportRows, exportColumns, isUuid, dbReason } from '@/lib/mail-contacts';
+import { exportRows, exportColumns, isUuid, dbReason, type ContactQuery } from '@/lib/mail-contacts';
 import { toCsv } from '@/lib/mail-csv';
 import { segmentErrors, type SegmentNode } from '@/lib/mail-segments';
 
@@ -33,19 +33,25 @@ export const GET: APIRoute = async ({ url, locals }) => {
   }
 
   try {
-    const rows = await exportRows({
+    const filter: ContactQuery = {
       q: url.searchParams.get('q') || '',
       status: (url.searchParams.get('status') as any) || 'any',
       tag: url.searchParams.get('tag') || undefined,
       listId: isUuid(url.searchParams.get('list') || '') ? String(url.searchParams.get('list')) : undefined,
       segment,
-    }, CAP);
+    };
+    const rows = await exportRows(filter, CAP);
 
     const csv = toCsv(rows, exportColumns(rows));
     const stamp = new Date().toISOString().slice(0, 10);
     // A bulk download of personal data is recorded as an administrative action, after the gate.
     // logAudit swallows its own failure, so it cannot turn a permitted export into an error.
-    await (await import('@/lib/audit')).logAudit({ userId: (locals as any)?.user?.id ?? null, action: 'export.mail_contacts', entity: 'mail_contacts' });
+    // It records what left, in the same figures the response headers carry: the row count, whether
+    // the cap cut it short, and the filter that chose those rows.
+    await (await import('@/lib/audit')).logAudit({
+      userId: (locals as any)?.user?.id ?? null, action: 'export.mail_contacts', entity: 'mail_contacts',
+      diff: { rows: rows.length, truncated: rows.length >= CAP, filter },
+    });
     return new Response(csv, {
       status: 200,
       headers: {

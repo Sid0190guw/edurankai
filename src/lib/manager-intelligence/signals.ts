@@ -147,16 +147,19 @@ function deliverySignals(f: TeamMemberFacts, now: string): ManagerSignal[] {
     out.push(buildSignal({
       ...base,
       key: 'current_work.overdue',
-      headline: String(d.overdue) + ' ' + plural(d.overdue, 'task has', 'tasks have') + ' passed the due date and is still open.',
+      headline: String(d.overdue) + ' ' + plural(d.overdue, 'task is', 'tasks are')
+        + ' past the due date and still with this person. Work handed in for review is not counted.',
       detail: 'A due date can be wrong as easily as a piece of work can be late. This says the two '
         + 'disagree; it does not say which one is at fault.',
       direction: 'attention',
       evidenceStrength: 'demonstrated',
       inputs: [
-        { label: 'Open tasks past due', value: String(d.overdue), source: 'employee_tasks' },
+        { label: 'Past due, still with this person', value: String(d.overdue), source: 'employee_tasks' },
         { label: 'Open tasks', value: String(d.openTotal), source: 'employee_tasks' },
       ],
-      processing: 'Open employee_tasks rows where due_on is earlier than today.',
+      processing: 'employee_tasks rows assigned to this person where due_on is earlier than today and the '
+        + 'status is not completed, cancelled or archived. Rows under_review or approved are left out: '
+        + 'that work has been handed in, and the wait is the reviewer’s.',
       output: String(d.overdue) + ' overdue',
       evidence: [{ label: 'Overdue task rows', kind: 'aggregate', count: d.overdue }],
       confidence: COUNT_CONFIDENCE,
