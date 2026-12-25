@@ -140,4 +140,11 @@ Approved by the owner on 2026-12-25 as a tightening of effective access.
 | Check | Result |
 |---|---|
 | `src/lib/hr/onboarding-flash.test.ts` | 13 tests pass: the sentence after each write (Complete with and without the HR workbench, Checked, an unsettled state, no linked account, a failed notification, a missing audit row, a refusal passed through); and on the record page, the gate declared before the POST handler, the write refused without `employee.manage`, sitting behind the page's own write gate, passing `from`, `requireOpen` and `notSelf`, and no control once complete, on a closed record or on your own record. The reconciliation list words the same write the same way. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 314 files, 6,813 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
 | Not verified | Moving a real joiner on the live site: that needs the owner or an HR account and a record that is Submitted. |
