@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { heiInstitutions, heiEntityTypes, heiInstitutionScores, heiDimensions } from '@/lib/db/schema';
 import { asc, eq, desc, inArray, sql } from 'drizzle-orm';
 import { canAccessSection } from '@/lib/auth/permissions';
+import { computeHeiScore } from '@/lib/hei-scoring';
 
 const user = Astro.locals.user!;
 if (!user || user.role === 'applicant') return Astro.redirect('/portal');
@@ -106,31 +107,21 @@ if (Astro.request.method === 'POST') {
           okMsg = 'Deleted ' + done.length + ' institution(s).' + (done.length === ids.length ? '' : ' ' + (ids.length - done.length) + ' of the selected rows had already gone.');
         } else if (action === 'bulk_compute') {
           // For each institution: compute truth score from existing dimension scores
-          const allDims = await db.select().from(heiDimensions);
-          const dimMap = Object.fromEntries(allDims.map(d => [d.id, parseFloat(d.weightPercent || '0')]));
+          const allDims = await db.select().from(heiDimensions)
+            .where(eq(heiDimensions.isPublished, true))
+            .orderBy(asc(heiDimensions.sortOrder));
           let computed = 0;
           let skipped = 0;
           for (const id of ids) {
             const scores = await db.select().from(heiInstitutionScores).where(eq(heiInstitutionScores.institutionId, id));
-            if (scores.length === 0) { skipped++; continue; }
-            let weightedSum = 0;
-            let totalWeight = 0;
-            for (const s of scores) {
-              const w = dimMap[s.dimensionId] || 0;
-              if (w > 0) {
-                weightedSum += parseFloat(s.score) * w / 100;
-                totalWeight += w;
-              }
-            }
-            if (totalWeight > 0) {
-              const finalScore = (weightedSum * 100 / totalWeight).toFixed(2);
-              await db.update(heiInstitutions).set({ truthScore: finalScore, isPublished: true, updatedAt: new Date() }).where(eq(heiInstitutions.id, id));
-              computed++;
-            } else {
-              skipped++;
-            }
+            const result = computeHeiScore(allDims, scores);
+            if (!result.eligible) { skipped++; continue; }
+            await db.update(heiInstitutions)
+              .set({ truthScore: result.scoreText, isPublished: true, updatedAt: new Date() })
+              .where(eq(heiInstitutions.id, id));
+            computed++;
           }
-          okMsg = 'Computed Truth Score + published ' + computed + '. Skipped ' + skipped + ' (no dimension scores entered).';
+          okMsg = 'Computed and published complete, evidenced composites for ' + computed + ' institution(s). Skipped ' + skipped + ' that failed coverage, evidence, or weight checks.';
         } else if (action === 'bulk_set_type') {
           const typeId = fd.get('bulk_entity_type_id') as string;
           if (!typeId) { errorMsg = 'Pick an entity type for bulk update.'; }

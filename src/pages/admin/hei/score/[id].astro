@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { heiInstitutions, heiDimensions, heiInstitutionScores } from '@/lib/db/schema';
 import { and, asc, eq } from 'drizzle-orm';
 import { can } from '@/lib/auth/permissions';
+import { computeHeiScore, heiPublicEvidenceUrl, heiEditorialNote, formatHeiScoreNotes, normalizeHeiEvidenceUrl } from '@/lib/hei-scoring';
 
 const user = Astro.locals.user!;
 // Authorization from permissions.ts, never a users.role literal.
@@ -19,7 +20,9 @@ const found = await db.select().from(heiInstitutions).where(eq(heiInstitutions.i
 if (found.length === 0) return Astro.redirect('/admin/hei/institutions');
 const inst = found[0];
 
-const allDims = await db.select().from(heiDimensions).orderBy(asc(heiDimensions.sortOrder));
+const allDims = await db.select().from(heiDimensions)
+  .where(eq(heiDimensions.isPublished, true))
+  .orderBy(asc(heiDimensions.sortOrder));
 
 if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
@@ -27,65 +30,66 @@ if (Astro.request.method === 'POST') {
 
   try {
     if (action === 'save_scores') {
-      let weightedSum = 0;
-      let totalWeight = 0;
-
-      // Read the institution's stored rows ONCE, before the loop, instead of re-selecting them on
-      // every dimension.
       const existingRows = await db.select().from(heiInstitutionScores)
         .where(eq(heiInstitutionScores.institutionId, id));
-      const existingDims = new Set(existingRows.map(s => s.dimensionId));
+      const existingDims = new Set(existingRows.map((row) => row.dimensionId));
+      const pending: Array<{ dimensionId: string; score: string; notes: string }> = [];
+      let validationError = '';
 
+      // Validate all dimensions before writing so a bad field cannot leave a partial composite.
       for (const dim of allDims) {
         const scoreVal = (fd.get('score_' + dim.id) as string || '').trim();
-        const notesVal = (fd.get('notes_' + dim.id) as string || '').trim() || null;
+        const evidenceVal = normalizeHeiEvidenceUrl(fd.get('evidence_' + dim.id) as string || '');
+        const notesVal = (fd.get('notes_' + dim.id) as string || '').trim();
+        const scoreNum = Number(scoreVal);
 
-        if (scoreVal === '') {
-          // Skip empty scores
-          continue;
-        }
-
-        const scoreNum = parseFloat(scoreVal);
-        if (isNaN(scoreNum) || scoreNum < 0 || scoreNum > 100) {
-          errorMsg = 'Score for ' + dim.title + ' must be 0-100 (got: ' + scoreVal + ')';
+        if (!scoreVal) { validationError = 'Enter a score for every published dimension.'; break; }
+        if (!Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > 100) {
+          validationError = 'Score for ' + dim.title + ' must be 0-100.';
           break;
         }
-
-        // Upsert on the FULL primary key (institution_id, dimension_id).
-        //
-        // This UPDATE used to filter on institution_id alone — with a comment saying a composite
-        // WHERE was still needed — so saving one dimension overwrote EVERY stored dimension of that
-        // institution with that one score, and the Truth Score on /hei was computed from the
-        // wreckage. Both columns are matched now.
-        if (existingDims.has(dim.id)) {
-          await db.update(heiInstitutionScores)
-            .set({ score: scoreVal, notes: notesVal, updatedAt: new Date() })
-            .where(and(
-              eq(heiInstitutionScores.institutionId, id),
-              eq(heiInstitutionScores.dimensionId, dim.id)
-            ));
-        } else {
-          await db.insert(heiInstitutionScores).values({
-            institutionId: id,
-            dimensionId: dim.id,
-            score: scoreVal,
-            notes: notesVal
-          });
+        if (!evidenceVal) {
+          validationError = 'Add a valid HTTPS evidence URL for ' + dim.title + '.';
+          break;
         }
-
-        const w = parseFloat(dim.weightPercent || '0');
-        weightedSum += scoreNum * w / 100;
-        totalWeight += w;
+        pending.push({
+          dimensionId: dim.id,
+          score: scoreNum.toFixed(2),
+          notes: formatHeiScoreNotes(evidenceVal, notesVal),
+        });
       }
 
-      if (!errorMsg && totalWeight > 0) {
-        const finalScore = (weightedSum * 100 / totalWeight).toFixed(2);
-        await db.update(heiInstitutions)
-          .set({ truthScore: finalScore, updatedAt: new Date() })
-          .where(eq(heiInstitutions.id, id));
-        okMsg = 'Scores saved. Truth Score recalculated to ' + finalScore + ' (weighted across ' + totalWeight.toFixed(0) + '% of dimensions covered).';
-      } else if (!errorMsg) {
-        okMsg = 'No scores entered.';
+      if (validationError) {
+        errorMsg = validationError;
+      } else {
+        const result = computeHeiScore(allDims, pending);
+        if (!result.eligible) {
+          errorMsg = result.reason;
+        } else {
+          await db.transaction(async (tx) => {
+            for (const row of pending) {
+              if (existingDims.has(row.dimensionId)) {
+                await tx.update(heiInstitutionScores)
+                  .set({ score: row.score, notes: row.notes, updatedAt: new Date() })
+                  .where(and(
+                    eq(heiInstitutionScores.institutionId, id),
+                    eq(heiInstitutionScores.dimensionId, row.dimensionId),
+                  ));
+              } else {
+                await tx.insert(heiInstitutionScores).values({
+                  institutionId: id,
+                  dimensionId: row.dimensionId,
+                  score: row.score,
+                  notes: row.notes,
+                });
+              }
+            }
+            await tx.update(heiInstitutions)
+              .set({ truthScore: result.scoreText, updatedAt: new Date() })
+              .where(eq(heiInstitutions.id, id));
+          });
+          okMsg = 'All ' + result.total + ' published dimensions saved with evidence. Composite score: ' + result.scoreText + '.';
+        }
       }
     }
   } catch (err: any) {
@@ -107,6 +111,7 @@ for (const s of existingScores) {
 }
 
 const dimensionsCovered = allDims.filter(d => scoresByDim[d.id]).length;
+const currentScore = computeHeiScore(allDims, existingScores.filter((row) => allDims.some((d) => d.id === row.dimensionId)));
 ---
 {/* The layout's prop is `active`, and its value is a nav item ID. `activeNav` was silently dropped. */}
 <HeiAdminLayout title="HEI Scores" active="institutions">
@@ -118,10 +123,10 @@ const dimensionsCovered = allDims.filter(d => scoresByDim[d.id]).length;
         <h1 class="admin-page-title">{currentInst.name}</h1>
         <p class="admin-page-sub">
           {currentInst.city ? currentInst.city + ', ' : ''}{currentInst.country} - {currentInst.tier}
-          {currentInst.truthScore && (
+          {currentScore.eligible && (
             <>
               <br/>
-              <strong style="color:var(--o-accent);">Truth Score: {currentInst.truthScore}</strong>
+              <strong style="color:var(--o-accent);">Composite score: {currentScore.scoreText}</strong>
               <span style="color:var(--o-mid);"> - {dimensionsCovered} of {allDims.length} dimensions scored</span>
             </>
           )}
@@ -138,12 +143,13 @@ const dimensionsCovered = allDims.filter(d => scoresByDim[d.id]).length;
 
       <div class="admin-card" style="padding:14px 18px;">
         <p style="font-size:11.5px;color:var(--o-mid);line-height:1.6;">
-          Enter scores 0-100 for each dimension. Leave blank to skip. The <strong style="color:var(--o-accent);">Truth Score</strong> is recalculated as a weighted average of the dimensions you provide. Notes are internal only.
+          Enter a score from 0-100 and an HTTPS evidence URL for every published dimension. The fixed weights must total 100%; incomplete or unevidenced scores cannot produce a composite. Editorial notes remain internal.
         </p>
       </div>
 
       {allDims.map((d) => {
         const existing = scoresByDim[d.id] || { score: '', notes: '' };
+        const existingEvidence = heiPublicEvidenceUrl(existing.notes) || '';
         return (
           <div class="admin-card" style="padding:16px 18px;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:10px;">
@@ -171,14 +177,12 @@ const dimensionsCovered = allDims.filter(d => scoresByDim[d.id]).length;
                 />
               </div>
               <div>
-                <label style="display:block;font-size:11px;color:var(--o-mid);text-transform:uppercase;letter-spacing:0.04em;font-weight:600;margin-bottom:4px;">Notes (internal, not public)</label>
-                <input
-                  type="text"
-                  name={'notes_' + d.id}
-                  value={existing.notes || ''}
-                  placeholder="Evidence sources, methodology notes..."
-                  style="width:100%;padding:8px 11px;background:var(--o-field);border:1px solid var(--o-stroke);border-radius:5px;color:var(--o-hi);font-size:12px;outline:none;"
-                />
+                <label style="display:block;font-size:11px;color:var(--o-mid);text-transform:uppercase;letter-spacing:0.04em;font-weight:600;margin-bottom:4px;">HTTPS evidence URL</label>
+                <input type="url" name={'evidence_' + d.id} required value={existingEvidence} placeholder="https://source.example/report" style="width:100%;padding:8px 11px;background:var(--o-field);border:1px solid var(--o-stroke);border-radius:5px;color:var(--o-hi);font-size:12px;outline:none;" />
+              </div>
+              <div style="margin-top:10px;grid-column:1 / -1;">
+                <label style="display:block;font-size:11px;color:var(--o-mid);text-transform:uppercase;letter-spacing:0.04em;font-weight:600;margin-bottom:4px;">Editorial note (internal)</label>
+                <input type="text" name={'notes_' + d.id} value={heiEditorialNote(existing.notes)} placeholder="Assessment rationale (not public)" style="width:100%;padding:8px 11px;background:var(--o-field);border:1px solid var(--o-stroke);border-radius:5px;color:var(--o-hi);font-size:12px;outline:none;" />
               </div>
             </div>
           </div>

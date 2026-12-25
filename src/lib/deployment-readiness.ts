@@ -139,6 +139,8 @@ export const REQUIREMENTS: readonly EnvRequirement[] = Object.freeze([
   // these addresses knows what will arrive at them.
   { name: 'TEST_CENTRE_EMAIL', severity: 'optional',
     breaks: 'Nobody is notified when somebody books a test-centre slot or states an access requirement. The booking is still saved and can be worked from the admin screen, but it waits until somebody looks. The notification includes what the person wrote, because an accommodation cannot be arranged by anyone who has not been told what it is.' },
+  { name: 'HEI_PUBLIC_RANKING_RELEASED', severity: 'optional',
+    breaks: 'Nothing breaks. Unset, or anything other than the exact value true, keeps HEI scores and ranks off every public institution page, which is the intended state until the methodology review and release checks are signed off. Setting it to true publishes a composite only for institutions whose every published dimension has a valid score and an explicit evidence URL.' },
   { name: 'LIBRARY_EMAIL', severity: 'optional',
     breaks: 'Nobody is notified when an inter-library loan is requested. The request is still saved and visible in the admin console, but no one is told it arrived, so it waits. Set this to the address of whoever sources loans.' },
   { name: 'CAMPUS_PROGRAMMES_EMAIL', severity: 'optional',

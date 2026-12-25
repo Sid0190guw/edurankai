@@ -10,6 +10,7 @@ import {
   institutionClaims
 } from '@/lib/db/schema';
 import { eq, asc, and } from 'drizzle-orm';
+import { computeHeiScore, heiPublicEvidenceUrl } from '@/lib/hei-scoring';
 
 const { slug } = Astro.params;
 if (!slug) return new Response('Not found', { status: 404 });
@@ -29,10 +30,15 @@ if (inst.entityTypeId) {
 }
 
 // Dimension scores
-const dimensions = await db.select().from(heiDimensions).orderBy(asc(heiDimensions.sortOrder));
+const dimensions = await db.select().from(heiDimensions)
+  .where(eq(heiDimensions.isPublished, true))
+  .orderBy(asc(heiDimensions.sortOrder));
 const scores = await db.select().from(heiInstitutionScores).where(eq(heiInstitutionScores.institutionId, inst.id));
 const scoreMap: Record<string, any> = {};
 for (const s of scores) scoreMap[s.dimensionId] = s;
+const scoreResult = computeHeiScore(dimensions, scores);
+const publicRankingReleased = process.env.HEI_PUBLIC_RANKING_RELEASED === 'true';
+const publicScore = publicRankingReleased && scoreResult.eligible ? scoreResult : null;
 
 // Published findings only
 const findings = await db.select().from(heiFindings).where(
@@ -45,7 +51,7 @@ const isClaimed = claim.length > 0 && claim[0].status === 'verified';
 
 function fmt(d: any) { return d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
 ---
-<BaseLayout title={inst.name + ' - HEI Truth Report'} description={inst.name + ' on EduRankAI HEI Truth Report. Verified score and methodology breakdown.'}>
+<BaseLayout title={inst.name + ' - HEI Truth Report'} description={inst.name + ' on EduRankAI HEI Truth Report. Publicly released score, evidence references and methodology.'}>
   <section class="px-[5vw] py-10 md:py-14 max-w-5xl mx-auto">
 
     <a href="/hei" class="text-[0.85rem] text-burn hover:underline font-semibold inline-block mb-5">&larr; HEI Truth Report</a>
@@ -67,11 +73,11 @@ function fmt(d: any) { return d ? new Date(d).toLocaleString('en-IN', { timeZone
           </div>
         </div>
 
-        {inst.truthScore && (
+        {publicScore && (
           <div style="text-align:right;">
-            <div class="text-[0.7rem] font-mono uppercase tracking-wider text-ink-soft font-bold">Truth Score</div>
-            <div class="font-display text-5xl font-semibold text-burn mt-1">{inst.truthScore}</div>
-            {inst.truthRank && <div class="text-[0.78rem] text-ink-soft mt-1">Rank #{inst.truthRank}</div>}
+            <div class="text-[0.7rem] font-mono uppercase tracking-wider text-ink-soft font-bold">HEI v0.4 score</div>
+            <div class="font-display text-5xl font-semibold text-burn mt-1">{publicScore.scoreText}</div>
+            <div class="text-[0.78rem] text-ink-soft mt-1">All {publicScore.total} published dimensions covered</div>
           </div>
         )}
       </div>
@@ -87,17 +93,17 @@ function fmt(d: any) { return d ? new Date(d).toLocaleString('en-IN', { timeZone
     </div>
 
     <!-- DIMENSION BREAKDOWN -->
-    {!inst.truthScore && (
+    {!publicScore && (
       <div class="bg-gold-bg/30 border border-gold-border rounded-2xl p-6 mb-6">
-        <p class="text-[0.72rem] font-mono uppercase tracking-wider text-gold-deep font-bold mb-2">Pending evaluation</p>
-        <p class="text-[0.92rem] text-ink-2 leading-relaxed">This institution is in the EduRankAI database but has not yet received a Truth Score. Score requires triangulated evidence per the 7-pipeline methodology.</p>
+        <p class="text-[0.72rem] font-mono uppercase tracking-wider text-gold-deep font-bold mb-2">{!publicRankingReleased ? 'Score not released' : 'Pending evaluation'}</p>
+        <p class="text-[0.92rem] text-ink-2 leading-relaxed">{!publicRankingReleased ? 'The methodology review and formal release checks are not complete. No score or rank is published yet.' : 'No composite is published until every published dimension has a valid score and an HTTPS evidence reference.'}</p>
       </div>
     )}
 
-    {inst.truthScore && (
+    {publicScore && (
       <div class="bg-white border border-ink/10 rounded-2xl p-7 mb-6">
         <h2 class="font-display text-2xl font-semibold text-ink mb-2">Dimension breakdown (v0.4)</h2>
-        <p class="text-[0.85rem] text-ink-soft mb-5">Truth Score is the weighted average across these 7 dimensions.</p>
+        <p class="text-[0.85rem] text-ink-soft mb-5">The composite uses each published dimension's fixed weight. Missing or unsupported dimensions are not converted to zero or renormalized.</p>
 
         <div class="flex flex-col gap-3">
           {dimensions.map((d) => {
@@ -116,14 +122,21 @@ function fmt(d: any) { return d ? new Date(d).toLocaleString('en-IN', { timeZone
                 </div>
 
                 {s ? (
-                  <div class="flex items-center gap-3 mt-3">
-                    <div style="flex:1;">
-                      <div class="h-2 bg-ink/10 rounded-full overflow-hidden">
-                        <div style={'height:100%;background:#FF4F00;width:' + Math.min(100, parseFloat(s.score || '0')) + '%;'}></div>
+                  <>
+                    <div class="flex items-center gap-3 mt-3">
+                      <div style="flex:1;">
+                        <div class="h-2 bg-ink/10 rounded-full overflow-hidden">
+                          <div style={'height:100%;background:#FF4F00;width:' + Math.min(100, parseFloat(s.score || '0')) + '%;'}></div>
+                        </div>
                       </div>
+                      <div class="font-mono font-bold text-ink text-[1rem]">{parseFloat(s.score).toFixed(1)}</div>
                     </div>
-                    <div class="font-mono font-bold text-ink text-[1rem]">{parseFloat(s.score).toFixed(1)}</div>
-                  </div>
+                    <div class="flex flex-wrap gap-3 mt-2">
+                      {heiPublicEvidenceUrl(s.notes) && (
+                        <a href={heiPublicEvidenceUrl(s.notes)!} target="_blank" rel="noopener noreferrer" class="text-[0.78rem] text-burn hover:underline">View evidence</a>
+                      )}
+                    </div>
+                  </>
                 ) : (
                   <p class="text-[0.78rem] text-ink-soft italic mt-2">No score yet</p>
                 )}
