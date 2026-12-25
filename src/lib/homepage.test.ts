@@ -3,7 +3,9 @@
 // that is not operational or live is listed). Owner, 2026-12-24: the homepage does not mention SAMARTH
 // or the learning platform at all, carries no "no such system exists" disclaimer and no list of things
 // to do, and the AI model programme is not named (src/lib/retired-names.test.ts guards the name across
-// the repository). The research copy rules (no achieved-ASI phrasing, record links) are in
+// the repository). Owner, 2026-12-24, later: the three panels go, because research and careers each
+// have their own section and the open-positions count appeared twice; HEI is not on the homepage.
+// The research copy rules (no achieved-ASI phrasing, record links) are in
 // public-announcements.test.ts; this file covers the rest.
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -30,7 +32,19 @@ describe('the homepage', () => {
     expect(code).not.toMatch(/A long-term objective\./);
     // The opening is EduRankAI's direction, not one programme.
     expect(firstScreen).not.toMatch(/\bEVS\b/);
-    for (const href of ['/research', '/careers', '/hei']) expect(firstScreen).toContain('href="' + href + '"');
+    for (const href of ['/research', '/careers']) expect(firstScreen).toContain('href="' + href + '"');
+  });
+
+  it('says each thing once: no panels repeating the sections, and one open-positions count', () => {
+    expect(code).not.toMatch(/hm-panels|ed-panels|ed-panel\b|countFigure|hm-count/);
+    expect(template.match(/\{jobsHeading\}/g) || []).toHaveLength(1);
+    expect(template.match(/class="ed-label">Research</g) || []).toHaveLength(1);
+    expect(template.match(/class="ed-label">Careers</g) || []).toHaveLength(1);
+  });
+
+  it('does not carry HEI, which stays in the header', () => {
+    expect(code).not.toMatch(/\bHEI\b|heiInstitutions|HeiFramework|href="\/hei/);
+    expect(navPrimaryFor('/').map((n) => n.href)).toContain('/hei');
   });
 
   it('does not mention SAMARTH or the learning platform at all, in copy or code', () => {
@@ -78,16 +92,13 @@ describe('the homepage', () => {
     expect(template).toMatch(/A person reads every application\./);
   });
 
-  it('links the two dated announcements through the publication check', () => {
-    expect(raw).toMatch(/announcementById\('ERA-PUB-2026-001'\)/);
+  it('links the dated model announcement through the publication check', () => {
     expect(raw).toMatch(/announcementById\('ERA-PUB-2026-002'\)/);
     expect(template).toMatch(/First AI model, planned for release by September 2027\./);
-    expect(template).toMatch(/First HEI rankings, July 2027\./);
+    expect(raw).not.toMatch(/ERA-PUB-2026-001|First HEI rankings/);
   });
 
   it('draws its figures from real structure, with no photograph and no dark tile', () => {
-    expect(raw).toMatch(/<MadhavaSeries /);
-    expect(raw).toMatch(/<HeiFramework /);
     expect(raw).toMatch(/<LearningField /);
     expect(raw).not.toMatch(/RecordCover|ed-band-night|<img /);
   });
