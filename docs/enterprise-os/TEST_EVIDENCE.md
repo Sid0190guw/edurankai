@@ -3,6 +3,22 @@
 Each pull request in the series, the checks run on it, and what they showed. "Pre-existing" names a
 failure that is also on `main` and is not caused by the change.
 
+## Recruitment B: rules and read-only screens
+
+| Check | Result |
+|---|---|
+| `src/lib/recruitment/recruitment.test.ts` | 44 tests pass. 8 seats with 3 joined leave 5 to fill; an expired, withdrawn or declined offer releases its seat; the next candidate goes to the waitlist when every seat is held; no close without an authorised person and a reason; time, volume, shortlists and offers never close; automatic reopening only for an approved shortfall, never over a closure, pause or hold; resizing below the seats held is refused; overlapping months counted once, hours kept separate; Assistant prefers 18 months, Associate needs 24 verified; licences never waived; internship terms (3 to 6 months, the week, no experience, fee, deposit or promise of a job, mentor, goals, reviews, lawful basis); the 17 x 8 = 136 seat plan; pay packages, incentive plans to the paisa, contracts; availability totals; acknowledgements refuse blanket consent; portfolio requests refuse passwords and never auto-reject; coverage and duplicates; every candidate route named exists. |
+| `src/lib/recruitment/workbench.test.ts` | 7 tests pass. The same rules typed into each tool's form; a pay source without a stated confidence is refused. |
+| `src/lib/recruitment/vacancy-register.test.ts` | 21 tests pass. Rows read as the screens read them; joined, not yet joined, left early and finished; a direct hire with no offer letter; requisitions count only with two different approvers; the closing-date disagreement; internship terms at 40 and at the policy week; before-Apply disclosure for unpaid and paid roles; every mapped HR listing is an internship in the People department of the repository catalogue, with a 3 to 6 month duration. |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 298 files, 6,397 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean: the three new pages and their links resolve, and every page is reachable. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Orphan gate | Passes: `vacancy-register.ts`, `coverage.ts`, `seats.ts` and `internship-terms.ts` are read by the seats and coverage pages, the rest by the tools page. |
+| Repository catalogue, through the same engines (not the live register) | 649 roles, 592 resolve to the internship week, every one stated at 36 hours, so all 592 fail a 40-hour check and pass a 36-hour one. 591 are unpaid and wait for a recorded lawful basis. None names a mentor or how the work is reviewed, because the catalogue carries neither; one lasts 8 months. Two groups of roles (4 roles) describe the same work at the same level. The live counts are on `/admin/recruitment/seats` and `/admin/recruitment/coverage`. |
+
 ## HRMS catalogue, tools and trackers
 
 | Check | Result |

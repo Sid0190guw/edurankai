@@ -159,6 +159,13 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { id: 'recruitment-referrals', label: 'Referral programme', href: '/admin/recruitment/referrals', icon: 'users', section: 'applications' },
       { id: 'recruitment-talent-pool', label: 'Talent pool', href: '/admin/recruitment/talent-pool', icon: 'inbox', section: 'applications' },
       { id: 'recruitment-feedback', label: 'Interview feedback', href: '/admin/recruitment/feedback', icon: 'message-circle', section: 'applications' },
+      // THE RECRUITMENT RULES (src/lib/recruitment/): every role's seats and its publication check,
+      // what each role records about its work, and the rule checks for a single candidate. Same
+      // section as their siblings: each page asks can(applications.view) in its own frontmatter, so
+      // the menu and the lock agree. All three read; none of them writes.
+      { id: 'recruitment-seats', label: 'Seats and publication', href: '/admin/recruitment/seats', icon: 'grid', section: 'applications' },
+      { id: 'recruitment-coverage', label: 'Role coverage', href: '/admin/recruitment/coverage', icon: 'chart', section: 'applications' },
+      { id: 'recruitment-tools', label: 'Recruitment tools', href: '/admin/recruitment/tools', icon: 'check-circle', section: 'applications' },
       // BGV already existed at this URL and is one of the entries this module's header describes as
       // missing from the layout's hand-maintained list — reachable only by typing the URL.
       { id: 'recruitment-bgv', label: 'Background verification', href: '/admin/hr/bgv', icon: 'shield', section: 'hr' },

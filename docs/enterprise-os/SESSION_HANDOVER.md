@@ -7,13 +7,17 @@ Last updated: 2026-12-25.
 - Merged and live: #58 (setup button creates module tables), #59 (admin write checks, backup route,
   project analytics, mail segments), #60 (one HEI score engine; public ranking held behind a release
   flag), #61 (SAMARTH capability filters).
-- This pull request: the HRMS engines in `src/lib/hrms/`, the catalogue at `/admin/hr/operating-model`,
-  the tools at `/admin/hr/operating-tools`, and these trackers.
+- Merged: #62 (HRMS engines in `src/lib/hrms/`, `/admin/hr/operating-model`, `/admin/hr/operating-tools`,
+  these trackers).
+- This pull request, Recruitment B: the recruitment rules in `src/lib/recruitment/`; every role's seats,
+  closures, distribution and publication blockers at `/admin/recruitment/seats`; role coverage, products
+  and duplicates at `/admin/recruitment/coverage`; the rule checks for one candidate at
+  `/admin/recruitment/tools`. All three read; nothing writes. The two tools pages share
+  `src/components/admin/ToolBench.astro`.
 
 ## How to resume
 
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) and start at the first line marked
-   **next**.
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C is next: the lines marked C.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

@@ -13,13 +13,13 @@ Last updated: 2026-12-25.
 | 3 | Organisational hierarchy and authority | Partial | Existing organisation graph with effective dates (`src/lib/org-graph.ts`). Authority types are not yet modelled. |
 | 4 | People and Culture workspaces | Not started | The catalogue holds templates R01 to R17 only. Titles R13 to R17 need an authorised record before use. |
 | 5 | Supervisory workspaces | Partial | Engagement portals and people-under scoping (`src/lib/workforce/`). |
-| 6 | Consent-based availability | Not started | Planned with recruitment availability (RECRUITMENT_CHECKLIST.md, section 5). |
+| 6 | Consent-based availability | Partial | A candidate's availability in their own words, totals validated, and separate unticked versioned acknowledgements (`src/lib/recruitment/availability.ts`, `acknowledgements.ts`; tools at `/admin/recruitment/tools`). Not yet stored. |
 | 7 | Task fields and independent timestamps | Partial | `src/lib/hrms/time.ts` separates waiting from in-shift response and merges overlaps. Not yet wired to task records. |
 | 8 | Partial completion; claimed, verified and accepted | Not started | |
 | 9 | External dependencies are never individual negligence | Partial | `classifyFailure()` treats an external cause as a genuine blocker. Advisory, not stored. |
 | 10 | Interview centre | Partial | Existing interview pages. Slot, panel and reviewer-capacity engines at `/admin/hr/operating-tools`. |
-| 11 | Seniority framework | Partial | Evidence-weighted seniority engine. Experience counting is in the recruitment checklist. |
-| 12 | Compensation | Partial | Benchmark, time-pay and ledger arithmetic as checks only. No live payroll change without professional validation. |
+| 11 | Seniority framework | Partial | Evidence-weighted seniority engine, and relevant-experience counting by structured level: Assistant prefers 18 months, Associate and above need 24 verified (`src/lib/recruitment/experience.ts`). |
+| 12 | Compensation | Partial | Benchmark, time-pay and ledger arithmetic, pay packages in their parts, incentive plans fixed in advance and contracts, as checks only (`src/lib/hrms/pay.ts`, `src/lib/recruitment/compensation.ts`). No live payroll change without professional validation. |
 | 13 | Accountability | Partial | Preparation check, failure classification and an escalation window that triggers a review, never a sanction. Advisory, not stored. |
 | 14 | Reputation and contribution | Not started | No public ranking and no opaque score, by rule. |
 | 15 | Provider-independent HR intelligence | Partial | Existing `src/lib/hr-intelligence`. Not reviewed in this series. |

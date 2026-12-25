@@ -1,0 +1,396 @@
+---
+// /admin/recruitment/seats — EVERY ROLE'S SEATS, WHO HOLDS THEM, AND WHETHER IT MAY BE PUBLISHED.
+//
+// For each role in the register: the approved seats and where that number comes from, how many have
+// joined, how many are reserved by a live or signed offer, how many are free and how many are still to
+// fill; what the vacancy lifecycle and the single distribution decision in src/lib/recruitment/seats.ts
+// would do with it; where that disagrees with what the careers gate does today; the internship terms
+// check; and the publication gate with each blocker named. Then the seat plan for the seventeen HR
+// specialisations, one listing of eight seats each.
+//
+// IT READS AND WRITES NOTHING ELSE. Nothing on this page changes a role, an offer or a person. It is
+// the measurement the stored lifecycle will act on, shown before anything acts on it, so that the
+// first automatic change is one somebody could have predicted from this screen.
+//
+// NO INDIVIDUAL IS SHOWN. The holder read selects ids, statuses and dates only, and the page prints
+// counts per role.
+//
+// GATE: applications.view, like every other recruitment page (see the note above the Recruitment
+// group in src/lib/admin-nav.ts). can() rather than hasPermission(), so a hand-typed section row cannot
+// spell the key into existence.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { STATUS_LABEL } from '@/lib/recruitment/seats';
+import { specialisationPlan, HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK, PLATFORM_PROVISIONS } from '@/lib/recruitment/internship-terms';
+import { readRoleRegister, readSeatHolders, readLinkedRequisitions, assessVacancy, summarise, byRole, type VacancyAssessment } from '@/lib/recruitment/vacancy-register';
+import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
+
+const PAGE = '/admin/recruitment/seats';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!can(user, 'applications.view')) return Astro.redirect('/admin?denied=applications');
+
+// ---- what is being asked ---------------------------------------------------------------------------
+// The internship week to check against. The specification says exactly 40 hours; the policy in
+// src/lib/engagement-policy.ts has been 36 since 2026-12-04. Until the owner decides, both can be shown.
+const url = Astro.url;
+const POLICY_HOURS = 36;
+const hoursRequired = url.searchParams.get('hours') === String(POLICY_HOURS) ? POLICY_HOURS : SPEC_HOURS_PER_WEEK;
+const SHOWS = [
+  { key: 'all', label: 'Every role' },
+  { key: 'live', label: 'Live on the site today' },
+  { key: 'attention', label: 'Needs a person' },
+  { key: 'disagree', label: 'Careers gate and specification disagree' },
+  { key: 'waitlist', label: 'Waitlist only' },
+  { key: 'internships', label: 'Internships' },
+  { key: 'held', label: 'Internships held by their terms' },
+  { key: 'seats', label: 'With seats recorded' },
+];
+const showParam = String(url.searchParams.get('show') || 'live');
+const show = SHOWS.some((s) => s.key === showParam) ? showParam : 'live';
+const dept = String(url.searchParams.get('dept') || '').trim();
+const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+const pageParam = Number.parseInt(String(url.searchParams.get('page') || '1'), 10);
+const PER_PAGE = 50;
+
+// ---- the reads, one after another (three statements, not a fan-out) -------------------------------
+const today = civilToday();
+const roles = await readRoleRegister();
+const holders = roles.readable ? await readSeatHolders() : { readable: false, joinersReadable: false, rows: [], reason: null };
+const reqs = roles.readable ? await readLinkedRequisitions() : { readable: false, rows: [], reason: null };
+
+const holdersByRole = byRole(holders.rows);
+const reqsByRole = byRole(reqs.rows);
+const all: VacancyAssessment[] = roles.rows.map((r) => assessVacancy(r, holdersByRole.get(r.id) || [], reqsByRole.get(r.id) || [], { todayIso: today, hoursRequired }));
+const totals = summarise(all);
+const linkedRequisitions = reqs.rows.length;
+
+// ---- the seventeen HR specialisations -----------------------------------------------------------
+const bySlug = new Map(all.map((v) => [v.role.slug, v]));
+const required = SEED_ROWS.filter((s) => /^R(0[1-9]|1[0-7])$/.test(s.role_id)).map((s) => ({ key: s.role_id, title: s.role }));
+const planListings = Object.values(HR_SPECIALISATION_LISTINGS).filter(Boolean).map((m) => {
+  const v = bySlug.get(m!.slug);
+  return v ? { slug: v.role.slug, title: v.role.title, seats: v.counts.total, published: v.liveToday, blockers: v.gate.blockers } : null;
+}).filter((x): x is NonNullable<typeof x> => x !== null);
+const plan = specialisationPlan(required, HR_SPECIALISATION_LISTINGS, planListings);
+const planRows = plan.lines.map((l) => ({
+  key: l.key, title: l.title,
+  match: l.match === 'same' ? 'Same work' : l.match === 'close' ? 'Close: confirm' : 'No listing',
+  slug: l.listing ? l.listing.slug : '',
+  listingTitle: l.listing ? l.listing.title : '',
+  seats: l.listing ? (l.listing.seats == null ? 'None recorded' : String(l.listing.seats)) : '',
+  live: l.listing ? (l.listing.published ? 'Live' : 'Not live') : '',
+  state: l.state === 'published' ? 'Published' : l.state === 'blocked' ? 'Blocked' : 'No listing',
+  tone: l.state === 'published' ? 'good' : l.state === 'blocked' ? 'warn' : 'bad',
+  todo: l.todo,
+}));
+
+// ---- the filtered list --------------------------------------------------------------------------
+const departments = [...new Map(all.map((v) => [v.role.departmentId, v.role.department || v.role.departmentId])).entries()]
+  .map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+const needle = q.toLowerCase();
+const filtered = all.filter((v) => {
+  if (dept && v.role.departmentId !== dept) return false;
+  if (needle && !(v.role.title.toLowerCase().includes(needle) || v.role.slug.includes(needle))) return false;
+  switch (show) {
+    case 'live': return v.liveToday;
+    case 'attention': return v.distribution.attention.length > 0;
+    case 'disagree': return v.disagreements.length > 0;
+    case 'waitlist': return v.distribution.accepting === 'waitlist';
+    case 'internships': return v.internship;
+    case 'held': return !!v.terms && !v.terms.compliant;
+    case 'seats': return v.counts.total != null;
+    default: return true;
+  }
+});
+const pages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.min(pageParam, pages) : 1;
+const shown = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((v) => ({
+  id: v.role.id, slug: v.role.slug, title: v.role.title, department: v.role.department || v.role.departmentId,
+  level: v.role.level,
+  status: STATUS_LABEL[v.status],
+  live: v.liveToday,
+  seats: v.counts.total == null ? 'None recorded' : String(v.counts.total),
+  seatSource: v.seats.source === 'requisition' ? 'approved requisition' : v.seats.source === 'role' ? 'set on the role' : '',
+  noOfInterns: v.role.noOfInterns,
+  joined: v.counts.joined, reserved: v.counts.reserved,
+  available: v.counts.available == null ? '-' : String(v.counts.available),
+  toFill: v.counts.toFill == null ? '-' : String(v.counts.toFill),
+  released: v.counts.released.expired + v.counts.released.withdrawn + v.counts.released.declined,
+  accepting: v.distribution.accepting === 'applications' ? 'Applications' : v.distribution.accepting === 'waitlist' ? 'Waitlist' : 'None',
+  syndicated: v.distribution.syndicated,
+  validThrough: v.distribution.validThrough,
+  reason: v.distribution.reason,
+  wouldMove: v.wouldMove ? STATUS_LABEL[v.wouldMove] : '',
+  overbooked: v.counts.overbooked,
+  attention: [...v.disagreements, ...v.distribution.attention],
+  internship: v.internship,
+  hours: v.hoursPerWeek,
+  termsHolds: v.terms ? v.terms.holds : [],
+  blockers: v.gate.blockers,
+  publishable: v.gate.publishable,
+}));
+const qs = (over: { page?: number; show?: string; hours?: number }) => {
+  const p = new URLSearchParams();
+  const s = over.show ?? show;
+  if (s !== 'live') p.set('show', s);
+  if (dept) p.set('dept', dept);
+  if (q) p.set('q', q);
+  const h = over.hours ?? hoursRequired;
+  if (h !== SPEC_HOURS_PER_WEEK) p.set('hours', String(h));
+  if (over.page && over.page > 1) p.set('page', String(over.page));
+  const out = p.toString();
+  return PAGE + (out ? '?' + out : '');
+};
+const otherHours = hoursRequired === SPEC_HOURS_PER_WEEK ? POLICY_HOURS : SPEC_HOURS_PER_WEEK;
+const prevHref = page > 1 ? qs({ page: page - 1 }) : '';
+const nextHref = page < pages ? qs({ page: page + 1 }) : '';
+const otherHoursHref = qs({ hours: otherHours });
+const firstShown = filtered.length ? (page - 1) * PER_PAGE + 1 : 0;
+const lastShown = Math.min(page * PER_PAGE, filtered.length);
+const tiles = [
+  { label: 'Roles in the register', value: totals.roles },
+  { label: 'Live on the site today', value: totals.liveToday },
+  { label: 'Roles with seats recorded', value: totals.withSeats },
+  { label: 'Seats recorded', value: totals.seats },
+  { label: 'Joined', value: totals.joined },
+  { label: 'Reserved by an offer', value: totals.reserved },
+  { label: 'Available', value: totals.available },
+  { label: 'Still to fill', value: totals.toFill },
+  { label: 'Waitlist only', value: totals.waitlist },
+  { label: 'Overbooked', value: totals.overbooked },
+  { label: 'Pass the publication gate', value: totals.publishable },
+  { label: 'Blocked from publication', value: totals.blocked },
+];
+---
+<AdminLayout title="Seats and publication" activeNav="applications">
+<div class="wrap">
+  <p class="eyebrow">Recruitment &middot; Seats</p>
+  <h1>Seats and publication</h1>
+  <p class="lede">
+    Every role's approved seats, who holds them and whether it may be published. Joined, reserved, available and still to
+    fill are counted from offers and from the HR register, never typed in, and recruiting continues until the approved
+    seats have joined or an authorised admin closes the role with a reason: a date, the number of applications, a
+    shortlist or offers never close it. This page reads; nothing here changes a role, an offer or a person. Counts only:
+    no candidate is shown. The rule checks for a single candidate are on <a href="/admin/recruitment/tools">Recruitment tools</a>.
+  </p>
+
+  <div class="decide" role="note">
+    <p class="dh">Two rules need the owner's decision. Both are shown, neither is applied.</p>
+    <ul>
+      <li>
+        <strong>The internship week.</strong> The specification asks for exactly {SPEC_HOURS_PER_WEEK} hours a week, training included.
+        The internship policy has been {POLICY_HOURS} hours (six days of six hours) since 2026-12-04, and the careers pages state that week.
+        The terms below are checked against <strong>{hoursRequired} hours</strong>. <a href={otherHoursHref}>Check against {otherHours} instead</a>.
+      </li>
+      <li>
+        <strong>A closing date that passes.</strong> Today the careers gate stops listing a role and refuses applications once its
+        closing date passes. The specification says time never closes hiring: the role stays open without a closing date until
+        its seats have joined or an authorised admin closes it. Roles where the two disagree are under <a href={qs({ show: 'disagree' })}>Careers gate and specification disagree</a> ({totals.disagreements}).
+      </li>
+    </ul>
+  </div>
+
+  {!roles.readable && <div class="flash bad" role="alert">The role register could not be read, so no count on this page is real. Reload in a minute; if it persists, the database is unreachable from this deployment.</div>}
+  {roles.readable && !holders.readable && <div class="flash bad" role="alert">Offers and joiners could not be read. Joined and reserved show as zero here because they are unknown, not because nobody holds a seat.</div>}
+  {roles.readable && holders.readable && !holders.joinersReadable && <div class="flash warn" role="alert">The HR register could not be read, so nobody shows as joined. Offers are counted; joined seats are unknown.</div>}
+  {roles.readable && !reqs.readable && <div class="flash warn" role="note">Requisitions could not be read (the table is created by Create module tables on /admin/setup). Seats come from the number set on each role.</div>}
+
+  {roles.readable && (
+    <section class="tiles" aria-label="Totals">
+      {tiles.map((t) => <div class="tile"><span class="tv">{t.value}</span><span class="tl">{t.label}</span></div>)}
+    </section>
+  )}
+
+  {roles.readable && (
+    <p class="note">
+      Why most roles are blocked: the gate needs four confirmations from somebody accountable (the work exists, a supervisor is
+      assigned, the budget is approved, the terms are compliant) and an approved number of seats. A requisition approved by
+      two different people confirms the work and the budget; {linkedRequisitions === 0 ? 'no requisition is linked to any role yet, because nothing writes the link' : linkedRequisitions + ' requisition(s) are linked to roles'}.
+      Supervision and compliance confirmations, and the lawful basis an unpaid internship needs, have no record yet.
+      Being blocked here unpublishes nothing: what is live stays live until a person acts.
+      No cohort boundary is stored, so joiners from earlier intakes count against a role's seats.
+    </p>
+  )}
+
+  {roles.readable && (
+    <section class="block">
+      <h2>The seventeen HR specialisations</h2>
+      <p class="sub">
+        One listing per specialisation, {SEATS_PER_SPECIALISATION} seats each: {plan.seatsRequired} seats in all.
+        Published: {plan.published} ({plan.seatsPublished} seats). Blocked: {plan.blocked}. No listing: {plan.missing}.
+        Which listing is which specialisation is a reviewed mapping in src/lib/recruitment/internship-terms.ts, never a guess;
+        a close match is published only after a person confirms it. No listing is created from here.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Template</th><th>Specialisation</th><th>Listing</th><th>Match</th><th>Seats</th><th>Site</th><th>State</th><th>To publish</th></tr></thead>
+          <tbody>
+            {planRows.map((l) => (
+              <tr>
+                <td class="mono">{l.key}</td>
+                <td>{l.title}</td>
+                <td>{l.slug ? <a href={'/careers/' + l.slug}>{l.listingTitle}</a> : <span class="muted">None</span>}</td>
+                <td>{l.match}</td>
+                <td>{l.seats}</td>
+                <td>{l.live}</td>
+                <td><span class={'pill ' + l.tone}>{l.state}</span></td>
+                <td>
+                  {l.todo.length > 0 && (
+                    <details>
+                      <summary>{l.todo.length} item(s)</summary>
+                      <ul class="todo">{l.todo.map((t) => <li>{t}</li>)}</ul>
+                    </details>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
+
+  {roles.readable && (
+    <section class="block">
+      <h2>Every role</h2>
+      <form method="get" action={PAGE} class="filters">
+        <label>Show
+          <select name="show">
+            {SHOWS.map((s) => <option value={s.key} selected={s.key === show}>{s.label}</option>)}
+          </select>
+        </label>
+        <label>Department
+          <select name="dept">
+            <option value="">Every department</option>
+            {departments.map((d) => <option value={d.id} selected={d.id === dept}>{d.name}</option>)}
+          </select>
+        </label>
+        <label>Title contains
+          <input type="text" name="q" value={q} autocomplete="off" />
+        </label>
+        {hoursRequired !== SPEC_HOURS_PER_WEEK && <input type="hidden" name="hours" value={String(hoursRequired)} />}
+        <button type="submit">Show</button>
+      </form>
+      <p class="sub">{filtered.length === 0 ? 'No role matches.' : 'Roles ' + firstShown + ' to ' + lastShown + ' of ' + filtered.length + '.'}</p>
+
+      {shown.map((v) => (
+        <article class={'role' + (v.attention.length ? ' att' : '')}>
+          <div class="rh">
+            <div>
+              <a class="rt" href={'/admin/roles/' + v.id}>{v.title}</a>
+              <span class="rm">{v.department} &middot; {v.level} &middot; <a href={'/careers/' + v.slug}>/careers/{v.slug}</a></span>
+            </div>
+            <div class="rs">
+              <span class={'pill ' + (v.live ? 'good' : 'mute')}>{v.live ? 'Live today' : 'Not live today'}</span>
+              <span class="pill mute">{v.status}</span>
+              <span class={'pill ' + (v.publishable ? 'good' : 'warn')}>{v.publishable ? 'Passes the gate' : v.blockers.length + ' blocker(s)'}</span>
+            </div>
+          </div>
+          <dl class="nums">
+            <div><dt>Seats</dt><dd>{v.seats}{v.seatSource && <span class="src"> ({v.seatSource})</span>}</dd></div>
+            <div><dt>Joined</dt><dd>{v.joined}</dd></div>
+            <div><dt>Reserved</dt><dd>{v.reserved}</dd></div>
+            <div><dt>Available</dt><dd>{v.available}</dd></div>
+            <div><dt>Still to fill</dt><dd>{v.toFill}</dd></div>
+            <div><dt>Released offers</dt><dd>{v.released}</dd></div>
+            <div><dt>Apply takes</dt><dd>{v.accepting}</dd></div>
+            <div><dt>Closing date in markup</dt><dd>{v.validThrough || 'None'}</dd></div>
+          </dl>
+          {v.noOfInterns != null && v.seats === 'None recorded' && (
+            <p class="hint">The AICTE form says {v.noOfInterns} intern(s). That figure is not an approval, so it is not read as seats.</p>
+          )}
+          <p class="why">{v.reason}{v.wouldMove && ' On its own the lifecycle would move this to: ' + v.wouldMove + '.'}{v.overbooked && ' More people hold seats than there are seats; resolve by hand.'}</p>
+          {v.attention.length > 0 && <ul class="attn">{v.attention.map((a) => <li>{a}</li>)}</ul>}
+          {(v.blockers.length > 0 || v.internship) && (
+            <details>
+              <summary>
+                {v.internship ? 'Internship terms at ' + hoursRequired + ' hours' + (v.hours != null ? ' (the page states ' + v.hours + ')' : '') + ', and ' : ''}publication blockers
+              </summary>
+              <ul class="todo">{v.blockers.map((b) => <li>{b}</li>)}</ul>
+              {v.internship && v.termsHolds.length === 0 && <p class="ok">The internship terms pass at {hoursRequired} hours.</p>}
+            </details>
+          )}
+        </article>
+      ))}
+
+      {pages > 1 && (
+        <nav class="pager" aria-label="Pages">
+          {prevHref ? <a href={prevHref}>Previous</a> : <span class="muted">Previous</span>}
+          <span>Page {page} of {pages}</span>
+          {nextHref ? <a href={nextHref}>Next</a> : <span class="muted">Next</span>}
+        </nav>
+      )}
+    </section>
+  )}
+
+  <section class="block">
+    <h2>What every intern has, whatever the listing says</h2>
+    <ul class="prov">
+      <li>{PLATFORM_PROVISIONS.withdrawal.label}: <a href={PLATFORM_PROVISIONS.withdrawal.where}>{PLATFORM_PROVISIONS.withdrawal.where}</a></li>
+      <li>{PLATFORM_PROVISIONS.grievance.label}: <a href={PLATFORM_PROVISIONS.grievance.where}>{PLATFORM_PROVISIONS.grievance.where}</a></li>
+      <li>{PLATFORM_PROVISIONS.appeals.label}: <a href={PLATFORM_PROVISIONS.appeals.where}>{PLATFORM_PROVISIONS.appeals.where}</a></li>
+      <li>A completion certificate, issued from <a href="/admin/hr/completions">/admin/hr/completions</a></li>
+      <li>No application fee and no deposit, at any level</li>
+    </ul>
+  </section>
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 6px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 85ch; }
+  .decide { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); border-radius: 12px; padding: 12px 16px; margin: 0 0 14px; }
+  .decide .dh { font-size: 13px; font-weight: 700; color: var(--o-hi); margin: 0 0 6px; }
+  .decide ul { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--o-mid); line-height: 1.6; }
+  .decide li { margin: 0 0 6px; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 0 0 12px; }
+  .tile { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+  .tv { font-size: 20px; font-weight: 700; color: var(--o-hi); font-family: var(--o-font-mono); }
+  .tl { font-size: 11.5px; color: var(--o-soft); line-height: 1.35; }
+  .note { font-size: 12.5px; color: var(--o-mid); line-height: 1.6; margin: 0 0 16px; max-width: 95ch; }
+  .block { margin: 0 0 18px; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  .mono { font-family: var(--o-font-mono); }
+  .muted { color: var(--o-low); }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.good { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  details summary { cursor: pointer; font-size: 12px; color: var(--o-soft); }
+  .todo { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--o-mid); line-height: 1.5; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 8px; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .filters select, .filters input { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  .filters button { background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .role { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; }
+  .role.att { border-color: var(--o-warn-line); }
+  .rh { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+  .rt { font-size: 14px; font-weight: 700; color: var(--o-hi); text-decoration: none; }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .rs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px 12px; margin: 10px 0 6px; }
+  .nums div { display: grid; gap: 1px; }
+  .nums dt { font-size: 11px; color: var(--o-low); }
+  .nums dd { margin: 0; font-size: 13px; font-weight: 600; color: var(--o-hi); font-family: var(--o-font-mono); }
+  .nums .src { font-family: inherit; font-weight: 400; font-size: 11px; color: var(--o-low); }
+  .hint { font-size: 12px; color: var(--o-warn); margin: 0 0 4px; }
+  .why { font-size: 12.5px; color: var(--o-mid); margin: 0 0 4px; line-height: 1.5; }
+  .attn { margin: 4px 0 6px; padding-left: 18px; font-size: 12px; color: var(--o-warn); line-height: 1.5; }
+  .ok { font-size: 12px; color: var(--o-good); margin: 6px 0 0; }
+  .pager { display: flex; gap: 14px; align-items: center; justify-content: center; font-size: 13px; color: var(--o-mid); margin: 12px 0 0; }
+  .prov { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--o-mid); line-height: 1.7; }
+</style>
+</AdminLayout>
