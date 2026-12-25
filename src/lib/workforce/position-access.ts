@@ -23,8 +23,12 @@
 //
 // DERIVED, NOT STORED. Nothing here writes a grant. The decision is recomputed on every request from the
 // record as it stands, so a closed record, a department move or an onboarding status moved back takes
-// the workbench away on the next page load without anybody remembering to revoke it.
+// the workbench away on the next page load without anybody remembering to revoke it. That is why the
+// record's OWN department decides whenever it holds one (inHrDepartment): the role somebody was hired
+// into never changes, so letting it outrank a transfer would keep the workbench open after a move out.
 import { specialisationForSlug, specialisationCard, toolKeysFor, type SpecialisationCard } from '@/lib/hrms/hr-workbench';
+import { resolveIsIntern } from '@/lib/auth/intern-signals';
+import { isInternshipRecord } from '@/lib/auth/admin-access';
 
 /**
  * The departments whose people get the HR workbench. The only department literal in the workforce
@@ -97,11 +101,35 @@ export type WorkbenchDecision =
   | { ok: false; kind: 'waiting'; title: string; reason: string; onboardingStatus: string; specialisation: SpecialisationCard | null; roleTitle: string | null }
   | { ok: false; kind: 'refused'; title: string; reason: string };
 
-/** Is this record in the HR department, by the role it was hired into or by its own department? */
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Does the record's own department answer the question by itself? It does when it is a readable
+ * catalogue id ('people', 'engineering'). It does not when it is empty, or a uuid that cannot be
+ * compared with a catalogue id; then the role the person was hired into answers instead. Used also to
+ * decide whether a failed hired-role read leaves the answer unknown.
+ */
+export function departmentDecides(recordDepartmentId: string | null | undefined): boolean {
+  const own = String(recordDepartmentId ?? '').trim();
+  return own !== '' && !UUID_TEXT.test(own);
+}
+
+/**
+ * Is this record in the HR department?
+ *
+ * THE RECORD'S OWN DEPARTMENT DECIDES whenever it holds a department this layer can read (a slug such
+ * as 'people'). A transfer rewrites it (src/lib/hr-lifecycle.ts) and leaves the application alone, so
+ * the role somebody was hired into is history, not a current fact: a person moved out of People &
+ * Talent stops being HR on the next request.
+ *
+ * Only when the record has no department, or holds a UUID this layer cannot name (departments.id is a
+ * UUID in db/hr-schema.sql and a slug in src/lib/db/schema.ts), does the role they were hired into
+ * answer instead: one of the R01-R17 listings, or a role filed under People & Talent.
+ */
 export function inHrDepartment(f: Pick<WorkbenchFacts, 'hiredRole' | 'recordDepartmentId'>): boolean {
+  if (departmentDecides(f.recordDepartmentId)) return isHrDepartment(f.recordDepartmentId);
   if (f.hiredRole && specialisationForSlug(f.hiredRole.slug)) return true;
-  if (f.hiredRole && isHrDepartment(f.hiredRole.departmentId)) return true;
-  return isHrDepartment(f.recordDepartmentId);
+  return !!f.hiredRole && isHrDepartment(f.hiredRole.departmentId);
 }
 
 const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -158,16 +186,18 @@ export function decideWorkbench(f: WorkbenchFacts, next: string): WorkbenchDecis
   if (inHrDepartment(f)) {
     if (!isOnboarded(f.onboardingStatus)) {
       const s = String(f.onboardingStatus || 'pending').trim().toLowerCase();
+      // One sentence: where they are. The page's step list carries the process, so it is not told twice.
       return { ok: false, kind: 'waiting',
         title: 'Your HR workbench opens when onboarding is complete',
-        reason: 'Your onboarding is ' + (STATUS_WORDS[s] || s.replace(/_/g, ' ')) + '. The people desk marks it complete once your joining details are checked, and the workbench opens on its own the moment they do. Nobody has to give you anything else.',
+        reason: 'Your onboarding is ' + (STATUS_WORDS[s] || s.replace(/_/g, ' ')) + '. Nobody has to give you anything else.',
         onboardingStatus: s, specialisation: card, roleTitle };
     }
     return { ok: true, view: f.isIntern ? 'intern' : 'employee', specialisation: card,
       match: matched ? matched.match : null, toolKeys: card ? toolKeysFor(card.key) : [], roleTitle };
   }
 
-  if (f.hiredRoleRead === 'failed') {
+  // A failed role read leaves the answer unknown only when the record's own department could not give it.
+  if (f.hiredRoleRead === 'failed' && !departmentDecides(f.recordDepartmentId)) {
     return { ok: false, kind: 'refused', title: 'We could not confirm your role just now',
       reason: 'The workbench checks which role you were hired into before it opens. That check did not answer. Nothing has changed; reload in a moment.' };
   }
@@ -185,7 +215,8 @@ export type WorkbenchDoor = 'open' | 'waiting' | null;
  * Whether the workspace shows a door to the workbench, from facts the composer already holds (no
  * query). Never wider than decideWorkbench(): it admits on the record's own department and on the
  * HR-staff capability only, both of which the page admits too. A person the page admits through the
- * hired role alone (a record with no department) sees the door on their track portal instead.
+ * hired role alone (a record with no department, or one this layer cannot name) sees the door on their
+ * track portal, and the link in the notification that onboarding is complete, instead.
  */
 export function workbenchDoor(f: {
   hasRecord: boolean;
@@ -215,8 +246,18 @@ export interface PreviewLine {
 }
 
 export interface PositionPreview {
-  /** The role is an internship by its level, engagement type or title. */
+  /**
+   * The person hired into it will be treated as an intern: the HR desk and the internship pages decide
+   * with resolveIsIntern() over the record the hire writes (its level, and its title as designation).
+   */
   internship: boolean;
+  /** The admin console's own internship test (isInternshipRecord, on the title) would also recognise them. */
+  consoleSeesInternship: boolean;
+  /**
+   * The role SAYS internship somewhere (engagement type, level or title) but the platform will not treat
+   * the hire as one. Said to the editor, because that is where it can be fixed.
+   */
+  mismatch: string | null;
   hrDepartment: boolean;
   specialisation: SpecialisationCard | null;
   match: 'same' | 'close' | null;
@@ -228,11 +269,18 @@ export interface PositionPreview {
   publishing: string;
 }
 
-const INTERN_WORD = /\b(intern|internship|apprentice|apprenticeship|trainee)\b/i;
+/** The words that make a role READ as an internship to a person. Used only to spot a mismatch. */
+const SAYS_INTERNSHIP = /\b(intern|internship|apprentice|apprenticeship|trainee)\b/i;
 
 /**
  * WHAT THE PERSON HIRED INTO THIS ROLE WILL GET — shown to whoever creates or edits the role, before it
  * is published, so the access a position carries is visible where the position is defined.
+ *
+ * IT USES THE GATES' OWN RULES, NOT A GUESS. The hire path writes the record as employment_type
+ * 'full_time' with the role title as designation (src/lib/hr/sync.ts) and reaches the role's level
+ * through the application, so the preview asks resolveIsIntern() (the HR desk and the internship pages)
+ * and isInternshipRecord() (the admin console) about exactly that record. A preview that promised a
+ * refusal the gate does not make would be a false assurance to the person deciding the role.
  */
 export function previewPositionAccess(role: {
   slug: string | null;
@@ -241,11 +289,23 @@ export function previewPositionAccess(role: {
   level: string | null;
   engagementType: string | null;
 }): PositionPreview {
-  const internship = INTERN_WORD.test(String(role.level || '')) || INTERN_WORD.test(String(role.engagementType || ''))
-    || INTERN_WORD.test(String(role.title || ''));
+  const internship = resolveIsIntern({ seniority: role.level, employmentType: 'full_time', designation: role.title });
+  const consoleSeesInternship = isInternshipRecord('full_time', role.title);
+  const saysInternship = SAYS_INTERNSHIP.test(String(role.level || '')) || SAYS_INTERNSHIP.test(String(role.engagementType || ''))
+    || SAYS_INTERNSHIP.test(String(role.title || ''));
+  const mismatch = saysInternship && !internship
+    ? 'This role reads as an internship, but the person hired into it will be treated as an employee: the platform '
+      + 'recognises an internship by the level (Intern or Apprentice) or by "Intern" in the title. Set the level to '
+      + 'Intern or Apprentice if it is one.'
+    : null;
   const matched = specialisationForSlug(role.slug);
   const card = matched ? specialisationCard(matched.key) : null;
-  const hr = !!matched || isHrDepartment(role.departmentId);
+  // The hire copies the role's department onto the record (src/lib/hr/sync.ts), so the record the
+  // person will have is asked the same question the workbench asks of it.
+  const hr = inHrDepartment({
+    hiredRole: { slug: role.slug, title: role.title, departmentId: role.departmentId },
+    recordDepartmentId: role.departmentId,
+  });
 
   const opens: PreviewLine[] = [
     { label: 'Their own workspace', href: '/portal/employee',
@@ -262,8 +322,12 @@ export function previewPositionAccess(role: {
   }
   const never: string[] = [];
   if (internship) {
-    never.push('The admin console and the HR desk: an internship is refused both, whatever the account says.');
-    never.push('Live employee or applicant records: interns practise on fictional or anonymised cases.');
+    never.push(consoleSeesInternship
+      ? 'The HR desk and the admin console: an internship record is refused both, whatever role the account carries.'
+      : 'The HR desk: an internship record is refused it, whatever role the account carries. The admin console is not '
+        + 'opened by the position either; it opens only if somebody gives the account an admin role on /admin/users, '
+        + 'and its own internship check reads the title, which here does not say Intern.');
+    never.push('Live employee or applicant records. The workbench uses fictional or anonymised cases.');
   } else if (hr) {
     never.push('The HR desk is not opened by the position. Live records and company-wide leave decisions are given one person at a time, by the owner, as the HR staff role on /admin/users.');
   } else {
@@ -273,11 +337,13 @@ export function previewPositionAccess(role: {
 
   return {
     internship,
+    consoleSeesInternship,
+    mismatch,
     hrDepartment: hr,
     specialisation: card,
     match: matched ? matched.match : null,
     opens,
     never,
-    publishing: 'Publishing this role gives applicants nothing. Access starts only after a hire creates the employee record, and the position features above only after onboarding is complete.',
+    publishing: 'Publishing this role gives applicants nothing. Access starts only when a hire creates the employee record.',
   };
 }

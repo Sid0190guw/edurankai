@@ -123,7 +123,7 @@ if (Astro.request.method === 'POST') {
   // hire on day one because their ID upload didn't pass or the bank app was
   // glitchy. Identity verification is treated like the 2FA scan elsewhere —
   // we never block on missing documents.
-  await db.execute(sql`
+  const saved = rows(await db.execute(sql`
     UPDATE hr_employees SET
       bank_name = COALESCE(${bankName}, bank_name),
       bank_account_number = COALESCE(${bankAcc}, bank_account_number),
@@ -144,8 +144,26 @@ if (Astro.request.method === 'POST') {
       -- onboarding" counts on two analytics screens, and left HR to notice on their own that a
       -- finished onboarding had reopened. The CASE keeps a settled state settled; only a record that
       -- has not been checked yet moves to 'submitted'.
+      --
+      -- BUT CHECKED MEANS THESE VALUES WERE CHECKED. A 'verified' record whose bank or identity
+      -- details are rewritten goes back to 'submitted', because the values on file are no longer the
+      -- ones the people desk read, and finishing onboarding from Checked (which now opens a
+      -- position's features) must not vouch for numbers nobody looked at. The right-hand side of SET
+      -- sees the row as it was before this statement, so each test compares the old value with the
+      -- value this statement writes. Saving the same details again, or changing only the branch or
+      -- the emergency contact, keeps Checked. 'complete' is the end state and stays.
       onboarding_status = CASE
-        WHEN onboarding_status IN ('verified', 'complete') THEN onboarding_status
+        WHEN onboarding_status = 'complete' THEN onboarding_status
+        WHEN onboarding_status = 'verified'
+         AND bank_name IS NOT DISTINCT FROM COALESCE(${bankName}, bank_name)
+         AND bank_account_number IS NOT DISTINCT FROM COALESCE(${bankAcc}, bank_account_number)
+         AND bank_ifsc IS NOT DISTINCT FROM COALESCE(${bankIfsc}, bank_ifsc)
+         AND govt_id_type IS NOT DISTINCT FROM COALESCE(${govtIdType}, govt_id_type)
+         AND govt_id_number IS NOT DISTINCT FROM COALESCE(${govtIdNumber}, govt_id_number)
+         AND govt_id_doc_url IS NOT DISTINCT FROM COALESCE(${govtIdDoc}, govt_id_doc_url)
+         AND noc_doc_url IS NOT DISTINCT FROM COALESCE(${nocDoc}, noc_doc_url)
+         AND pan_number IS NOT DISTINCT FROM COALESCE(${pan}, pan_number)
+        THEN onboarding_status
         ELSE 'submitted' END,
       -- COALESCE for the same reason: this column means "when they first sent their joining
       -- details", and a later correction should not rewrite that date.
@@ -156,11 +174,17 @@ if (Astro.request.method === 'POST') {
     -- and government-identity columns are the payload, so the check belongs on the statement that
     -- sets them rather than only on the query that found them.
     WHERE id = ${emp.id} AND (user_id = ${uid} OR user_id IS NULL)
-  `);
-  if (emp.onboarding_status !== 'verified' && emp.onboarding_status !== 'complete') {
-    emp.onboarding_status = 'submitted';
+    RETURNING onboarding_status
+  `));
+  // What the record says now, from the write itself: Checked may have gone back to Submitted above.
+  const wrote = saved.length > 0;
+  if (wrote) {
+    emp.onboarding_status = String((saved[0] as any).onboarding_status || 'submitted');
+    msg = 'submitted';
+  } else {
+    // Nothing matched, so nothing was saved, and the page must not say it was.
+    msg = 'Your details could not be saved to your record, so nothing was changed. Write to hr@edurankai.in and the people desk will sort it out.';
   }
-  msg = 'submitted';
 
   // A WRITE OF BANK AND IDENTITY DETAILS LEAVES A RECORD, AND SOMEBODY IS TOLD IT ARRIVED.
   //
@@ -169,7 +193,7 @@ if (Astro.request.method === 'POST') {
   // told, so nothing prompted anyone to check it before the first payroll run — while reviewDoc(),
   // three files away, explicitly protects the same class of record. The VALUES are never written into
   // the audit diff: what is recorded is which kinds of detail arrived, not the numbers themselves.
-  try {
+  if (wrote) try {
     const { logAudit } = await import('@/lib/audit');
     await logAudit({
       userId: String(user.id), action: 'hr.joining_details_submitted', entity: 'hr_employee',
@@ -180,14 +204,14 @@ if (Astro.request.method === 'POST') {
           govtIdNumber ? 'government ID' : null,
           (emergencyName || emergencyPhone) ? 'emergency contact' : null,
         ].filter(Boolean),
-        onboardingStatus: 'submitted',
+        onboardingStatus: String(emp.onboarding_status || 'submitted'),
       },
     });
   } catch (e: any) {
     console.error('[portal/employee/onboarding] the audit record for joining details was NOT written -', e?.cause?.message || e?.message);
   }
 
-  try {
+  if (wrote) try {
     const { notifyAllAdmins } = await import('@/lib/notify');
     // IT POINTS AT THE SCREEN WHERE THE ACTION IS.
     //

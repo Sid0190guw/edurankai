@@ -11,13 +11,13 @@ import { HR_SPECIALISATION_LISTINGS } from '@/lib/recruitment/internship-terms';
 const NEXT = '/portal/employee/workbench';
 const R02_SLUG = HR_SPECIALISATION_LISTINGS.R02!.slug;
 
-/** An open internship record in Engineering, onboarding complete, no hired role read: the baseline. */
+/** An open internship record with no readable department, onboarding complete, no hired role read. */
 const base = (over: Partial<WorkbenchFacts> = {}): WorkbenchFacts => ({
   holdsEmployeeManage: false,
   record: 'ok',
   isIntern: true,
   onboardingStatus: 'complete',
-  recordDepartmentId: 'engineering',
+  recordDepartmentId: null,
   designation: 'Intern',
   hiredRole: null,
   hiredRoleRead: 'none',
@@ -41,12 +41,22 @@ describe('the HR department and onboarding words', () => {
     expect(isOnboarded(' Complete ')).toBe(true);
     for (const s of ['pending', 'submitted', 'verified', '', null, undefined]) expect(isOnboarded(s)).toBe(false);
   });
-  it('counts a record as HR by its hired listing, the hired role\'s department, or its own department', () => {
-    expect(inHrDepartment({ hiredRole: hiredR02, recordDepartmentId: null })).toBe(true);
-    expect(inHrDepartment({ hiredRole: { slug: 'not-a-listing', title: null, departmentId: 'people' }, recordDepartmentId: 'x' })).toBe(true);
+  it('counts a record as HR by its own department first, then by the role it was hired into', () => {
+    // The record's own department, when it is a readable catalogue id, decides on its own.
     expect(inHrDepartment({ hiredRole: null, recordDepartmentId: 'people' })).toBe(true);
+    expect(inHrDepartment({ hiredRole: hiredR02, recordDepartmentId: 'people' })).toBe(true);
+    // No department on the record, or one stored as a uuid that cannot be compared: the hired role answers.
+    expect(inHrDepartment({ hiredRole: hiredR02, recordDepartmentId: null })).toBe(true);
+    expect(inHrDepartment({ hiredRole: hiredR02, recordDepartmentId: '6f1c1c62-3c1e-4a8e-9a43-0d3c8f0a9b11' })).toBe(true);
+    expect(inHrDepartment({ hiredRole: { slug: 'not-a-listing', title: null, departmentId: 'people' }, recordDepartmentId: null })).toBe(true);
     expect(inHrDepartment({ hiredRole: { slug: 'backend-intern', title: null, departmentId: 'engineering' }, recordDepartmentId: 'engineering' })).toBe(false);
     expect(inHrDepartment({ hiredRole: null, recordDepartmentId: null })).toBe(false);
+  });
+  it('stops counting somebody hired into HR who has since moved to another department', () => {
+    expect(inHrDepartment({ hiredRole: hiredR02, recordDepartmentId: 'engineering' })).toBe(false);
+    expect(inHrDepartment({ hiredRole: { slug: 'not-a-listing', title: null, departmentId: 'people' }, recordDepartmentId: 'x' })).toBe(false);
+    const moved = decideWorkbench(base({ hiredRole: hiredR02, hiredRoleRead: 'ok', recordDepartmentId: 'engineering' }), NEXT);
+    expect(moved.ok === false && moved.kind === 'refused' && moved.title).toBe('The HR workbench is for People & Talent');
   });
 });
 
@@ -205,8 +215,18 @@ describe('the permission preview on the role editor', () => {
     expect(p.opens[1].detail).toContain('R02');
     expect(p.opens[1].detail).toContain(String(SPECIALISATION_TOOLS.R02.length) + ' calculators');
     expect(p.opens[1].detail).toContain('onboarding complete');
-    expect(p.never.join(' ')).toContain('admin console and the HR desk');
+    expect(p.never.join(' ')).toContain('The HR desk and the admin console');
     expect(p.never.join(' ')).toContain('fictional or anonymised');
+    expect(p.consoleSeesInternship).toBe(true);
+    expect(p.mismatch).toBeNull();
+  });
+
+  it('never promises the admin console refusal for an internship the console cannot recognise', () => {
+    // Level says Intern, so the desk refuses it; the title does not say Intern, so the console does not.
+    const p = previewPositionAccess({ slug: 'campus-ambassador', title: 'Campus Ambassador', departmentId: 'people', level: 'Intern', engagementType: 'Internship' });
+    expect(p.internship).toBe(true);
+    expect(p.consoleSeesInternship).toBe(false);
+    expect(p.never.join(' ')).not.toContain('The HR desk and the admin console');
   });
 
   it('tells an HR role that is not an internship that the HR desk is given per person, not by the position', () => {
@@ -229,9 +249,19 @@ describe('the permission preview on the role editor', () => {
     const r = { slug: 'x', title: 'Analyst', departmentId: 'engineering', level: 'Mid', engagementType: 'Full-Time' };
     expect(previewPositionAccess(r).internship).toBe(false);
     expect(previewPositionAccess({ ...r, level: 'Intern' }).internship).toBe(true);
-    expect(previewPositionAccess({ ...r, engagementType: 'Apprenticeship' }).internship).toBe(true);
     expect(previewPositionAccess({ ...r, title: 'Research Intern' }).internship).toBe(true);
     // A word that merely contains the letters is not one.
     expect(previewPositionAccess({ ...r, title: 'Internal Auditor' }).internship).toBe(false);
+    expect(previewPositionAccess({ ...r, title: 'Internal Auditor' }).mismatch).toBeNull();
+    expect(previewPositionAccess(r).mismatch).toBeNull();
+  });
+
+  it('warns, rather than over-claims, when the role reads as an internship the platform will not treat as one', () => {
+    // The hire writes a full-time record with the role's title; nothing reads the engagement type.
+    const r = { slug: 'x', title: 'Analyst', departmentId: 'engineering', level: 'Mid', engagementType: 'Apprenticeship' };
+    const p = previewPositionAccess(r);
+    expect(p.internship).toBe(false);
+    expect(p.mismatch).toContain('treated as an employee');
+    expect(p.publishing).toBe('Publishing this role gives applicants nothing. Access starts only when a hire creates the employee record.');
   });
 });

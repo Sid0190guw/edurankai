@@ -12,7 +12,7 @@ import { sql } from 'drizzle-orm';
 import { holdsCapability } from '@/lib/auth/capability';
 import { requireEmployee, type Workspace, type WorkspaceUser } from '@/lib/auth/workspace-access';
 import {
-  decideWorkbench, inHrDepartment, isHrDepartment, type HiredRole, type RecordState, type WorkbenchDecision,
+  decideWorkbench, inHrDepartment, departmentDecides, type HiredRole, type RecordState, type WorkbenchDecision,
 } from '@/lib/workforce/position-access';
 import { specialisationForSlug, specialisationCard } from '@/lib/hrms/hr-workbench';
 import type { OnboardingOpened } from '@/lib/hire-completion';
@@ -86,13 +86,12 @@ export async function featuresOpenedBy(employeeId: string): Promise<OnboardingOp
   }
   const hired = await hiredRoleFor(id);
   // A failed role read is not "not in HR". Only the record's own department can still answer it.
-  if (hired.read === 'failed' && !isHrDepartment(recordDepartmentId)) return null;
-  const matched = hired.role ? specialisationForSlug(hired.role.slug) : null;
+  if (hired.read === 'failed' && !departmentDecides(recordDepartmentId)) return null;
+  const hrWorkbench = inHrDepartment({ hiredRole: hired.role, recordDepartmentId });
+  // A specialisation is named only alongside the workbench it opens.
+  const matched = hrWorkbench && hired.role ? specialisationForSlug(hired.role.slug) : null;
   const card = matched ? specialisationCard(matched.key) : null;
-  return {
-    hrWorkbench: inHrDepartment({ hiredRole: hired.role, recordDepartmentId }),
-    specialisation: card ? card.key + ' ' + card.name : null,
-  };
+  return { hrWorkbench, specialisation: card ? card.key + ' ' + card.name : null };
 }
 
 export type HrWorkbenchGate = WorkbenchDecision & { workspace?: Workspace | null };

@@ -120,8 +120,8 @@ describe('requireHrWorkbench', () => {
     expect(world.queries[0].params).toEqual([EMP]);
   });
 
-  it('opens an intern\'s specialisation by the listing they were hired into, whatever the record\'s department', async () => {
-    world.own = { ok: true, workspace: workspace() };
+  it('opens an intern\'s specialisation by the listing they were hired into when the record names no readable department', async () => {
+    world.own = { ok: true, workspace: workspace({ department: null }) };
     world.answer = (t) => (isHiredRoleRead(t) ? [{ slug: R02_SLUG, title: 'Talent Acquisition Intern', department_id: 'people' }] : []);
     const g = await requireHrWorkbench(intern);
     expect(g.ok && g.view).toBe('intern');
@@ -130,11 +130,25 @@ describe('requireHrWorkbench', () => {
     expect(g.workspace && g.workspace.employeeId).toBe(EMP);
   });
 
-  it('refuses as "could not confirm" when the hired role read fails outside HR', async () => {
-    world.own = { ok: true, workspace: workspace() };
+  it('refuses as "could not confirm" when the hired role read fails and the record names no department', async () => {
+    world.own = { ok: true, workspace: workspace({ department: null }) };
     world.answer = () => { throw pgError('57014'); };
     const g = await requireHrWorkbench(intern);
     expect(g.ok === false && g.kind === 'refused' && g.title).toBe('We could not confirm your role just now');
+  });
+
+  it('lets the record\'s own department answer when the hired role read fails', async () => {
+    world.own = { ok: true, workspace: workspace() };
+    world.answer = () => { throw pgError('57014'); };
+    const g = await requireHrWorkbench(intern);
+    expect(g.ok === false && g.kind === 'refused' && g.title).toBe('The HR workbench is for People & Talent');
+  });
+
+  it('refuses somebody hired into an HR listing whose record has since moved to another department', async () => {
+    world.own = { ok: true, workspace: workspace() };
+    world.answer = (t) => (isHiredRoleRead(t) ? [{ slug: R02_SLUG, title: 'Talent Acquisition Intern', department_id: 'people' }] : []);
+    const g = await requireHrWorkbench(intern);
+    expect(g.ok === false && g.kind === 'refused' && g.title).toBe('The HR workbench is for People & Talent');
   });
 
   it('refuses an intern outside HR', async () => {
@@ -175,12 +189,24 @@ describe('featuresOpenedBy: what finishing onboarding opened, said to the person
       : isHiredRoleRead(t) ? [{ slug: 'backend-intern', title: 'Backend Intern', department_id: 'engineering' }] : []);
     expect(await featuresOpenedBy(EMP)).toEqual({ hrWorkbench: false, specialisation: null });
   });
-  it('does not guess when the hired role could not be read and the record is not in HR', async () => {
+  it('does not guess when the hired role could not be read and the record names no department', async () => {
+    world.answer = (t) => {
+      if (isRecordRead(t)) return [{ department_id: null, is_active: true }];
+      throw pgError('57014');
+    };
+    expect(await featuresOpenedBy(EMP)).toBeNull();
+  });
+  it('lets the record\'s own department answer when the hired role could not be read', async () => {
     world.answer = (t) => {
       if (isRecordRead(t)) return [{ department_id: 'engineering', is_active: true }];
       throw pgError('57014');
     };
-    expect(await featuresOpenedBy(EMP)).toBeNull();
+    expect(await featuresOpenedBy(EMP)).toEqual({ hrWorkbench: false, specialisation: null });
+  });
+  it('opens nothing for somebody hired into an HR listing who has moved department, and names no specialisation', async () => {
+    world.answer = (t) => (isRecordRead(t) ? [{ department_id: 'engineering', is_active: true }]
+      : isHiredRoleRead(t) ? [{ slug: R02_SLUG, title: 'Talent Acquisition Intern', department_id: 'people' }] : []);
+    expect(await featuresOpenedBy(EMP)).toEqual({ hrWorkbench: false, specialisation: null });
   });
 });
 
