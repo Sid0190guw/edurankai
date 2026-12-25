@@ -408,6 +408,12 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // refuses. 'hr' is held below super_admin by `hr`, and `hr` holds match.run, so every account
       // offered this entry can actually open it.
       { id: 'hr-role-compare', label: 'Role comparison', href: '/admin/hr/role-compare',         icon: 'grid',     section: 'hr' },
+      // THE HRMS OPERATING MODEL (src/lib/hrms). The proposed role / skill / duty / feature catalogue,
+      // with an access preview that shows a duty never grants anything; and the procedures' arithmetic
+      // as forms. Both read no person and write nothing, so the 'hr' view that middleware already
+      // applies to /admin/hr/* is the whole gate, and each page asks it again for itself.
+      { id: 'hr-operating-model', label: 'Operating model', href: '/admin/hr/operating-model',   icon: 'grid',     section: 'hr' },
+      { id: 'hr-operating-tools', label: 'Operating tools', href: '/admin/hr/operating-tools',   icon: 'chart',    section: 'hr' },
       { id: 'hr-bgv',         label: 'BGV (verification)', href: '/admin/hr/bgv',                icon: 'shield',   section: 'hr' },
       { id: 'hr-classification',label: 'Classification register', href: '/admin/hr/classification', icon: 'grid', section: 'hr' },
       // Which portal each person is in (Employee, Intern, Contract, Freelance, Consultant, Volunteer,

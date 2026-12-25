@@ -1,0 +1,195 @@
+---
+// /admin/hr/operating-model — THE PROPOSED ROLE, SKILL, DUTY AND FEATURE CATALOGUE.
+//
+// The 22 starter rows of the HRMS directive (R01-R22), read through src/lib/hrms/catalogue.ts: for
+// each role, the skill and the observable test that shows it, the duty with its trigger, response,
+// deliverable, reviewer and fallback, and the feature the duty needs.
+//
+// WHAT THIS PAGE MUST NOT SUGGEST, and says on its face:
+//   - A role here appoints nobody. Every entry is PROPOSED. Titles R13-R17 additionally need checking
+//     against the organisation's authorised records before anybody uses them.
+//   - A duty grants nothing. Every seeded feature is request-only, and the access preview below shows
+//     what a person newly assigned the duties would have to ask for: all of it.
+//   - Nothing here sets pay, writes an appointment or changes a permission. It is a GET and it reads
+//     no database: the catalogue is in the repository, so it renders even when the database is down.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { buildCatalogue, catalogueErrors, accessDiff, TITLES_REQUIRING_VALIDATION } from '@/lib/hrms/catalogue';
+
+const PAGE = '/admin/hr/operating-model';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!(await canAccessSection(user, 'hr', 'view'))) return Astro.redirect('/admin?denied=operating-model');
+
+// Everything the markup reads, declared before it. `const` is not hoisted.
+const cat = buildCatalogue();
+const errors = catalogueErrors(cat);
+const wanted = String(Astro.url.searchParams.get('role') || '').trim().toUpperCase();
+
+const roles = [...cat.roles.values()].map((r) => ({
+  key: r.key,
+  title: r.title,
+  status: r.status,
+  needsRecord: TITLES_REQUIRING_VALIDATION.includes(r.key),
+  previewHref: PAGE + '?role=' + encodeURIComponent(r.key) + '#preview',
+  selected: r.key === wanted,
+  skills: r.skillKeys.map((k) => cat.skills.get(k)).filter((s) => !!s).map((s) => ({ key: s!.key, name: s!.name, test: s!.evidenceTest, verifier: s!.verifier })),
+  duties: r.dutyKeys.map((k) => cat.duties.get(k)).filter((d) => !!d).map((d) => ({
+    key: d!.key, fixed: d!.fixed, trigger: d!.trigger, response: d!.response, deliverable: d!.deliverable,
+    reviewer: d!.reviewer, fallback: d!.fallback,
+    features: d!.featureKeys.map((f) => cat.features.get(f)).filter((f) => !!f).map((f) => ({ key: f!.key, name: f!.name, action: f!.action })),
+  })),
+}));
+
+const selected = roles.find((r) => r.selected) || null;
+const preview = selected ? accessDiff(cat, selected.duties.map((d) => d.key), [], [], new Date().toISOString()) : [];
+const needRecordCount = roles.filter((r) => r.needsRecord).length;
+const requestOnly = [...cat.features.values()].every((f) => f.defaultAccess === 'request_only');
+const counts = [
+  { label: 'Roles', n: cat.roles.size, note: 'All proposed' },
+  { label: 'Skills', n: cat.skills.size, note: 'Each with an observable test' },
+  { label: 'Duties', n: cat.duties.size, note: 'Each with a reviewer and a fallback' },
+  { label: 'Features', n: cat.features.size, note: requestOnly ? 'All request-only' : 'Not all request-only' },
+];
+---
+<AdminLayout title="Operating model" activeNav="hr">
+<div class="wrap">
+  <p class="eyebrow">HR &middot; Operating model &middot; Catalogue</p>
+  <h1>Operating model</h1>
+  <p class="lede">
+    The proposed catalogue of HR roles, the skills each needs and how a skill is observed, the duties each carries
+    and the features a duty needs. Every entry is a proposal: it appoints nobody, sets no pay and grants no access.
+    A feature named by a duty is something to request with a purpose, approved by a named person; holding the duty
+    is never the grant. The arithmetic the duties rely on is on <a href="/admin/hr/operating-tools">Operating tools</a>.
+  </p>
+
+  {errors.length > 0 && (
+    <div class="flash bad" role="alert">
+      The catalogue has {errors.length} consistency {errors.length === 1 ? 'problem' : 'problems'}:
+      <ul>{errors.map((e) => <li>{e}</li>)}</ul>
+    </div>
+  )}
+  <div class="flash">
+    {needRecordCount} role titles ({TITLES_REQUIRING_VALIDATION.join(', ')}) must be checked against the organisation's
+    authorised records before they are used for anybody. Every other title is also unverified until someone checks it.
+  </div>
+
+  <div class="cards">
+    {counts.map((c) => (
+      <div class="pc"><span class="pn">{c.label}</span><span class="pv">{c.n}</span><span class="pa">{c.note}</span></div>
+    ))}
+  </div>
+
+  {selected && (
+    <section class="preview" id="preview">
+      <h2>Access preview: {selected.key} {selected.title}</h2>
+      <p class="sub">
+        What a person newly assigned these duties starts from. Access grants and requests are not recorded in this
+        system yet, so nobody has a grant below: each feature shows what would have to be requested.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Feature</th><th>State</th><th>Why</th><th>Because of</th></tr></thead>
+          <tbody>
+            {preview.map((l) => (
+              <tr>
+                <td>{l.featureKey} {l.featureName}</td>
+                <td><span class={'st st-' + l.state.toLowerCase().replace(/\s+/g, '-')}>{l.state}</span></td>
+                <td class="sub">{l.reason}</td>
+                <td>{l.becauseOf.join(', ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p class="sub"><a href={PAGE}>Close the preview</a></p>
+    </section>
+  )}
+
+  <h2>Roles <span class="count">{roles.length}</span></h2>
+  <div class="roles">
+    {roles.map((r) => (
+      <article class={'role' + (r.selected ? ' on' : '')} id={'role-' + r.key}>
+        <header>
+          <span class="rk">{r.key}</span>
+          <h3>{r.title}</h3>
+          <span class="badge">Proposed</span>
+          {r.needsRecord && <span class="badge warn">Title needs an authorised record</span>}
+          <a class="pp" href={r.previewHref}>Preview access</a>
+        </header>
+        {r.skills.map((s) => (
+          <div class="blk">
+            <span class="bk">{s.key} &middot; Skill</span>
+            <p><strong>{s.name}.</strong> Observed by: {s.test} Verified by: {s.verifier}.</p>
+          </div>
+        ))}
+        {r.duties.map((d) => (
+          <div class="blk">
+            <span class="bk">{d.key} &middot; Duty</span>
+            <dl>
+              <div><dt>Fixed duty</dt><dd>{d.fixed}</dd></div>
+              <div><dt>When</dt><dd>{d.trigger}</dd></div>
+              <div><dt>Response</dt><dd>{d.response}</dd></div>
+              <div><dt>Proof</dt><dd>{d.deliverable}</dd></div>
+              <div><dt>Reviewer</dt><dd>{d.reviewer}</dd></div>
+              <div><dt>Fallback</dt><dd>{d.fallback}</dd></div>
+            </dl>
+            {d.features.map((f) => (
+              <p class="feat"><span class="bk">{f.key} &middot; Feature</span> <strong>{f.name}</strong>: {f.action}. <span class="ro">Request only</span></p>
+            ))}
+          </div>
+        ))}
+      </article>
+    ))}
+  </div>
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 22px 0 10px; }
+  h3 { font-size: 14.5px; color: var(--o-hi); margin: 0; font-weight: 650; }
+  .count { font-size: 12px; color: var(--o-mid); font-weight: 500; }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 85ch; }
+  .lede a, .sub a { color: var(--o-accent); }
+  .flash { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border-color: var(--o-bad-line); color: var(--o-bad); }
+  .flash ul { margin: 6px 0 0; padding-left: 18px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .pc { display: grid; gap: 4px; background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; }
+  .pn { font-size: 13px; font-weight: 650; color: var(--o-hi); }
+  .pv { font-size: 20px; font-weight: 700; color: var(--o-hi); }
+  .pa { font-size: 12px; color: var(--o-mid); }
+  .preview { margin: 18px 0 0; background: var(--o-bg2); border: 1px solid var(--o-brand); border-radius: 12px; padding: 12px 14px; }
+  .preview h2 { margin-top: 0; }
+  .sub { font-size: 12.5px; color: var(--o-mid); line-height: 1.5; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; margin: 8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; color: var(--o-soft); }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--o-mid); padding: 9px 12px; border-bottom: 1px solid var(--o-stroke); }
+  td { padding: 9px 12px; border-bottom: 1px solid var(--o-stroke); vertical-align: top; }
+  .st { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); white-space: nowrap; }
+  .st-request-access { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .st-available { color: var(--o-good); border-color: var(--o-good-line); }
+  .st-missing { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .roles { display: grid; gap: 10px; }
+  .role { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; }
+  .role.on { border-color: var(--o-brand); }
+  .role header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+  .rk { font-family: var(--o-font-mono); font-size: 12px; color: var(--o-low); }
+  .badge { font-size: 11px; color: var(--o-mid); border: 1px solid var(--o-stroke); border-radius: 999px; padding: 1px 8px; }
+  .badge.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pp { margin-left: auto; font-size: 12px; color: var(--o-accent); text-decoration: none; }
+  .blk { border-top: 1px dashed var(--o-stroke); padding: 8px 0 0; margin: 8px 0 0; font-size: 12.5px; color: var(--o-soft); line-height: 1.55; }
+  .blk p { margin: 4px 0; }
+  .bk { font-size: 11px; color: var(--o-low); text-transform: uppercase; letter-spacing: 0.04em; }
+  dl { margin: 4px 0; display: grid; gap: 2px; }
+  dl div { display: grid; grid-template-columns: 110px 1fr; gap: 10px; }
+  dt { color: var(--o-mid); }
+  dd { margin: 0; color: var(--o-soft); }
+  .feat { margin-top: 6px; }
+  .ro { font-size: 11px; color: var(--o-warn); }
+  @media (max-width: 640px) { dl div { grid-template-columns: 1fr; gap: 0; } .pp { margin-left: 0; } }
+</style>
+</AdminLayout>

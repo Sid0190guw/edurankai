@@ -1,0 +1,31 @@
+# Master implementation status
+
+States: **Done** (verified live or by a named test), **Partial** (some parts verified, the rest listed
+in REMAINING_WORK.md), **Not started**, **Owner** (waits on a decision only the owner can make).
+
+Last updated: 2026-12-25.
+
+| Phase | Scope | State | Evidence |
+|---|---|---|---|
+| 0 | Finish earlier authorised work | Done | Pull requests #58, #59, #60 and #61 merged; #1 closed after its useful part was integrated in #59. One local SAMARTH rewrite is held because it conflicts with live content and owner rules (Owner). |
+| 1 | Audit of the existing system | Partial | Seven audits, kept outside the repository because they name open defects. Public summary: `docs/audit-2026-12-04-market-readiness.md`. |
+| 2 | Universal role and capability framework | Partial | `src/lib/hrms/catalogue.ts`: 22 proposed role templates with skills, duties and request-only features, and an access diff in which a duty never grants access. Shown at `/admin/hr/operating-model`. Not yet stored in the database. Enforcement stays with `src/lib/auth/permissions.ts` and `registry.ts`. |
+| 3 | Organisational hierarchy and authority | Partial | Existing organisation graph with effective dates (`src/lib/org-graph.ts`). Authority types are not yet modelled. |
+| 4 | People and Culture workspaces | Not started | The catalogue holds templates R01 to R17 only. Titles R13 to R17 need an authorised record before use. |
+| 5 | Supervisory workspaces | Partial | Engagement portals and people-under scoping (`src/lib/workforce/`). |
+| 6 | Consent-based availability | Not started | Planned with recruitment availability (RECRUITMENT_CHECKLIST.md, section 5). |
+| 7 | Task fields and independent timestamps | Partial | `src/lib/hrms/time.ts` separates waiting from in-shift response and merges overlaps. Not yet wired to task records. |
+| 8 | Partial completion; claimed, verified and accepted | Not started | |
+| 9 | External dependencies are never individual negligence | Partial | `classifyFailure()` treats an external cause as a genuine blocker. Advisory, not stored. |
+| 10 | Interview centre | Partial | Existing interview pages. Slot, panel and reviewer-capacity engines at `/admin/hr/operating-tools`. |
+| 11 | Seniority framework | Partial | Evidence-weighted seniority engine. Experience counting is in the recruitment checklist. |
+| 12 | Compensation | Partial | Benchmark, time-pay and ledger arithmetic as checks only. No live payroll change without professional validation. |
+| 13 | Accountability | Partial | Preparation check, failure classification and an escalation window that triggers a review, never a sanction. Advisory, not stored. |
+| 14 | Reputation and contribution | Not started | No public ranking and no opaque score, by rule. |
+| 15 | Provider-independent HR intelligence | Partial | Existing `src/lib/hr-intelligence`. Not reviewed in this series. |
+| 16 | Universal integration | Not started | |
+| 17 | Interface redesign | Not started | |
+| 18 | Security, audit and approvals | Partial | #59 added write checks to 21 admin pages and hardened the backup route. |
+| 19 | Database completeness | Partial | `/admin/setup` creates module tables (#58). The owner presses **Create module tables**; until then some tables are absent in production. |
+| 20 | Forty end-to-end acceptance tests | Not started | |
+| 21 | Tracker documents | Done | This folder. |
