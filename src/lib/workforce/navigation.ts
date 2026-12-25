@@ -76,9 +76,11 @@ export type NavIcon = 'grid' | 'message' | 'book' | 'user' | 'calendar' | 'check
  * TEN BANDS, NOT SIX. 'Your record' used to hold twenty-three of the fifty-one destinations: pay,
  * learning, the team pages and the HR tools all sat in one list under one heading, so a person
  * looking for their payslip scrolled past the directory and the HR console to find it. No band now
- * holds more than eight. The split
- * follows the workspace home's own vocabulary (WIDGET_GROUP_LABELS in widgets.ts), so the card a
- * person saw on the home page and the drawer row that opens the same thing sit under the same idea.
+ * holds more than nine.
+ *
+ * 'Your record' opens with 'My employee profile', the page where a person changes their own
+ * details. It used to sit under Account, while the band called 'Your record' held two read-only
+ * views of what the system says about a person's work.
  *
  * 'HR work' comes second, right after Workspace, for the same reason the admin menu puts HR first:
  * the people team spends its day there. It is empty, and therefore absent, for everybody else.
@@ -531,6 +533,28 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
 
   // ---------------------------------------------------------------- record
   {
+    key: 'employee-profile',
+    label: 'My employee profile',
+    href: '/portal/employee/profile',
+    icon: 'user',
+    group: 'record',
+    // FIRST IN 'Your record', NOT IN 'Account'. This is the page where a person changes their own
+    // details (emergency contact, education, bank and tax). It sat under Account while the band
+    // called 'Your record' held two read-only views of what the system says about their work, so
+    // the editor was not where people looked for it. Moved here, first in the band.
+    //
+    // DRAWER ONLY, and NOT a replacement for 'profile' below. The two are different rooms: /portal/profile
+    // is the ACCOUNT — who you are signed in as, offered to anybody including applicants — and this is
+    // the EMPLOYEE RECORD an employee owns and edits. Labelled so the difference is readable in the
+    // drawer rather than resolved by clicking both.
+    bar: null,
+    // The employee record, from the composed context. Same predicate as 'payslips' and 'expenses', and
+    // NOT a capability: an employee's account frequently carries the `applicant` role, which holds
+    // nothing at all, so a permission gate here would hide a person's own record from them.
+    audience: (v) => v.ctx.hasEmployeeRecord,
+    gate: 'requireEmployee (profile.astro). Every read and every write is scoped to the employee id resolved from the SESSION, never from a form field. HR keeps reading the same hr_employees columns on /admin/hr/employees; no admin surface is built over the profile sections, and this page widens nobody\'s visibility. There is no medical section anywhere in it.',
+  },
+  {
     key: 'documents',
     // RENAMED from 'Documents' when the company library shipped. This entry opens JOINING papers
     // (/portal/onboarding); the library is 'library' below. One word meaning two rooms is a
@@ -931,23 +955,6 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     // the read surface only. See NAV_BACKLOG.
     audience: keptAny('profile.me'),
     gate: 'Signed in (profile.astro:6). The non-applicant redirect that used to sit here was removed after it caused a redirect loop.',
-  },
-  {
-    key: 'employee-profile',
-    label: 'My employee profile',
-    href: '/portal/employee/profile',
-    icon: 'user',
-    group: 'account',
-    // DRAWER ONLY, and NOT a replacement for 'profile' above. The two are different rooms: /portal/profile
-    // is the ACCOUNT — who you are signed in as, offered to anybody including applicants — and this is
-    // the EMPLOYEE RECORD an employee owns and edits. Labelled so the difference is readable in the
-    // drawer rather than resolved by clicking both.
-    bar: null,
-    // The employee record, from the composed context. Same predicate as 'payslips' and 'expenses', and
-    // NOT a capability: an employee's account frequently carries the `applicant` role, which holds
-    // nothing at all, so a permission gate here would hide a person's own record from them.
-    audience: (v) => v.ctx.hasEmployeeRecord,
-    gate: 'requireEmployee (profile.astro). Every read and every write is scoped to the employee id resolved from the SESSION, never from a form field. HR keeps reading the same hr_employees columns on /admin/hr/employees; no admin surface is built over the profile sections, and this page widens nobody\'s visibility. There is no medical section anywhere in it.',
   },
   {
     key: 'settings',

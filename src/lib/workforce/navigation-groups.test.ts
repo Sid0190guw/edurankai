@@ -2,7 +2,7 @@
 // entry between bands changes where it is listed and never who is offered it.
 import { describe, expect, it } from 'vitest';
 import { NAV_DESTINATIONS, NAV_GROUP_LABELS, buildWorkspaceNav } from './navigation';
-import { WIDGETS } from './widgets';
+import { MINIMAL_WIDGETS, WIDGETS } from './widgets';
 
 const groupOf = (key: string) => NAV_DESTINATIONS.find((d) => d.key === key)?.group;
 
@@ -46,8 +46,18 @@ describe('the drawer bands', () => {
     }
   });
 
+  it('the page where a person edits their own details opens the Your record band', () => {
+    expect(groupOf('employee-profile')).toBe('record');
+    const nav = buildWorkspaceNav(everything());
+    const record = nav.drawer.find((g) => g.group === 'record')!;
+    expect(record.entries[0].key).toBe('employee-profile');
+    expect(record.entries[0].href).toBe('/portal/employee/profile');
+  });
+
   it('the drawer lists every offered entry exactly once, under its band, in band order', () => {
     const nav = buildWorkspaceNav(everything());
+    // The fixture must really admit everything, or the checks below quietly cover less.
+    expect(nav.entries.length).toBe(NAV_DESTINATIONS.length);
     const listed = nav.drawer.flatMap((g) => g.entries.map((e) => e.key));
     expect(listed.slice().sort()).toEqual(nav.entries.map((e) => e.key).slice().sort());
     expect(new Set(listed).size).toBe(listed.length);
@@ -72,5 +82,21 @@ describe('the drawer bands', () => {
   it('the bar is chosen by rank, not by band, so the regroup leaves the four tabs alone', () => {
     const nav = buildWorkspaceNav(everything());
     expect(nav.bar.map((e) => e.key)).toEqual(['home', 'tasks', 'timesheet']);
+  });
+
+  it('an entry that moved band still takes its bar slot when it ranks high enough', () => {
+    // A degraded composition keeps only the minimal widgets, so Learning (moved to 'growth') and
+    // Profile reach the bar. Same three tabs as before the regroup.
+    const nav = buildWorkspaceNav({
+      ok: false,
+      degraded: true,
+      reason: 'degraded',
+      denial: null,
+      quickActions: [],
+      widgets: MINIMAL_WIDGETS.map((w) => ({ key: w.key })),
+      context: { hasEmployeeRecord: false, holds: () => false, scopeDepartmentId: null },
+    } as any);
+    expect(nav.bar.map((e) => e.key)).toEqual(['home', 'learning', 'profile']);
+    expect(nav.degraded).toBe(true);
   });
 });
