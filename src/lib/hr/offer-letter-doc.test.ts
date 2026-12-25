@@ -110,7 +110,8 @@ describe('one document', () => {
   });
   it('the server refuses a signature until HR has been cleared, and a signed letter is never edited in place', () => {
     expect(readFileSync('src/pages/portal/offer/[token].astro', 'utf8')).toMatch(/if \(!hrCleared\) \{/);
-    expect(readFileSync('src/pages/admin/applications/[id]/offer-letter.astro', 'utf8')).toContain('} else if (wasSigned && !reissue) {');
+    // The handler moved out of the admin page into the library both offer pages run.
+    expect(readFileSync('src/lib/hr/offer-actions.ts', 'utf8')).toContain('} else if (wasSigned && !reissue) {');
   });
   it('prints on A4 with nothing but the letter', () => {
     expect(OFFER_DOC_CSS).toContain('size:A4');
