@@ -21,7 +21,14 @@
 //   seats      eight approved seats, through the desk's resize, with the approver and the reason
 //   positions  eight positions on the careers page (roles.no_of_interns), once the seats are eight
 //   publish    made live through the desk: publish a draft, resume a paused listing, reopen a closed
-//              or filled one. Never a held or an archived one: each needs a person first.
+//              one. Never a held, an archived or a filled one: each needs a person first.
+//
+// A LINE IS LEFT ALONE, with the reason, when a person has to decide first: a listing on compliance
+// hold (nothing on it changes until the hold is released on its desk), one that is archived, one whose
+// seats come from an approved requisition for a number other than eight (changed on the requisition,
+// never here), and one that people have already joined (eight seats for a new intake is a new cohort,
+// opened on its desk with its dates; resizing here would leave fewer than eight for the intake, or
+// mark the listing filled and take it off the site).
 // The mentor line and the criteria come before publication so that the gate measures the listing as it
 // will be published. Positions follow the seats so the careers page never shows more positions than
 // the vacancy has.
@@ -56,6 +63,12 @@ export interface PostStep {
   text: string;
   /** For seats and publish: the desk action Apply takes. */
   intent?: DeskIntent;
+  /**
+   * A skip that holds only because the listing is created on this line from its catalogue entry (the
+   * mentor line, the review criteria, the positions). Apply reads the new row back and reports what is
+   * actually on it, never this sentence on trust.
+   */
+  assumesCreate?: boolean;
 }
 
 export type ListingState = 'missing' | 'live' | 'unlisted' | 'draft' | 'paused' | 'closed' | 'filled' | 'held' | 'archived';
@@ -256,7 +269,7 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
     return leaveLine('No listing is mapped to this specialisation in src/lib/recruitment/internship-terms.ts, so there is nothing to post. A person adds the mapping, after review.');
   }
   if (input.mapping.match === 'close') {
-    return leaveLine('The mapped listing is only a close match. A person confirms it in src/lib/recruitment/internship-terms.ts first, so that two listings never advertise one job.');
+    return leaveLine('The mapped listing (' + input.mapping.slug + ') is only a close match, so it is not posted from here until somebody confirms that it is this specialisation. The confirmed match is recorded in src/lib/recruitment/internship-terms.ts, so that two listings never advertise one job.');
   }
   const c = input.catalogue;
   let role = input.role;
@@ -274,12 +287,15 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
   if (isArchived(role)) {
     return leaveLine('Archived, so taken off the site entirely. Restore it on the role editor (Set DRAFT) first; nothing on this line is changed until then.');
   }
+  if (current && current.status === 'held') {
+    return leaveLine('On compliance hold. While a hold is in force nothing on this line is changed from here, not the mentor line, the criteria, the seats or the positions. Release the hold on its desk with a reason first; a listing released from a hold it was open in goes back to draft, and Apply then publishes it.');
+  }
 
   // ── the mentor line and the review criteria ──────────────────────────────────────────────────
   const fromCatalogue = 'Written from the catalogue when the listing is created.';
   const mentorWanted = String(c?.reportingTo || '').trim();
   if (String(role.reportingTo || '').trim()) {
-    steps.push({ kind: 'mentor', outcome: 'skip', text: creating ? fromCatalogue : 'Already set ("' + role.reportingTo + '"). Left as it is.' });
+    steps.push({ kind: 'mentor', outcome: 'skip', text: creating ? fromCatalogue : 'Already set ("' + role.reportingTo + '"). Left as it is.', ...(creating ? { assumesCreate: true } : {}) });
   } else if (!mentorWanted) {
     steps.push({ kind: 'mentor', outcome: 'skip', text: 'The listing has no mentor line and the catalogue has none for it either. Add one on the role editor.' });
   } else {
@@ -288,7 +304,7 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
   }
   const criteriaWanted = cleanList(c?.evaluationCriteria);
   if (role.evaluationCriteria.length) {
-    steps.push({ kind: 'reviews', outcome: 'skip', text: creating ? fromCatalogue : 'Already set (' + role.evaluationCriteria.length + ' line(s)). Left as they are.' });
+    steps.push({ kind: 'reviews', outcome: 'skip', text: creating ? fromCatalogue : 'Already set (' + role.evaluationCriteria.length + ' line(s)). Left as they are.', ...(creating ? { assumesCreate: true } : {}) });
   } else if (!criteriaWanted.length) {
     steps.push({ kind: 'reviews', outcome: 'skip', text: 'The listing does not say how the work is judged and the catalogue has nothing for it either. Add it on the role editor.' });
   } else {
@@ -301,15 +317,29 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
   let seatsAreEight = false;
   let seatsRefused = false;
   let positionsBlockedBy = '';
-  if (a.status === 'held') {
-    steps.push({ kind: 'seats', outcome: 'skip', intent: 'resize', text: 'On compliance hold. While a hold is in force the desk changes nothing but its release, so the seats stay at ' + seatsText(a.seats.total) + '.' });
-    positionsBlockedBy = 'the listing is on compliance hold';
-  } else if (a.seats.source === 'requisition') {
-    steps.push({ kind: 'seats', outcome: 'skip', intent: 'resize', text: 'The seats come from an approved requisition (' + seatsText(a.seats.total) + '), so they are changed on the requisition, never here.' });
-    positionsBlockedBy = 'the seats come from a requisition';
+  if (a.seats.source === 'requisition') {
+    if (a.seats.total === SEATS) {
+      steps.push({ kind: 'seats', outcome: 'skip', intent: 'resize', text: 'Already ' + SEATS + ' approved seats, from an approved requisition.' });
+      seatsAreEight = true;
+    } else {
+      // Not eight, and not changeable here: the listing is not published from this page with another
+      // number. Its desk can still publish it, by a person's decision.
+      steps.push({ kind: 'seats', outcome: 'skip', intent: 'resize', text: 'The seats come from an approved requisition (' + seatsText(a.seats.total) + '), so they are changed on the requisition, never here.' });
+      positionsBlockedBy = 'the seats come from a requisition for ' + seatsText(a.seats.total);
+      seatsRefused = true;
+    }
   } else if (a.seats.total === SEATS) {
     steps.push({ kind: 'seats', outcome: 'skip', intent: 'resize', text: 'Already ' + SEATS + ' approved seats.' });
     seatsAreEight = true;
+  } else if (a.counts.joined > 0) {
+    steps.push({
+      kind: 'seats', outcome: 'refused', intent: 'resize',
+      text: a.counts.joined + ' person(s) have already joined on this listing, so its seats are not changed here: setting ' + SEATS
+        + ' would leave ' + Math.max(0, SEATS - a.counts.joined) + ' for a new intake, not ' + SEATS + '. ' + SEATS
+        + ' seats for a new intake is a new cohort, opened on its desk with the start date and the approver.',
+    });
+    positionsBlockedBy = 'people have already joined on it';
+    seatsRefused = true;
   } else {
     const parsed = parseDeskAction('resize', { seats: String(SEATS), approvedBy: ctx.approvedBy, reason: ctx.reason });
     if (!parsed.ok) {
@@ -320,6 +350,11 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
       const p = planDeskChange({ assessment: a, state: deskState(a, { beforeHold: null, cohorts: 0 }), action: parsed.action, actor: ctx.actor, gateEnforced: ctx.gateEnforced });
       if (!p.ok) {
         steps.push({ kind: 'seats', outcome: 'refused', intent: 'resize', text: 'The desk would refuse this: ' + p.reason });
+        positionsBlockedBy = 'the seats are not ' + SEATS;
+        seatsRefused = true;
+      } else if (p.plan.next.status === 'filled' || p.plan.next.status === 'closed') {
+        // Never from here: a seat change that takes a listing off the site is a person's decision.
+        steps.push({ kind: 'seats', outcome: 'refused', intent: 'resize', text: 'Setting ' + SEATS + ' seats would make it ' + STATUS_LABEL[p.plan.next.status].toLowerCase() + ', which takes it off the site, so it is not done from here. Decide it on its desk.' });
         positionsBlockedBy = 'the seats are not ' + SEATS;
         seatsRefused = true;
       } else {
@@ -343,7 +378,7 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
   if (seatsAfter !== SEATS) {
     steps.push({ kind: 'positions', outcome: 'skip', text: 'Left at ' + seatsText(role.noOfInterns) + ': ' + (positionsBlockedBy || 'the vacancy does not have ' + SEATS + ' approved seats') + ', and the careers page should not show a number of positions the vacancy does not have.' });
   } else if (role.noOfInterns === SEATS) {
-    steps.push({ kind: 'positions', outcome: 'skip', text: creating ? fromCatalogue : 'Already ' + SEATS + '.' });
+    steps.push({ kind: 'positions', outcome: 'skip', text: creating ? fromCatalogue : 'Already ' + SEATS + '.', ...(creating ? { assumesCreate: true } : {}) });
   } else {
     steps.push({ kind: 'positions', outcome: 'do', text: 'Show ' + SEATS + ' positions on the careers page (now ' + seatsText(role.noOfInterns) + ').' });
     role = { ...role, noOfInterns: SEATS };
@@ -357,8 +392,8 @@ export function planSpecialisationLine(input: PlanLineInput, ctx: PlanContext): 
       kind: 'publish', outcome: 'skip',
       text: a.liveToday ? 'Already live.' : 'Already open, but not listed today: its closing date has passed. Set a new date or remove it on the role editor; Apply does not move it.',
     });
-  } else if (a.status === 'held') {
-    steps.push({ kind: 'publish', outcome: 'skip', text: 'On compliance hold. Release the hold on its desk with a reason first; a listing released from a hold it was open in goes back to draft, and Apply then publishes it.' });
+  } else if (a.status === 'filled') {
+    steps.push({ kind: 'publish', outcome: 'skip', text: 'Filled: every seat has been taken. Reopening it, or opening a new intake, is decided on its desk, not here.' });
   } else if (seatsRefused) {
     // The owner asked for eight seats a listing. One whose seats cannot be set to eight is not made
     // live from here with some other number; its desk can still publish it, by a person's decision.

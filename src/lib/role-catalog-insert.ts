@@ -4,7 +4,9 @@
 // moved here so /admin/recruitment/specialisations makes exactly the same row. Two callers, two modes:
 //
 //   the import            draft: false. is_open TRUE and no job_status, which every reader treats as
-//                         published. This is the import's behaviour, unchanged.
+//                         published. This is the import's behaviour for every role except the HR
+//                         specialisation listings (catalogImportMode below), which it inserts as
+//                         drafts, because those are published only from the specialisations page.
 //   the specialisations   draft: true. is_open FALSE and job_status DRAFT, written in ONE transaction,
 //   page                  so the row is never public, not even for a moment, before a person makes it
 //                         live through the desk's rules (planDeskChange and applyVacancyChange in
@@ -33,6 +35,7 @@ import { textArray } from '@/lib/pg-array';
 import { setRoleProducts, setRoleOpenings } from '@/lib/role-products';
 import { setRoleAicte, type RoleAicte } from '@/lib/role-aicte';
 import { setRoleSecurity } from '@/lib/role-security';
+import { HR_SPECIALISATION_LISTINGS } from '@/lib/recruitment/internship-terms';
 
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
@@ -92,6 +95,22 @@ export async function ensureCatalogDepartment(id: string): Promise<{ ok: boolean
     console.error('[role-catalog-insert] department', id, reasonOf(e));
     return { ok: false, reason: reasonOf(e).slice(0, 300) };
   }
+}
+
+/** The slugs of the HR specialisation listings, confirmed or close matches alike. */
+const SPECIALISATION_SLUGS: ReadonlySet<string> = new Set(
+  Object.values(HR_SPECIALISATION_LISTINGS).filter((m): m is { slug: string; match: 'same' | 'close' } => !!m).map((m) => m.slug),
+);
+
+/**
+ * How the catalogue import on /admin/roles inserts a role it does not have. Every role as before
+ * (published, its openings from the catalogue), except an HR specialisation listing: that one is a
+ * DRAFT with no seats, the same row /admin/recruitment/specialisations makes, so pressing Import
+ * catalog can never publish it around the desk's rules (eight approved seats with the approver, the
+ * publication gate, the vacancy history). The specialisations page then sets its seats and publishes it.
+ */
+export function catalogImportMode(slug: string): { draft: boolean; writeOpenings: boolean } {
+  return SPECIALISATION_SLUGS.has(slug) ? { draft: true, writeOpenings: false } : { draft: false, writeOpenings: true };
 }
 
 export interface InsertCatalogOptions {

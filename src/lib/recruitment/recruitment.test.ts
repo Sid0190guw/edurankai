@@ -214,19 +214,23 @@ describe('internship terms and publication', () => {
     const plan = specialisationPlan(required, HR_SPECIALISATION_LISTINGS, listings);
     expect(plan.seatsRequired).toBe(17 * SEATS_PER_SPECIALISATION);
     expect(plan.seatsRequired).toBe(136);
-    // Every specialisation maps to one listing of the same work since R13 and R14 got their own and
-    // R03 and R15 were settled as the same work (2026-12-25).
+    // Every specialisation maps to a listing since R13 and R14 got their own (2026-12-25). R03 and R15
+    // stay close matches until the owner confirms them, so they are blocked, never published by inference.
     expect(plan.missing).toBe(0);
-    expect(plan.blocked).toBe(0);
-    expect(plan.published).toBe(17);
-    expect(plan.seatsPublished).toBe(136);
+    expect(plan.blocked).toBe(2);
+    expect(plan.published).toBe(15);
+    expect(plan.seatsPublished).toBe(120);
+    expect(plan.lines.find((l) => l.key === 'R03')!.todo.join(' ')).toMatch(/Confirm that/);
+    expect(plan.lines.find((l) => l.key === 'R15')!.todo.join(' ')).toMatch(/Confirm that/);
     const fewer = specialisationPlan(required, HR_SPECIALISATION_LISTINGS, listings.map((l) => ({ ...l, seats: 4 })));
     expect(fewer.published).toBe(0);
-    // An unmapped specialisation is still never given a listing, and a close match is never published.
-    const unsure = specialisationPlan(required, { ...HR_SPECIALISATION_LISTINGS, R13: null, R03: { slug: 'technical-recruitment-intern', match: 'close' } }, listings);
-    expect([unsure.missing, unsure.blocked, unsure.published, unsure.seatsPublished]).toEqual([1, 1, 15, 120]);
+    // Once confirmed, all seventeen are published with 136 seats.
+    const confirmed = specialisationPlan(required, { ...HR_SPECIALISATION_LISTINGS, R03: { slug: 'technical-recruitment-intern', match: 'same' }, R15: { slug: 'total-rewards-intern', match: 'same' } }, listings);
+    expect([confirmed.missing, confirmed.blocked, confirmed.published, confirmed.seatsPublished]).toEqual([0, 0, 17, 136]);
+    // An unmapped specialisation is still never given a listing.
+    const unsure = specialisationPlan(required, { ...HR_SPECIALISATION_LISTINGS, R13: null }, listings);
+    expect([unsure.missing, unsure.blocked, unsure.published, unsure.seatsPublished]).toEqual([1, 2, 14, 112]);
     expect(unsure.lines.find((l) => l.key === 'R13')!.listing).toBeNull();
-    expect(unsure.lines.find((l) => l.key === 'R03')!.todo.join(' ')).toMatch(/Confirm that/);
   });
 });
 

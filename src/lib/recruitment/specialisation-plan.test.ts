@@ -57,6 +57,8 @@ describe('a listing that does not exist', () => {
     expect(l.now.state).toBe('missing');
     expect(step(l, 'create').text).toMatch(/as a draft/);
     expect(step(l, 'mentor').text).toMatch(/Written from the catalogue/);
+    // Apply reads the new row back for these three instead of repeating this sentence.
+    expect(['mentor', 'reviews', 'positions'].map((k) => !!step(l, k).assumesCreate)).toEqual([true, true, true]);
     expect(step(l, 'seats').intent).toBe('resize');
     expect(step(l, 'publish').intent).toBe('publish');
     // The gate is off: it goes live, and the blockers are named as going into its history.
@@ -89,6 +91,7 @@ describe('a specialisation without a confirmed listing', () => {
     const l = planSpecialisationLine(input({ mapping: { slug: ER.slug, match: 'close' }, role: existing() }), ctx());
     expect(shape(l)).toEqual(['line:skip']);
     expect(l.steps[0].text).toMatch(/close match/);
+    expect(l.steps[0].text).toMatch(/until somebody confirms/);
   });
 });
 
@@ -122,14 +125,37 @@ describe('a listing that exists', () => {
     }
   });
 
-  it('a filled listing given more seats reopens through the resize, and is not published twice', () => {
+  it('a filled listing people have joined is not resized or reopened here: a new intake is a new cohort', () => {
     const holders = [1, 2, 3, 4, 5].map((n) => holder(n));
     const l = planSpecialisationLine(input({ role: existing({ jobStatus: 'FILLED', openings: 5, noOfInterns: 8 }), holders }), ctx());
     expect(l.now.state).toBe('filled');
-    expect(step(l, 'seats').outcome).toBe('do');
-    expect(step(l, 'seats').text).toMatch(/also makes it open/);
-    expect(step(l, 'publish')).toMatchObject({ outcome: 'skip' });
+    expect(step(l, 'seats').outcome).toBe('refused');
+    expect(step(l, 'seats').text).toMatch(/^5 person\(s\) have already joined/);
+    expect(step(l, 'seats').text).toMatch(/leave 3 for a new intake, not 8/);
+    expect(step(l, 'seats').text).toMatch(/new cohort/);
+    expect(step(l, 'positions').outcome).toBe('skip');
+    expect(step(l, 'publish').outcome).toBe('skip');
+    expect(l.after.state).toBe('filled');
+    expect(l.changes).toBe(0);
+  });
+
+  it('an open listing with past joiners is not resized either, so it is never marked filled from here', () => {
+    const holders = [1, 2].map((n) => holder(n));
+    const l = planSpecialisationLine(input({ role: existing({ jobStatus: 'PUBLISHED', isOpen: true, openings: 3, noOfInterns: 3 }), holders }), ctx());
+    expect(l.now.state).toBe('live');
+    expect(step(l, 'seats').outcome).toBe('refused');
     expect(step(l, 'publish').text).toBe('Already live.');
+    expect(l.after.state).toBe('live');
+  });
+
+  it('a filled listing that already has eight seats is not reopened from here', () => {
+    const holders = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => holder(n));
+    const l = planSpecialisationLine(input({ role: existing({ jobStatus: 'FILLED', openings: 8, noOfInterns: 8 }), holders }), ctx());
+    expect(l.now.state).toBe('filled');
+    expect(step(l, 'seats').outcome).toBe('skip');
+    expect(step(l, 'publish')).toMatchObject({ outcome: 'skip' });
+    expect(step(l, 'publish').text).toMatch(/^Filled/);
+    expect(l.changes).toBe(0);
   });
 
   it('a live listing with eight seats has nothing to do', () => {
@@ -146,14 +172,13 @@ describe('a listing that exists', () => {
     expect(l.changes).toBe(0);
   });
 
-  it('a held listing: no seat change and no publication, with the reason', () => {
-    const l = planSpecialisationLine(input({ role: existing({ jobStatus: 'HELD', isOpen: false, openings: 3, noOfInterns: 3 }) }), ctx());
+  it('a held listing: nothing on the line changes, not even the mentor line or the criteria', () => {
+    const l = planSpecialisationLine(input({ role: existing({ jobStatus: 'HELD', isOpen: false, openings: 3, noOfInterns: 3, reportingTo: null, evaluationCriteria: [] }) }), ctx());
     expect(l.now.state).toBe('held');
-    expect(step(l, 'seats')).toMatchObject({ outcome: 'skip' });
-    expect(step(l, 'seats').text).toMatch(/compliance hold/);
-    expect(step(l, 'positions').outcome).toBe('skip');
-    expect(step(l, 'publish').outcome).toBe('skip');
-    expect(step(l, 'publish').text).toMatch(/Release the hold/);
+    expect(shape(l)).toEqual(['line:skip']);
+    expect(l.steps[0].text).toMatch(/compliance hold/);
+    expect(l.steps[0].text).toMatch(/Release the hold/);
+    expect(l.changes).toBe(0);
   });
 
   it('an archived listing is left for a person to restore', () => {
@@ -171,17 +196,23 @@ describe('a listing that exists', () => {
     expect(step(l, 'seats').text).toMatch(/approved requisition \(6\)/);
     // The careers page would show more positions than the requisition approved: left alone.
     expect(step(l, 'positions').outcome).toBe('skip');
+    // And it is not published from here with six: the owner asked for eight.
+    expect(step(l, 'publish').outcome).toBe('skip');
+    expect(step(l, 'publish').text).toMatch(/Not published from here/);
+    expect(l.after.state).toBe('draft');
   });
 
   it('eight seats from a requisition still let positions follow them', () => {
     const reqs: LinkedRequisition[] = [{ id: 'q1', roleId: RID, status: 'approved', headcount: 8, financeApprovedOn: '2026-12-01', financeApprover: 'f1', leadershipApprovedOn: '2026-12-02', leadershipApprover: 'l1' }];
     const l = planSpecialisationLine(input({ role: existing({ noOfInterns: 4 }), reqs }), ctx());
     expect(step(l, 'seats').outcome).toBe('skip');
+    expect(step(l, 'seats').text).toMatch(/from an approved requisition/);
     expect(step(l, 'positions').outcome).toBe('do');
+    expect(step(l, 'publish')).toMatchObject({ outcome: 'do', intent: 'publish' });
   });
 
   it('fewer seats than are already held is refused as the desk refuses it, and nothing is published', () => {
-    const holders = [1, 2, 3, 4, 5].map((n) => holder(n)).concat([6, 7, 8, 9].map((n) => reserved(n)));
+    const holders = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => reserved(n));
     const l = planSpecialisationLine(input({ role: existing({ openings: 12, noOfInterns: 12 }), holders }), ctx());
     expect(step(l, 'seats').outcome).toBe('refused');
     expect(step(l, 'seats').text).toMatch(/^The desk would refuse this: That is fewer seats than are already joined or reserved \(9\)/);
@@ -206,8 +237,18 @@ describe('the publication gate', () => {
     expect(l.after.state).toBe('draft');
   });
 
-  it('switched on and passed: it goes live with nothing outstanding', () => {
+  it('switched on, every confirmation recorded, but the mentor only promised: still refused, and says why', () => {
     const role = existing({ openings: 8, noOfInterns: 8 });
+    const week = internshipWeek(role);
+    const confirmations = (['work', 'supervision', 'budget', 'compliance', 'lawful-basis'] as const).map((k) => confirmation(k));
+    const l = planSpecialisationLine(input({ role, confirmations }), ctx({ gateEnforced: true, hoursRequired: week.hoursPerWeek || 0 }));
+    expect(l.now.blockers).toEqual(['Terms: Name the mentor or supervisor. The listing says one will be appointed, not who.']);
+    expect(step(l, 'publish').outcome).toBe('refused');
+    expect(l.after.state).toBe('draft');
+  });
+
+  it('switched on and passed: it goes live with nothing outstanding', () => {
+    const role = existing({ openings: 8, noOfInterns: 8, reportingTo: 'A named mentor in People and Talent' });
     const week = internshipWeek(role);
     expect(week.internship).toBe(true);
     const confirmations = (['work', 'supervision', 'budget', 'compliance', 'lawful-basis'] as const).map((k) => confirmation(k));
@@ -242,6 +283,8 @@ describe('the seventeen lines, built from the register', () => {
     const created = lines.filter((l) => l.steps.some((s) => s.kind === 'create'));
     expect(created.map((l) => l.key)).toEqual(['R13', 'R14']);
     for (const l of lines.filter((x) => x.exists)) expect(l.changes).toBe(0);
+    // R03 and R15 are close matches: left alone with the reason until the owner confirms them.
+    for (const k of ['R03', 'R15']) expect(shape(lines.find((l) => l.key === k)!)).toEqual(['line:skip']);
     const s = summarisePlan(lines);
     expect([s.lines, s.exist, s.live, s.liveAfter]).toEqual([17, 15, 15, 17]);
   });

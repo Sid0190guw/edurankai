@@ -16,7 +16,7 @@ import { getProductOptions, setRoleProducts, ensureRoleProductColumn } from '@/l
 import { setRoleAicteBulk, ensureRoleAicteColumns } from '@/lib/role-aicte';
 // The single-row insert, its optional parts and the title key live in one module that
 // /admin/recruitment/specialisations shares, so both make a catalogue role the same way.
-import { insertCatalogRole, normTitle, aicteOf, hasAicteData } from '@/lib/role-catalog-insert';
+import { insertCatalogRole, catalogImportMode, normTitle, aicteOf, hasAicteData } from '@/lib/role-catalog-insert';
 import { logAudit } from '@/lib/audit';
 
 const user = Astro.locals.user!;
@@ -72,6 +72,7 @@ if (Astro.request.method === 'POST' && canEdit) {
       const haveTitles = new Set(existing.map((r) => normTitle(r.title)));
       const productOptions = await getProductOptions();
       const added: string[] = [];
+      const drafted: string[] = [];   // HR specialisation listings: inserted as drafts, published elsewhere
       const repaired: string[] = [];
       const failed: { title: string; reason: string }[] = [];
       let skipped = 0;
@@ -108,20 +109,22 @@ if (Astro.request.method === 'POST' && canEdit) {
         if (outOfTime()) { remaining++; continue; }
 
         // Per-role isolation: one bad row must never abort the whole import. insertCatalogRole()
-        // inserts the base row first (is_open TRUE, as this import always has), then writes product
+        // inserts the base row first (is_open TRUE, as this import always has, except an HR
+        // specialisation listing, which is a draft: see catalogImportMode), then writes product
         // tags, openings, AICTE fields, the security flag and, where the catalogue entry has them, the
         // mentor line and review criteria, each in its OWN try. Previously a single catch wrapped all
         // the extra writes, so setRoleProducts throwing first silently skipped both the openings and
         // the AICTE fields of every product-matched role. Each failure comes back as one sentence.
         try {
-          const r = await insertCatalogRole(c, { draft: false, writeOpenings: true, productOptions });
+          const mode = catalogImportMode(c.slug);
+          const r = await insertCatalogRole(c, { ...mode, productOptions });
           if (!r.ok) {
             failed.push({ title: c.title, reason: r.reason });
             continue;
           }
           haveSlugs.add(c.slug); // guard against any accidental repeat later in the same run
           for (const p of r.problems) failed.push({ title: c.title, reason: p });
-          added.push(c.title);
+          (mode.draft ? drafted : added).push(c.title);
         } catch (e: any) {
           failed.push({ title: c.title, reason: e?.cause?.message || e?.message || 'unknown error' });
         }
@@ -138,11 +141,12 @@ if (Astro.request.method === 'POST' && canEdit) {
         }
       }
 
-      await logAudit({ userId: user.id, action: 'role.import_catalog', entity: 'role', entityId: 'catalog', diff: { added, skipped, repaired, failed }, ipAddress: Astro.clientAddress });
+      await logAudit({ userId: user.id, action: 'role.import_catalog', entity: 'role', entityId: 'catalog', diff: { added, drafted, skipped, repaired, failed }, ipAddress: Astro.clientAddress });
       const parts: string[] = [];
-      parts.push(added.length
+      parts.push(added.length || drafted.length
         ? 'Imported ' + added.length + ' new role' + (added.length === 1 ? '' : 's') + ' (' + skipped + ' already present, untouched).'
         : 'No new roles to import — all ' + skipped + ' catalog roles already exist. Your roles were not touched.');
+      if (drafted.length) parts.push(drafted.length + ' HR specialisation listing' + (drafted.length === 1 ? ' was' : 's were') + ' created as draft' + (drafted.length === 1 ? '' : 's') + ', not public: ' + drafted.join(', ') + '. Give them their seats and publish them on /admin/recruitment/specialisations.');
       if (repaired.length) parts.push('Repaired AICTE fields on ' + repaired.length + ' previously-imported role' + (repaired.length === 1 ? '' : 's') + ' that were missing them.');
       if (remaining) parts.push(remaining + ' more still to process — click Import catalog again to continue. (do not use the terminal script: it targets the old retired database, not production)');
       if (failed.length) parts.push(failed.length + ' role' + (failed.length === 1 ? '' : 's') + ' had a problem: ' + failed.map((f) => f.title + ' (' + f.reason + ')').join(' · '));

@@ -12,7 +12,7 @@ import { HR_INTERN_MENTOR_LINE, HR_INTERN_REVIEW_LINE } from '@/data/hr-internsh
 import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
 import { ENGAGEMENT_POLICIES, SENIOR_TITLE } from '@/lib/engagement-policy';
 import { publicCompensation } from '@/lib/compensation-text';
-import { HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK, checkInternshipTerms } from '@/lib/recruitment/internship-terms';
+import { HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK, checkInternshipTerms, mentorNamesSomebody } from '@/lib/recruitment/internship-terms';
 import { internshipWeek, internshipListing } from '@/lib/recruitment/vacancy-register';
 import { catalogueDraft } from '@/lib/recruitment/specialisation-plan';
 
@@ -25,11 +25,11 @@ const EMOJI = /\p{Extended_Pictographic}/u;
 const strings = (c: CatalogRole): string[] => Object.values(c).flatMap((v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []));
 
 describe('the seventeen HR specialisation listings', () => {
-  it('there are seventeen specialisations and every one maps to its own listing', () => {
+  it('there are seventeen specialisations and every one maps to its own listing; R03 and R15 wait for the owner', () => {
     expect(KEYS).toHaveLength(17);
     for (const { key, m } of mapped) {
       expect(m, key).toBeTruthy();
-      expect(m!.match, key).toBe('same');
+      expect(m!.match, key).toBe(key === 'R03' || key === 'R15' ? 'close' : 'same');
     }
     const slugs = mapped.map(({ m }) => m!.slug);
     expect(new Set(slugs).size).toBe(17);
@@ -82,17 +82,28 @@ describe('the seventeen HR specialisation listings', () => {
         const role = { ...catalogueDraft(c, '2026-12-25'), id: '11111111-1111-4111-8111-111111111111' };
         const week = internshipWeek(role);
         expect(week.internship).toBe(true);
-        // At the specification's week, held only by the week itself and the unrecorded lawful basis.
+        // At the specification's week, held only by the week itself, the unrecorded lawful basis and,
+        // where the listing carries the shared mentor line, the mentor nobody has been named as yet.
         const spec = checkInternshipTerms(internshipListing(role, week.hoursPerWeek, null), SPEC_HOURS_PER_WEEK);
-        const expected = ['Unpaid: record the lawful basis and classification for an unpaid placement before publishing.'];
+        const owner = ['Unpaid: record the lawful basis and classification for an unpaid placement before publishing.'];
+        if (!mentorNamesSomebody(role.reportingTo)) owner.push('Name the mentor or supervisor. The listing says one will be appointed, not who.');
+        const expected = [...owner];
         if (week.hoursPerWeek !== SPEC_HOURS_PER_WEEK) expected.unshift(week.hoursPerWeek + ' hours a week; the requirement is exactly ' + SPEC_HOURS_PER_WEEK + ', training included.');
         expect(spec.holds).toEqual(expected);
-        // At the week the listing states, the lawful basis alone; with it recorded, nothing.
-        expect(checkInternshipTerms(internshipListing(role, week.hoursPerWeek, null), week.hoursPerWeek || 0).holds).toEqual([expected[expected.length - 1]]);
-        expect(checkInternshipTerms(internshipListing(role, week.hoursPerWeek, 'Recorded by the owner.'), week.hoursPerWeek || 0).compliant).toBe(true);
+        // At the week the listing states, the owner decisions alone; with them recorded, nothing.
+        expect(checkInternshipTerms(internshipListing(role, week.hoursPerWeek, null), week.hoursPerWeek || 0).holds).toEqual(owner);
+        expect(checkInternshipTerms({ ...internshipListing(role, week.hoursPerWeek, 'Recorded by the owner.'), mentor: 'A named mentor in People and Talent' }, week.hoursPerWeek || 0).compliant).toBe(true);
       });
     });
   }
+
+  it('the shared mentor line names nobody, so it never clears the terms check on its own', () => {
+    expect(mentorNamesSomebody(HR_INTERN_MENTOR_LINE)).toBe(false);
+    expect(mentorNamesSomebody('  ' + HR_INTERN_MENTOR_LINE.toUpperCase() + ' ')).toBe(false);
+    expect(mentorNamesSomebody('')).toBe(false);
+    expect(mentorNamesSomebody(null)).toBe(false);
+    expect(mentorNamesSomebody('A named mentor in People and Talent')).toBe(true);
+  });
 
   it('the review line is the internship policy\'s own measure', () => {
     const first = ENGAGEMENT_POLICIES.Intern.measuredBy.split(/(?<=[.])\s/)[0];

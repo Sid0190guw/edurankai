@@ -1142,7 +1142,9 @@ const EXECUTIVE_OFFICE: CatalogRole[] = [
 // not appointments.
 //
 // Changing an entry here changes no live row: the import on /admin/roles inserts only roles that are
-// missing. /admin/recruitment/specialisations is where a person posts them and sets them to 8.
+// missing, and it inserts a missing HR specialisation listing as a DRAFT with no seats, never published
+// (catalogImportMode in src/lib/role-catalog-insert.ts). /admin/recruitment/specialisations is where a
+// person gives them their eight seats and publishes them, through the desk's rules.
 // =====================================================================================
 const HUMAN_RESOURCES: CatalogRole[] = [
   role({

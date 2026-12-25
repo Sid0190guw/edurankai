@@ -46,7 +46,7 @@ import { normTitle } from '@/lib/role-catalog-insert';
 import {
   specialisationInputs, planSpecialisations, planFingerprint, summarisePlan, LISTING_STATE_LABEL, STEP_LABEL, type PlanLine,
 } from '@/lib/recruitment/specialisation-plan';
-import { readSpecialisationState, applySpecialisationPlan, summariseResults, type LineResult, type SpecialisationState } from '@/lib/recruitment/specialisation-post';
+import { readSpecialisationState, applySpecialisationPlan, summariseResults, applyHadProblems, type LineResult, type SpecialisationState } from '@/lib/recruitment/specialisation-post';
 import type { Actor } from '@/lib/recruitment/store';
 
 const PAGE = '/admin/recruitment/specialisations';
@@ -63,6 +63,7 @@ const gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
 const clean = (v: unknown, max: number): string => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const KEY = /^R(0[1-9]|1[0-7])$/;
+const TITLE_CHECK = /^R1[3-7]$/;
 const onlyParam = String(Astro.url.searchParams.get('only') || '');
 const only = new Set(onlyParam.split(',').map((s) => s.trim().toUpperCase()).filter((s) => KEY.test(s)));
 const required = SEED_ROWS.filter((s) => KEY.test(s.role_id)).map((s) => ({ key: s.role_id, title: s.role }));
@@ -116,8 +117,8 @@ if (Astro.request.method === 'POST') {
           });
           const s = summariseResults(results);
           const tally = s.done + ' change(s) made and confirmed by the database' + (s.skipped ? ', ' + s.skipped + ' step(s) with nothing to do' : '');
-          if (s.failed || s.refused || s.notStarted) {
-            errorMsg = 'Applied with problems: ' + tally + '; ' + s.failed + ' failed, ' + s.refused + ' refused by the desk, ' + s.notStarted + ' line(s) not started. Each is listed below with its reason.';
+          if (applyHadProblems(s)) {
+            errorMsg = 'Applied with problems: ' + tally + '; ' + s.failed + ' failed, ' + s.refused + ' refused, ' + s.blocked + ' not attempted because an earlier step did not go as planned, ' + s.notStarted + ' line(s) not started. Each is listed below with its reason; nothing is published on a line with a problem.';
           } else if (s.done) {
             okMsg = 'Applied: ' + tally + '. Each step is listed below, and the listings are shown as they are now.';
           } else {
@@ -144,7 +145,7 @@ const rows = lines.map((l) => {
     label: STEP_LABEL[s.kind],
     text: s.text,
     tone: s.outcome === 'do' ? 'good' : s.outcome === 'refused' ? 'bad' : 'mute',
-    word: s.outcome === 'do' ? 'Apply does this' : s.outcome === 'refused' ? 'The desk refuses' : 'Nothing to do',
+    word: s.outcome === 'do' ? 'Apply does this' : s.outcome === 'refused' ? 'Refused' : 'Nothing to do',
   }));
   return {
     key: l.key,
@@ -173,6 +174,9 @@ const rows = lines.map((l) => {
     afterBlockers: l.after.blockers.length,
     hasAfterBlockers: l.after.blockers.length > 0,
     afterBlockerList: l.after.blockers,
+    // R13 to R17: the operating model asks for these titles to be validated against authorised records
+    // before anything is built on them, so their lines are not ticked for Apply until a person does.
+    needsTitleCheck: TITLE_CHECK.test(l.key) && l.changes > 0,
   };
 });
 const formOpen = canEdit && !state.writeBlocked && summary.changes > 0;
@@ -183,8 +187,8 @@ const resultRows = results.flatMap((l) => l.steps.map((s, i) => ({
   key: i === 0 ? l.key : '',
   title: i === 0 ? l.title || l.slug || '' : '',
   step: STEP_LABEL[s.kind],
-  outcome: s.outcome === 'done' ? 'Done' : s.outcome === 'skipped' ? 'Nothing to do' : s.outcome === 'refused' ? 'Refused by the desk' : s.outcome === 'failed' ? 'Failed' : 'Not started',
-  tone: s.outcome === 'done' ? 'good' : s.outcome === 'failed' || s.outcome === 'refused' ? 'bad' : s.outcome === 'not-started' ? 'warn' : 'mute',
+  outcome: s.outcome === 'done' ? 'Done' : s.outcome === 'skipped' ? 'Nothing to do' : s.outcome === 'blocked' ? 'Not attempted' : s.outcome === 'refused' ? 'Refused' : s.outcome === 'failed' ? 'Failed' : 'Not started',
+  tone: s.outcome === 'done' ? 'good' : s.outcome === 'failed' || s.outcome === 'refused' ? 'bad' : s.outcome === 'not-started' || s.outcome === 'blocked' ? 'warn' : 'mute',
   text: s.text,
   first: i === 0,
 })));
@@ -195,7 +199,7 @@ const tiles = [
   { label: 'With ' + SEATS_PER_SPECIALISATION + ' approved seats', value: summary.withEightSeats },
   { label: 'Changes Apply would make', value: summary.changes },
   { label: 'Lines with a change', value: summary.linesWithChanges },
-  { label: 'Steps the desk refuses', value: summary.refused },
+  { label: 'Steps refused', value: summary.refused },
   { label: 'Live after Apply', value: summary.liveAfter },
 ];
 const holdersBad = state.roles.readable && !state.holders.readable;
@@ -325,12 +329,18 @@ const blockedNote = state.roles.readable && canEdit && state.writeBlocked ? stat
             </div>
             <div class="rs">
               {formOpen && r.hasChanges && (
-                <label class="pick"><input type="checkbox" name="line" value={r.key} form="apply-plan" checked /> Apply this line</label>
+                <label class="pick"><input type="checkbox" name="line" value={r.key} form="apply-plan" checked={!r.needsTitleCheck} /> Apply this line</label>
               )}
               {r.deskHref && <a href={r.deskHref}>Desk</a>}
               {r.editHref && <a href={r.editHref}>Edit the role</a>}
             </div>
           </div>
+          {r.needsTitleCheck && (
+            <p class="flash warn" role="note">
+              Check the title first. The titles for R13 to R17 are proposals in the HR operating model: confirm this one against your
+              authorised role records before you tick the line. Publishing a listing appoints nobody.
+            </p>
+          )}
           <ol class="steps">
             {r.steps.map((s) => (
               <li>

@@ -166,6 +166,16 @@ describe('the catalogue insert', () => {
     expect(r.problems[0].startsWith('created, but the mentor/review fields failed: ' + COLUMN_MISSING_XSCALE)).toBe(true);
   });
 
+  it('the import inserts every HR specialisation listing as a draft with no seats, and every other role as before', async () => {
+    const { catalogImportMode } = await import('./role-catalog-insert');
+    const { HR_SPECIALISATION_LISTINGS } = await import('./recruitment/internship-terms');
+    const slugs = Object.values(HR_SPECIALISATION_LISTINGS).filter(Boolean).map((m) => m!.slug);
+    expect(slugs).toHaveLength(17);
+    for (const slug of slugs) expect(catalogImportMode(slug), slug).toEqual({ draft: true, writeOpenings: false });
+    expect(catalogImportMode('llm-engineering-intern')).toEqual({ draft: false, writeOpenings: true });
+    expect(catalogImportMode('some-other-role')).toEqual({ draft: false, writeOpenings: true });
+  });
+
   it('the title key is the import\'s: case, punctuation and a plural s do not make a new role', () => {
     expect(normTitle('Employee Relations Interns')).toBe(normTitle('employee relations intern'));
     expect(normTitle('HR Analytics Intern')).not.toBe(normTitle('HR Operations Intern'));

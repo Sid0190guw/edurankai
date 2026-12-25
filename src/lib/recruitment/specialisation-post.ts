@@ -23,7 +23,11 @@
 // not go as planned, and positions are not changed where the seats were not.
 //
 // IT NEVER REPORTS SUCCESS IT DID NOT SEE. Each write returns whether a row changed (RETURNING, or a
-// count from the same statement), and only that is reported as done.
+// count from the same statement), and only that is reported as done. A step that was not attempted
+// because something before it did not go as planned is 'blocked', never 'skipped': skipped means there
+// was nothing to do, blocked means something is still to do, and the page counts it as a problem. On a
+// line that creates its listing, the steps the plan expected the catalogue to fill (the mentor line,
+// the criteria, the positions) are checked against the new row as read back, not taken on trust.
 import type { CatalogRole } from '@/data/role-catalog';
 import { logAudit } from '@/lib/audit';
 import { getProductOptions } from '@/lib/role-products';
@@ -117,7 +121,7 @@ async function readVacancyNow(roleId: string, ctx: { todayIso: string; hoursRequ
 
 // ── apply ────────────────────────────────────────────────────────────────────────────────────────
 
-export type StepOutcome = 'done' | 'skipped' | 'refused' | 'failed' | 'not-started';
+export type StepOutcome = 'done' | 'skipped' | 'blocked' | 'refused' | 'failed' | 'not-started';
 
 export interface StepResult { kind: PostStepKind; outcome: StepOutcome; text: string }
 
@@ -146,12 +150,41 @@ export interface ApplyInput {
   now?: () => number;
 }
 
-export interface ApplySummary { done: number; skipped: number; refused: number; failed: number; notStarted: number }
+export interface ApplySummary { done: number; skipped: number; blocked: number; refused: number; failed: number; notStarted: number }
 
 export function summariseResults(results: readonly LineResult[]): ApplySummary {
   const all = results.flatMap((l) => l.steps);
   const n = (o: StepOutcome) => all.filter((s) => s.outcome === o).length;
-  return { done: n('done'), skipped: n('skipped'), refused: n('refused'), failed: n('failed'), notStarted: n('not-started') };
+  return { done: n('done'), skipped: n('skipped'), blocked: n('blocked'), refused: n('refused'), failed: n('failed'), notStarted: n('not-started') };
+}
+
+/** Did anything on these lines not go as planned? Blocked, refused, failed or not started. */
+export function applyHadProblems(s: ApplySummary): boolean {
+  return s.blocked + s.refused + s.failed + s.notStarted > 0;
+}
+
+/**
+ * The sentence for a step the plan expected the new row to carry from its catalogue entry, from the
+ * row as read back after the create. Null row: the read-back failed, which is said, not assumed.
+ */
+export function createdFieldResult(kind: PostStepKind, row: RegisterRole | null, readReason: string | null): StepResult {
+  if (!row) return { kind, outcome: 'failed', text: 'The new listing could not be read back to confirm this, so it is not reported as written' + (readReason ? ': ' + readReason.slice(0, 200) : '.') };
+  if (kind === 'mentor') {
+    const m = String(row.reportingTo || '').trim();
+    return m ? { kind, outcome: 'skipped', text: 'Written from the catalogue when the listing was created: "' + m + '".' }
+      : { kind, outcome: 'failed', text: 'The new listing has no mentor line: it was not written when the listing was created. Add it on the role editor, or press Apply again.' };
+  }
+  if (kind === 'reviews') {
+    const n = row.evaluationCriteria.length;
+    return n ? { kind, outcome: 'skipped', text: 'Written from the catalogue when the listing was created (' + n + ' line(s)).' }
+      : { kind, outcome: 'failed', text: 'The new listing does not say how the work is judged: it was not written when the listing was created. Add it on the role editor, or press Apply again.' };
+  }
+  if (kind === 'positions') {
+    return row.noOfInterns === SEATS_PER_SPECIALISATION
+      ? { kind, outcome: 'skipped', text: 'Written from the catalogue when the listing was created: ' + SEATS_PER_SPECIALISATION + ' positions.' }
+      : { kind, outcome: 'failed', text: 'The new listing shows ' + (row.noOfInterns == null ? 'no' : row.noOfInterns) + ' positions, not ' + SEATS_PER_SPECIALISATION + ': they were not written when the listing was created. Press Apply again.' };
+  }
+  return { kind, outcome: 'skipped', text: 'Nothing to do.' };
 }
 
 const PAGE = '/admin/recruitment/specialisations';
@@ -200,6 +233,8 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
   const where = ' [' + PAGE + ', ' + line.key + ']';
   const deskActor = { id: input.actor.userId, name: input.actor.name, authorised: input.authorised };
   let roleId = line.roleId;
+  // The row as read back after this line created it, or why it could not be read.
+  let created: { row: RegisterRole | null; reason: string | null } | null = null;
   // Something on this line did not go as the plan said: nothing is published after it.
   let deviated = false;
   // The seats did not end where the plan said: positions follow the seats, so they are left alone.
@@ -209,7 +244,20 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
     // Before the plan's own words: "written when the listing is created" is not true of a listing
     // that was not created.
     if (!roleId && step.kind !== 'create' && step.kind !== 'line') {
-      out.push({ kind: step.kind, outcome: 'skipped', text: 'Not attempted: the listing was not created.' });
+      out.push({ kind: step.kind, outcome: 'blocked', text: 'Not attempted: the listing was not created.' });
+      deviated = true;
+      continue;
+    }
+    if (step.outcome === 'skip' && step.assumesCreate) {
+      // The plan said the catalogue fills this on create. Say what the new row actually carries.
+      if (!created) {
+        out.push({ kind: step.kind, outcome: 'blocked', text: 'Not checked: this line did not create the listing as planned.' });
+        deviated = true;
+        continue;
+      }
+      const r = createdFieldResult(step.kind, created.row, created.reason);
+      if (r.outcome !== 'skipped') { deviated = true; if (step.kind === 'positions') seatsDeviated = true; }
+      out.push(r);
       continue;
     }
     if (step.outcome === 'skip') { out.push({ kind: step.kind, outcome: 'skipped', text: step.text }); continue; }
@@ -234,6 +282,15 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
           roleId = r.id;
           res.roleId = r.id;
           if (r.problems.length) deviated = true;
+          // Read the new row back once, for the steps the plan expected the catalogue to fill.
+          try {
+            const back = await readRoleRegister(r.id);
+            created = back.readable
+              ? { row: back.rows[0] || null, reason: back.rows[0] ? null : 'the new row was not found' }
+              : { row: null, reason: String(back.reason || 'unknown error') };
+          } catch (e: any) {
+            created = { row: null, reason: reasonOf(e) };
+          }
           const au = await logAudit({
             userId: input.actor.userId, action: 'recruitment.specialisation_post.create', entity: 'role', entityId: r.id,
             diff: { key: line.key, slug: c.slug, title: c.title, jobStatus: 'DRAFT', isOpen: false, problems: r.problems, reason: input.reason },
@@ -278,15 +335,20 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
           const v = await readVacancyNow(String(roleId), input.ctx);
           if (!v.ok) { out.push({ kind: 'seats', outcome: 'failed', text: v.reason }); deviated = true; seatsDeviated = true; break; }
           const a = v.a;
-          if (a.status === 'held') { out.push({ kind: 'seats', outcome: 'skipped', text: 'It was put on compliance hold after the plan was made, so nothing was changed.' }); deviated = true; seatsDeviated = true; break; }
-          if (a.seats.source === 'requisition') { out.push({ kind: 'seats', outcome: 'skipped', text: 'An approved requisition now sets its seats (' + a.seats.total + '), so they are changed on the requisition, not here.' }); deviated = true; seatsDeviated = true; break; }
+          if (a.status === 'held') { out.push({ kind: 'seats', outcome: 'blocked', text: 'It was put on compliance hold after the plan was made, so nothing was changed.' }); deviated = true; seatsDeviated = true; break; }
           if (a.seats.total === SEATS) { out.push({ kind: 'seats', outcome: 'skipped', text: 'It has ' + SEATS + ' approved seats already.' }); break; }
+          if (a.seats.source === 'requisition') { out.push({ kind: 'seats', outcome: 'blocked', text: 'An approved requisition now sets its seats (' + a.seats.total + '), so they are changed on the requisition, not here.' }); deviated = true; seatsDeviated = true; break; }
+          if (a.counts.joined > 0) { out.push({ kind: 'seats', outcome: 'refused', text: a.counts.joined + ' person(s) have joined on it since the plan was made, so its seats are not changed here. A new intake is a new cohort, opened on its desk.' }); deviated = true; seatsDeviated = true; break; }
           const parsed = parseDeskAction('resize', { seats: String(SEATS), approvedBy: input.approvedBy, reason: input.reason });
           if (!parsed.ok) { out.push({ kind: 'seats', outcome: 'refused', text: parsed.error }); deviated = true; seatsDeviated = true; break; }
           const state = deskState(a, { beforeHold: statusBeforeHold(v.events), cohorts: v.events.filter((e) => e.kind === 'new-cohort').length });
           const planned = planDeskChange({ assessment: a, state, action: parsed.action, actor: deskActor, gateEnforced: input.gateEnforced });
           if (!planned.ok) { out.push({ kind: 'seats', outcome: 'refused', text: 'The desk refused this: ' + planned.reason }); deviated = true; seatsDeviated = true; break; }
           const p = planned.plan;
+          if (p.next.status === 'filled' || p.next.status === 'closed') {
+            out.push({ kind: 'seats', outcome: 'refused', text: 'Setting ' + SEATS + ' seats would now make it ' + STATUS_LABEL[p.next.status].toLowerCase() + ', which takes it off the site, so nothing was changed. Decide it on its desk.' });
+            deviated = true; seatsDeviated = true; break;
+          }
           const w = await applyVacancyChange({
             roleId: String(roleId),
             expect: { jobStatus: a.role.jobStatus, isOpen: a.role.isOpen, openings: a.role.openings },
@@ -310,7 +372,7 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
         }
 
         case 'positions': {
-          if (seatsDeviated) { out.push({ kind: 'positions', outcome: 'skipped', text: 'Not attempted: the seats did not change as planned, and the careers page should not show positions the vacancy does not have.' }); break; }
+          if (seatsDeviated) { out.push({ kind: 'positions', outcome: 'blocked', text: 'Not attempted: the seats did not change as planned, and the careers page should not show positions the vacancy does not have.' }); deviated = true; break; }
           const before = line.now.positions;
           const w = await setNoOfInterns(String(roleId), SEATS);
           const n = narrowResult('positions', w, 'The careers page shows ' + SEATS + ' positions (was ' + (before == null ? 'none' : before) + ').', 'It shows ' + SEATS + ' positions already.');
@@ -324,14 +386,14 @@ async function applyLine(line: PlanLine, input: ApplyInput, c: CatalogRole | nul
         }
 
         case 'publish': {
-          if (deviated) { out.push({ kind: 'publish', outcome: 'skipped', text: 'Not attempted: an earlier step on this line did not go as planned (above). Put that right and press Apply again; nothing is published with a step missing.' }); break; }
+          if (deviated) { out.push({ kind: 'publish', outcome: 'blocked', text: 'Not attempted: an earlier step on this line did not go as planned (above). Put that right and press Apply again; nothing is published with a step missing.' }); break; }
           const v = await readVacancyNow(String(roleId), input.ctx);
           if (!v.ok) { out.push({ kind: 'publish', outcome: 'failed', text: v.reason }); break; }
           const a = v.a;
           const intent = publishIntent(a.status);
           if (a.status === 'open') { out.push({ kind: 'publish', outcome: 'skipped', text: a.liveToday ? 'It is live already.' : 'It is open already, but not listed today because its closing date has passed. Change the date on the role editor.' }); break; }
-          if (!intent || intent !== step.intent) {
-            out.push({ kind: 'publish', outcome: 'skipped', text: 'It changed after the plan was made (it is now ' + STATUS_LABEL[a.status].toLowerCase() + '), so nothing was done. Read the plan again.' });
+          if (a.status === 'filled' || !intent || intent !== step.intent) {
+            out.push({ kind: 'publish', outcome: 'blocked', text: 'It changed after the plan was made (it is now ' + STATUS_LABEL[a.status].toLowerCase() + '), so nothing was done. Read the plan again.' });
             break;
           }
           const parsed = parseDeskAction(intent, { reason: input.reason });

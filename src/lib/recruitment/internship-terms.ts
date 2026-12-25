@@ -21,6 +21,7 @@
 import { weeksFromDuration } from '@/lib/engagement-policy';
 import { statedExperienceMonths } from '@/lib/job-posting';
 import { isPaidTrainee } from '@/lib/compensation-text';
+import { HR_INTERN_MENTOR_LINE } from '@/data/hr-internship-lines';
 
 export const MIN_WEEKS = 13;  // three months, as weeksFromDuration counts them (52 weeks to the year)
 export const MAX_WEEKS = 26;  // six months
@@ -63,6 +64,16 @@ export interface TermsCheck {
   paid: boolean;
 }
 
+/**
+ * Does the mentor line name somebody? The HR specialisation listings share HR_INTERN_MENTOR_LINE,
+ * which says a mentor will be appointed and names nobody, honestly, for candidates. It is not a named
+ * mentor, so it never clears the terms check's "Name the mentor" hold.
+ */
+export function mentorNamesSomebody(mentor: string | null | undefined): boolean {
+  const m = String(mentor || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return !!m && m !== HR_INTERN_MENTOR_LINE.toLowerCase();
+}
+
 const GUARANTEE = /\b(?:guarantee[ds]?|assured|confirmed)\s+(?:an?\s+)?(?:job|jobs|employment|placement|full[- ]time (?:role|position|offer)|ppo|pre[- ]placement offer)\b|\b(?:job|employment|placement|ppo)\s+(?:is\s+)?guaranteed\b/i;
 
 export function checkInternshipTerms(l: InternshipListing, requiredHoursPerWeek: number = SPEC_HOURS_PER_WEEK): TermsCheck {
@@ -80,6 +91,7 @@ export function checkInternshipTerms(l: InternshipListing, requiredHoursPerWeek:
   if (l.deposit > 0) holds.push('It asks for a deposit. No deposit is ever taken.');
   if (l.prose.some((p) => GUARANTEE.test(String(p || '')))) holds.push('It promises employment. An internship never guarantees a job.');
   if (!String(l.mentor || '').trim()) holds.push('Name the mentor or supervisor.');
+  else if (!mentorNamesSomebody(l.mentor)) holds.push('Name the mentor or supervisor. The listing says one will be appointed, not who.');
   if (!l.learningGoals.some((g) => String(g || '').trim())) holds.push('State the learning goals.');
   if (!l.reviews.some((g) => String(g || '').trim())) holds.push('State how the work is reviewed.');
   if (!l.completionRecord) holds.push('A completion record must be issued.');
@@ -172,20 +184,19 @@ export function specialisationPlan(
  * listings that correspond to them. 'close' means a person must confirm the match; null means no
  * listing exists. Reviewed against the role catalogue on 2026-12-25, and reviewed again the same day
  * when R13 and R14 were given listings of their own (employee-relations-intern and
- * performance-management-intern, in src/data/intern-catalog.ts) and R03 and R15 were settled:
+ * performance-management-intern, in src/data/intern-catalog.ts).
  *
- *   R03 Technical HR is technical-recruitment-intern, 'same': in Indian HR usage Technical HR is
- *       technical recruitment, which is the work that listing describes.
- *   R15 Compensation & Benefits is total-rewards-intern, 'same': that listing describes compensation
- *       and benefits as one system and carries the keywords 'Compensation and Benefits'.
- *
- * Every specialisation now maps to exactly one listing, so none is planned as missing and none waits
- * on a person to confirm the match. /admin/recruitment/specialisations posts them.
+ * R03 and R15 stay 'close' until the owner confirms them. The likely reading is that R03 Technical HR
+ * is technical recruitment (technical-recruitment-intern) and R15 Compensation & Benefits is total
+ * rewards (total-rewards-intern, whose keywords include 'Compensation and Benefits'), but deciding that
+ * a listing IS a specialisation is the owner's call, not an inference from a description: a wrong
+ * match gives a hire the wrong duty card. When it is confirmed, change 'close' to 'same' here and
+ * /admin/recruitment/specialisations posts them with the rest.
  */
 export const HR_SPECIALISATION_LISTINGS: Readonly<Record<string, { slug: string; match: 'same' | 'close' } | null>> = Object.freeze({
   R01: { slug: 'human-resources-intern', match: 'same' },
   R02: { slug: 'talent-acquisition-intern', match: 'same' },
-  R03: { slug: 'technical-recruitment-intern', match: 'same' },
+  R03: { slug: 'technical-recruitment-intern', match: 'close' },
   R04: { slug: 'campus-recruitment-intern', match: 'same' },
   R05: { slug: 'hr-operations-intern', match: 'same' },
   R06: { slug: 'learning-development-intern', match: 'same' },
@@ -197,7 +208,7 @@ export const HR_SPECIALISATION_LISTINGS: Readonly<Record<string, { slug: string;
   R12: { slug: 'people-strategy-intern', match: 'same' },
   R13: { slug: 'employee-relations-intern', match: 'same' },
   R14: { slug: 'performance-management-intern', match: 'same' },
-  R15: { slug: 'total-rewards-intern', match: 'same' },
+  R15: { slug: 'total-rewards-intern', match: 'close' },
   R16: { slug: 'workforce-planning-intern', match: 'same' },
   R17: { slug: 'organizational-development-intern', match: 'same' },
 });
