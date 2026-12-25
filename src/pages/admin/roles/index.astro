@@ -12,9 +12,11 @@ import { can } from '@/lib/auth/permissions';
 // took the whole catalog import down with it.
 import { desc, eq, asc, ilike, and, or, sql, SQL } from 'drizzle-orm';
 import { CATALOG_DEPARTMENTS, ROLE_CATALOG } from '@/data/role-catalog';
-import { getProductOptions, setRoleProducts, setRoleOpenings, ensureRoleProductColumn } from '@/lib/role-products';
-import { setRoleAicte, setRoleAicteBulk, ensureRoleAicteColumns } from '@/lib/role-aicte';
-import { setRoleSecurity } from '@/lib/role-security';
+import { getProductOptions, setRoleProducts, ensureRoleProductColumn } from '@/lib/role-products';
+import { setRoleAicteBulk, ensureRoleAicteColumns } from '@/lib/role-aicte';
+// The single-row insert, its optional parts and the title key live in one module that
+// /admin/recruitment/specialisations shares, so both make a catalogue role the same way.
+import { insertCatalogRole, normTitle, aicteOf, hasAicteData } from '@/lib/role-catalog-insert';
 import { logAudit } from '@/lib/audit';
 
 const user = Astro.locals.user!;
@@ -25,8 +27,6 @@ const canEdit = can(user, 'roles.edit');
 // normalized title (case/punctuation/plural-insensitive) — most roles were
 // hand-written in this panel already and must never be duplicated or touched.
 let importMsg = '';
-const normTitle = (s: string) =>
-  (s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean).map((w) => w.replace(/s$/, '')).join('');
 
 if (Astro.request.method === 'POST' && canEdit) {
   const fd = await Astro.request.formData();
@@ -78,20 +78,6 @@ if (Astro.request.method === 'POST' && canEdit) {
       let remaining = 0;       // work deliberately deferred to the next click
       const aicteRepairQueue: { slug: string; a: any; title: string }[] = [];
 
-      function aicteOf(c: (typeof ROLE_CATALOG)[number]) {
-        return {
-          keywords: c.keywords, learningOutcomes: c.learningOutcomes, qualificationType: c.qualificationType,
-          qualifications: c.qualifications, specialisations: c.specialisations, noOfInterns: c.noOfInterns,
-          perks: c.perks, internshipMode: c.internshipMode, workingDaysPerWeek: c.workingDaysPerWeek,
-          hoursPerWeek: c.hoursPerWeek, projectHoursPerDay: c.projectHoursPerDay,
-          wellbeingHoursPerDay: c.wellbeingHoursPerDay, engagementNotes: c.engagementNotes,
-        };
-      }
-      const hasAicteData = (c: (typeof ROLE_CATALOG)[number]) =>
-        !!(c.keywords || c.learningOutcomes || c.qualificationType || c.qualifications || c.specialisations
-          || c.noOfInterns || c.perks || c.internshipMode || c.workingDaysPerWeek || c.hoursPerWeek
-          || c.projectHoursPerDay || c.wellbeingHoursPerDay || c.engagementNotes);
-
       for (const c of ROLE_CATALOG) {
         // Exact-slug match to an existing row = one of our own catalog roles from a prior import.
         // Repair it if it's missing AICTE data (an earlier timed-out import could leave the base
@@ -121,55 +107,20 @@ if (Astro.request.method === 'POST' && canEdit) {
         if (haveSlugs.has(c.slug) || haveTitles.has(normTitle(c.title))) { skipped++; continue; }
         if (outOfTime()) { remaining++; continue; }
 
-        // Per-role isolation: one bad row must never abort the whole import. The base row is
-        // inserted first; product tags / openings / AICTE fields are best-effort afterwards.
+        // Per-role isolation: one bad row must never abort the whole import. insertCatalogRole()
+        // inserts the base row first (is_open TRUE, as this import always has), then writes product
+        // tags, openings, AICTE fields, the security flag and, where the catalogue entry has them, the
+        // mentor line and review criteria, each in its OWN try. Previously a single catch wrapped all
+        // the extra writes, so setRoleProducts throwing first silently skipped both the openings and
+        // the AICTE fields of every product-matched role. Each failure comes back as one sentence.
         try {
-          const inserted = await db.insert(roles).values({
-            slug: c.slug,
-            departmentId: c.departmentId,
-            title: c.title,
-            level: c.level,
-            function: c.function,
-            engagementType: c.engagementType,
-            location: c.location,
-            duration: c.duration,
-            salary: c.salary,
-            about: c.about,
-            responsibilities: c.responsibilities as string[],
-            skills: c.skills as string[],
-            eligibility: c.eligibility as string[],
-            isOpen: true,
-            isFeatured: !!c.isFeatured,
-            sortOrder: 50,
-          }).returning({ id: roles.id });
+          const r = await insertCatalogRole(c, { draft: false, writeOpenings: true, productOptions });
+          if (!r.ok) {
+            failed.push({ title: c.title, reason: r.reason });
+            continue;
+          }
           haveSlugs.add(c.slug); // guard against any accidental repeat later in the same run
-          // Three INDEPENDENT try blocks, not one shared block. Previously a single catch wrapped
-          // all three writes, so setRoleProducts throwing first silently skipped both the openings
-          // and the AICTE fields — which is exactly what happened for every product-matched role,
-          // because setRoleProducts threw "cannot cast type record to text[]" on every call. One
-          // failing extra-field write must never take the other two down with it.
-          if (c.productMatch) {
-            try {
-              const tags = productOptions.filter((p) => p.slug.includes(c.productMatch!) || p.name.toLowerCase().includes(c.productMatch!)).map((p) => p.slug);
-              if (tags.length) await setRoleProducts(inserted[0].id, tags);
-            } catch (e: any) {
-              failed.push({ title: c.title, reason: 'created, but product tags failed: ' + (e?.cause?.message || e?.message || 'unknown') });
-            }
-          }
-          if (c.openings) {
-            try { await setRoleOpenings(inserted[0].id, c.openings); }
-            catch (e: any) { failed.push({ title: c.title, reason: 'created, but openings failed: ' + (e?.cause?.message || e?.message || 'unknown') }); }
-          }
-          if (hasAicteData(c)) {
-            try { await setRoleAicte(inserted[0].id, aicteOf(c)); }
-            catch (e: any) { failed.push({ title: c.title, reason: 'created, but AICTE fields failed: ' + (e?.cause?.message || e?.message || 'unknown') }); }
-          }
-          // Security classification. If this write fails the role still imports, but WITHOUT the
-          // precise-location requirement — so it is reported loudly rather than swallowed.
-          if (c.requiresPreciseLocation) {
-            try { await setRoleSecurity(inserted[0].id, true, c.securityNote || null); }
-            catch (e: any) { failed.push({ title: c.title, reason: 'created, but the security classification did NOT save — precise-location requirement is not active: ' + (e?.cause?.message || e?.message || 'unknown') }); }
-          }
+          for (const p of r.problems) failed.push({ title: c.title, reason: p });
           added.push(c.title);
         } catch (e: any) {
           failed.push({ title: c.title, reason: e?.cause?.message || e?.message || 'unknown error' });

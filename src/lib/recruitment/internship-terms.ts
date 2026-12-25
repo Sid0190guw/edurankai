@@ -170,12 +170,22 @@ export function specialisationPlan(
 /**
  * The seventeen HR specialisations (catalogue templates R01 to R17) mapped to the live internship
  * listings that correspond to them. 'close' means a person must confirm the match; null means no
- * listing exists. Reviewed against the role catalogue on 2026-12-25.
+ * listing exists. Reviewed against the role catalogue on 2026-12-25, and reviewed again the same day
+ * when R13 and R14 were given listings of their own (employee-relations-intern and
+ * performance-management-intern, in src/data/intern-catalog.ts) and R03 and R15 were settled:
+ *
+ *   R03 Technical HR is technical-recruitment-intern, 'same': in Indian HR usage Technical HR is
+ *       technical recruitment, which is the work that listing describes.
+ *   R15 Compensation & Benefits is total-rewards-intern, 'same': that listing describes compensation
+ *       and benefits as one system and carries the keywords 'Compensation and Benefits'.
+ *
+ * Every specialisation now maps to exactly one listing, so none is planned as missing and none waits
+ * on a person to confirm the match. /admin/recruitment/specialisations posts them.
  */
 export const HR_SPECIALISATION_LISTINGS: Readonly<Record<string, { slug: string; match: 'same' | 'close' } | null>> = Object.freeze({
   R01: { slug: 'human-resources-intern', match: 'same' },
   R02: { slug: 'talent-acquisition-intern', match: 'same' },
-  R03: { slug: 'technical-recruitment-intern', match: 'close' },
+  R03: { slug: 'technical-recruitment-intern', match: 'same' },
   R04: { slug: 'campus-recruitment-intern', match: 'same' },
   R05: { slug: 'hr-operations-intern', match: 'same' },
   R06: { slug: 'learning-development-intern', match: 'same' },
@@ -185,9 +195,9 @@ export const HR_SPECIALISATION_LISTINGS: Readonly<Record<string, { slug: string;
   R10: { slug: 'employer-branding-intern', match: 'same' },
   R11: { slug: 'people-operations-intern', match: 'same' },
   R12: { slug: 'people-strategy-intern', match: 'same' },
-  R13: null,
-  R14: null,
-  R15: { slug: 'total-rewards-intern', match: 'close' },
+  R13: { slug: 'employee-relations-intern', match: 'same' },
+  R14: { slug: 'performance-management-intern', match: 'same' },
+  R15: { slug: 'total-rewards-intern', match: 'same' },
   R16: { slug: 'workforce-planning-intern', match: 'same' },
   R17: { slug: 'organizational-development-intern', match: 'same' },
 });

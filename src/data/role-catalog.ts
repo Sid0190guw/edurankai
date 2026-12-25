@@ -86,6 +86,16 @@ export interface CatalogRole {
   projectHoursPerDay?: number;
   wellbeingHoursPerDay?: number;
   engagementNotes?: string[];              // freeform "Terms of Engagement" bullets
+
+  // ---- the mentor line and how the work is judged (both optional) ----
+  // Published on /careers/<slug> as "Reports to" (roles.reporting_to, VARCHAR(200)) and "How the
+  // work is judged" (roles.evaluation_criteria, TEXT[]), and read by the internship terms check as the
+  // mentor and the reviews (src/lib/recruitment/internship-terms.ts). The import on /admin/roles
+  // writes them on a row it creates; /admin/recruitment/specialisations also fills them on an
+  // existing listing that has none. Neither ever replaces what an editor wrote. XscaleCatalogRole
+  // declares both as required.
+  reportingTo?: string;
+  evaluationCriteria?: string[];
 }
 
 export const CATALOG_DEPARTMENTS: CatalogDepartment[] = [

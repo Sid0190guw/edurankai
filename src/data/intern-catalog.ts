@@ -15,6 +15,7 @@ import {
   ENGAGEMENT_POLICIES, hoursPerWeek, projectHoursPerDay, wellbeingHoursPerDay,
 } from '@/lib/engagement-policy';
 import { locationLabel } from '@/lib/work-mode';
+import { HR_INTERN_MENTOR_LINE, HR_INTERN_REVIEW_LINE } from './hr-internship-lines';
 
 // Work mode is decided by the one policy module, not by a per-file constant: eleven copies of
 // 'Remote / Hybrid (India)' is how every advertised role came to claim remote work. Internships
@@ -56,11 +57,14 @@ const STANDARD_PERKS = [
 
 const ABOUT_INTRO = 'EduRankAI is developing next-generation technologies in Artificial Intelligence, Education Technology, Research, Product Engineering, and Digital Innovation.';
 
+// openings, reportingTo and evaluationCriteria are optional and passed through only when given, so
+// every listing that does not set them produces exactly the object it did before.
 function role(r: {
   slug: string; departmentId: string; title: string; duration?: string; noOfInterns: number;
   about: string; responsibilities: string[]; skills: string[]; learningOutcomes: string[];
   qualificationType: string; qualifications: string[]; specialisations: string[]; keywords: string[];
   eligibilityExtra?: string[]; perksExtra?: string[]; salary?: string;
+  openings?: number; reportingTo?: string; evaluationCriteria?: string[];
 }): CatalogRole {
   return {
     slug: r.slug,
@@ -87,6 +91,9 @@ function role(r: {
     keywords: r.keywords,
     noOfInterns: r.noOfInterns,
     perks: [...STANDARD_PERKS, ...(r.perksExtra || [])],
+    ...(r.openings != null ? { openings: r.openings } : {}),
+    ...(r.reportingTo ? { reportingTo: r.reportingTo } : {}),
+    ...(r.evaluationCriteria && r.evaluationCriteria.length ? { evaluationCriteria: r.evaluationCriteria } : {}),
     ...STANDARD_TERMS,
   };
 }
@@ -1124,11 +1131,23 @@ const EXECUTIVE_OFFICE: CatalogRole[] = [
 
 // =====================================================================================
 // 8. HUMAN RESOURCES
+//
+// Fourteen of these are HR specialisation listings: templates R01 to R14 in
+// src/lib/hrms/catalogue-seed.ts, mapped to their slugs in src/lib/recruitment/internship-terms.ts
+// (R15 to R17 are in intern-catalog-phase4.ts). The owner's hiring specification asks for one listing
+// per specialisation with 8 seats (SEATS_PER_SPECIALISATION), so each says 8 seats (openings) and 8
+// positions (noOfInterns, the figure a candidate is shown). Each names the shared mentor line and
+// says how the work is judged, grounded in its template's evidence test and the proof it leaves. The
+// criteria say WHAT is assessed, never who assesses it: the templates' reviewer titles are proposals,
+// not appointments.
+//
+// Changing an entry here changes no live row: the import on /admin/roles inserts only roles that are
+// missing. /admin/recruitment/specialisations is where a person posts them and sets them to 8.
 // =====================================================================================
 const HUMAN_RESOURCES: CatalogRole[] = [
   role({
     slug: 'human-resources-intern',
-    departmentId: 'people', title: 'Human Resources Intern', noOfInterns: 10,
+    departmentId: 'people', title: 'Human Resources Intern', noOfInterns: 8, openings: 8,
     about: 'Support the full employee lifecycle at a fast-growing company — hiring, onboarding, engagement, and the systems behind them.',
     responsibilities: ['Support recruitment coordination and candidate communication.', 'Assist with onboarding of new hires.', 'Help maintain HR records and documentation.', 'Support employee-engagement initiatives.', 'Assist in HR policy documentation.'],
     skills: ['Communication', 'Organisation', 'Confidentiality', 'Basic HRIS/Excel'],
@@ -1136,10 +1155,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Psychology', 'Any Relevant Discipline'],
     keywords: ['Human Resources', 'HR', 'Recruitment', 'Onboarding'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you can read the current policy and route a routine employee request to its correct owner.',
+      'Each routed request is checked for its case reference and the person who received it.',
+    ],
   }),
   role({
     slug: 'talent-acquisition-intern',
-    departmentId: 'people', title: 'Talent Acquisition Intern', noOfInterns: 10,
+    departmentId: 'people', title: 'Talent Acquisition Intern', noOfInterns: 8, openings: 8,
     about: 'Help find and bring in the people who build EduRankAI — sourcing, screening, and candidate experience, done right.',
     responsibilities: ['Source candidates for open roles across channels.', 'Screen applications and coordinate interviews.', 'Maintain candidate pipelines and ATS records.', 'Support employer-branding initiatives for hiring.', 'Track recruitment metrics and funnel health.'],
     skills: ['Sourcing techniques', 'Communication', 'ATS tools', 'Basic recruitment metrics'],
@@ -1147,10 +1172,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['Talent Acquisition', 'Recruitment', 'Sourcing', 'ATS'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      "Whether you match a candidate's portfolio evidence to an approved role requirement, and can say why each match holds.",
+      'Your candidate records are checked for a single owner per applicant, a complete contact history and a next date.',
+    ],
   }),
   role({
     slug: 'technical-recruitment-intern',
-    departmentId: 'people', title: 'Technical Recruitment Intern', noOfInterns: 6,
+    departmentId: 'people', title: 'Technical Recruitment Intern', noOfInterns: 8, openings: 8,
     about: 'Recruit for engineering and AI roles specifically — learning to evaluate technical fit alongside general recruitment skills.',
     responsibilities: ['Source and screen candidates for technical roles.', 'Coordinate technical interview logistics.', 'Learn to assess resumes against technical role requirements.', 'Support employer branding within technical communities.', 'Track technical-hiring funnel metrics.'],
     skills: ['Technical sourcing', 'Communication', 'Basic technical literacy', 'ATS tools'],
@@ -1158,10 +1189,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Computer Science', 'Any Relevant Discipline'],
     keywords: ['Technical Recruitment', 'Engineering Hiring', 'Recruitment'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you can turn a piece of engineering work into a rubric that an interview panel can test against.',
+      'Each technical interview you coordinate is checked for a confirmed panel and a verified rubric before it runs.',
+    ],
   }),
   role({
     slug: 'campus-recruitment-intern',
-    departmentId: 'people', title: 'Campus Recruitment Intern', noOfInterns: 8,
+    departmentId: 'people', title: 'Campus Recruitment Intern', noOfInterns: 8, openings: 8,
     about: 'Build our pipeline of early-career talent by running campus engagement and recruitment programmes.',
     responsibilities: ['Coordinate campus recruitment events and drives.', 'Liaise with college placement cells.', 'Support screening of campus applicants.', 'Track campus-hiring pipeline and outcomes.', 'Help design campus engagement content.'],
     skills: ['Coordination', 'Communication', 'Event support', 'Relationship management'],
@@ -1169,10 +1206,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['Campus Recruitment', 'College Recruiting', 'Talent Pipeline'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you calculate interview capacity correctly, with breaks and time zones included.',
+      'Each campus drive you plan is checked for a conflict-free schedule and a complete contact log.',
+    ],
   }),
   role({
     slug: 'hr-operations-intern',
-    departmentId: 'people', title: 'HR Operations Intern', noOfInterns: 6,
+    departmentId: 'people', title: 'HR Operations Intern', noOfInterns: 8, openings: 8,
     about: 'Keep the HR engine running smoothly — records, compliance, and the processes behind every employee interaction.',
     responsibilities: ['Maintain accurate HR records and documentation.', 'Support payroll-adjacent data accuracy checks.', 'Assist in HR compliance tracking.', 'Support HR process documentation and improvement.', 'Respond to routine employee HR queries under supervision.'],
     skills: ['HRIS tools', 'Excel', 'Attention to detail', 'Confidentiality'],
@@ -1180,10 +1223,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['HR Operations', 'HRIS', 'HR Compliance'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you can compare an effective-dated record change with its approval history and find a discrepancy.',
+      'Each correction you prepare is checked for its before-and-after record references.',
+    ],
   }),
   role({
     slug: 'learning-development-intern',
-    departmentId: 'people', title: 'Learning & Development Intern', noOfInterns: 6,
+    departmentId: 'people', title: 'Learning & Development Intern', noOfInterns: 8, openings: 8,
     about: 'Help design and deliver internal learning programmes that grow our own team\'s capabilities.',
     responsibilities: ['Support design of internal training content.', 'Coordinate learning sessions and track attendance.', 'Gather feedback on training effectiveness.', 'Maintain a learning-resource repository.', 'Research best practices in employee development.'],
     skills: ['Instructional thinking', 'Coordination', 'Content creation basics', 'Feedback analysis'],
@@ -1191,10 +1240,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Education', 'Psychology', 'Any Relevant Discipline'],
     keywords: ['Learning & Development', 'Training', 'L&D', 'Employee Development'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether a practice task you design really demonstrates the competency it names.',
+      'Each exercise is checked for an observed result and the date of its next review.',
+    ],
   }),
   role({
     slug: 'employee-engagement-intern',
-    departmentId: 'people', title: 'Employee Engagement Intern', noOfInterns: 6,
+    departmentId: 'people', title: 'Employee Engagement Intern', noOfInterns: 8, openings: 8,
     about: 'Design and run initiatives that keep the team connected, motivated, and heard — culture work that genuinely matters.',
     responsibilities: ['Plan and support employee-engagement events/initiatives.', 'Run and analyse engagement surveys.', 'Support internal communication of engagement activities.', 'Track engagement metrics over time.', 'Propose ideas to improve workplace culture.'],
     skills: ['Event coordination', 'Survey design basics', 'Communication', 'Creativity'],
@@ -1202,10 +1257,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Psychology', 'Any Relevant Discipline'],
     keywords: ['Employee Engagement', 'Workplace Culture', 'HR'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you summarise feedback without identifying anyone, including members of small teams.',
+      'Each summary is checked for aggregate findings only, with a note of any breakdown withheld to protect identities.',
+    ],
   }),
   role({
     slug: 'hr-analytics-intern',
-    departmentId: 'people', title: 'HR Analytics Intern', noOfInterns: 4,
+    departmentId: 'people', title: 'HR Analytics Intern', noOfInterns: 8, openings: 8,
     about: 'Bring data discipline to people decisions — attrition, hiring funnel, and engagement metrics that inform HR strategy.',
     responsibilities: ['Build HR dashboards and reports.', 'Analyse attrition, hiring-funnel, and engagement data.', 'Support data-quality checks on HR datasets.', 'Present HR data insights to the people team.', 'Document metric definitions clearly.'],
     skills: ['Excel/Sheets', 'Basic SQL', 'Data visualisation', 'Analytical thinking'],
@@ -1213,10 +1274,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Data Science', 'Statistics', 'Any Relevant Discipline'],
     keywords: ['HR Analytics', 'People Analytics', 'HR Data'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you verify a dashboard total, such as distinct applications, with a query and a manual sample.',
+      'Each report is checked for the query version used and totals that reconcile with the source.',
+    ],
   }),
   role({
     slug: 'hr-technology-intern',
-    departmentId: 'people', title: 'HR Technology Intern', noOfInterns: 4,
+    departmentId: 'people', title: 'HR Technology Intern', noOfInterns: 8, openings: 8,
     about: 'Support the tools and systems that power our HR function — configuration, data hygiene, and workflow automation.',
     responsibilities: ['Support configuration and maintenance of HR systems.', 'Assist in automating repetitive HR workflows.', 'Help ensure data accuracy across HR tools.', 'Document HR system processes.', 'Research HR technology improvements.'],
     skills: ['HRIS tools', 'Basic automation (no-code tools)', 'Data hygiene practices', 'Documentation'],
@@ -1224,10 +1291,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Information Technology', 'Any Relevant Discipline'],
     keywords: ['HR Technology', 'HRIS', 'HR Tech', 'Automation'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you can reproduce a workflow defect with synthetic records and check an access boundary in a test environment.',
+      'Each fix you propose is checked for a recorded test run and a reviewed change request.',
+    ],
   }),
   role({
     slug: 'employer-branding-intern',
-    departmentId: 'people', title: 'Employer Branding Intern', noOfInterns: 5,
+    departmentId: 'people', title: 'Employer Branding Intern', noOfInterns: 8, openings: 8,
     about: 'Help tell the story of what it\'s like to work here — content, campaigns, and presence that attract the right people.',
     responsibilities: ['Create content showcasing our employer brand.', 'Support employer-branding campaigns across channels.', 'Track employer-brand engagement metrics.', 'Coordinate employee-story features.', 'Research competitor employer-branding approaches.'],
     skills: ['Content creation', 'Social media awareness', 'Storytelling', 'Basic analytics'],
@@ -1235,10 +1308,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Marketing', 'Mass Communication', 'Any Relevant Discipline'],
     keywords: ['Employer Branding', 'HR Marketing', 'Talent Branding'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether the listing copy you propose matches the approved vacancy brief, term for term.',
+      'Each change is checked against the approved brief and a corrected preview before anything is published.',
+    ],
   }),
   role({
     slug: 'people-operations-intern',
-    departmentId: 'people', title: 'People Operations Intern', noOfInterns: 5,
+    departmentId: 'people', title: 'People Operations Intern', noOfInterns: 8, openings: 8,
     about: 'A broad operations role across the employee lifecycle — from offer letter to exit, ensuring every process runs cleanly.',
     responsibilities: ['Support end-to-end employee-lifecycle operations.', 'Maintain accuracy of people-operations records.', 'Assist in resolving routine employee operational queries.', 'Support process documentation and improvement.', 'Coordinate cross-functional people-ops projects.'],
     skills: ['Organisation', 'Process thinking', 'Communication', 'HR tools'],
@@ -1246,10 +1325,16 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['People Operations', 'HR Operations', 'Employee Lifecycle'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you match availability, skill and review capacity when proposing who takes on a piece of work.',
+      'Each handover you arrange is checked for an acknowledgement and a recorded next action.',
+    ],
   }),
   role({
     slug: 'people-strategy-intern',
-    departmentId: 'people', title: 'People Strategy Intern', noOfInterns: 3,
+    departmentId: 'people', title: 'People Strategy Intern', noOfInterns: 8, openings: 8,
     about: 'Work on the bigger questions in people strategy — org design, workforce planning, and culture at scale.',
     responsibilities: ['Support research on people/organisational strategy questions.', 'Assist in workforce-planning analysis.', 'Contribute to culture and org-design discussions.', 'Benchmark people practices against industry standards.', 'Document strategic people recommendations.'],
     skills: ['Analytical thinking', 'Research', 'Written communication', 'Business awareness'],
@@ -1257,6 +1342,64 @@ const HUMAN_RESOURCES: CatalogRole[] = [
     qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['People Strategy', 'Organisational Design', 'Workforce Planning'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you compare hiring with redeployment using demand and cost evidence.',
+      'Each recommendation is checked for its stated assumptions and the date a decision is due.',
+    ],
+  }),
+  // R13 and R14 had no listing until 2026-12-25. Both handle the most sensitive material in HR, so both
+  // say plainly what the owner's rule books require: interns practise on synthetic or anonymised cases
+  // until access is confirmed, never handle a real confidential case or decide a rating, and never
+  // deploy, grant access to or export a live record on their own.
+  role({
+    slug: 'employee-relations-intern',
+    departmentId: 'people', title: 'Employee Relations Intern', noOfInterns: 8, openings: 8,
+    about: 'Learn how a workplace concern reaches the right person safely, without passing through more hands than it must. You practise on synthetic and anonymised cases: recognising a conflict of interest, choosing an independent reporting path when the usual reviewer is involved, and acknowledging a referral with a restricted reference instead of a copy of the concern. A real confidential case is never assigned to an intern; it stays with an authorised person in HR, and so does every decision on it. What you build is real: the routing guidance, checklists and practice cases the HR team uses. This is the routing side of HR casework, which is what separates it from employee engagement, where surveys and culture initiatives are run.',
+    responsibilities: [
+      'Practise routing on synthetic and anonymised cases, checking each for its acknowledgement and next contact date.',
+      'Recognise when a practice case involves the usual reviewer, and choose the designated independent contact instead.',
+      'Draft restricted referrals that carry a case reference only, never a copy of the concern.',
+      'Learn the escalation path when the alternate reviewer is also conflicted: the independent reporting channel first, then the designated contact outside the reporting line.',
+      'Draft plain-language guidance on how to raise a concern, for review by an authorised person in HR.',
+      'If a real confidential matter ever reaches you, pass it to an authorised person in HR at once and keep no copy.',
+    ],
+    skills: ['Confidentiality', 'Conflict-of-interest recognition', 'Policy reading', 'Case routing', 'Plain-language writing', 'Record keeping'],
+    learningOutcomes: ['Confidential Concern Routing', 'Conflict-of-Interest Detection', 'Independent Reporting Paths', 'Restricted Referral Practice'],
+    qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
+    specialisations: ['Human Resources', 'Psychology', 'Law', 'Business Administration', 'Any Relevant Discipline'],
+    keywords: ['Employee Relations', 'Confidential Concerns', 'Grievance Routing', 'Conflict of Interest', 'HR'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether, on synthetic or anonymised cases, you detect a conflict of interest and choose an independent reporting path.',
+      'Each practice referral is checked for a restricted receipt only, with no copy of the concern kept.',
+    ],
+  }),
+  role({
+    slug: 'performance-management-intern',
+    departmentId: 'people', title: 'Performance Management Intern', noOfInterns: 8, openings: 8,
+    about: 'Help make performance reviews fair by checking that every rating rests on evidence and on the same anchors for everyone. You work on anonymised and synthetic work samples: comparing each with the published rating anchors, finding missing evidence before a review deadline, and drafting a calibration note when two reviewers differ materially on one criterion. You draft and record; a rating is always decided by an authorised reviewer, and a disputed rating goes to an independent authorised reviewer. This internship works on the evidence behind individual reviews, which is what separates it from talent management, where the performance frameworks and career paths are designed.',
+    responsibilities: [
+      'Check each practice review cycle for missing evidence and approaching deadlines.',
+      'Compare anonymised work samples with the published rating anchors for consistency.',
+      'Draft a calibration note when two reviewers differ materially on one criterion, recording the disputed observation.',
+      'Request another comparable example when a sample is incomplete.',
+      'Record the evidence reference and the review outcome for each calibrated sample.',
+      'Document the review rubric and its anchors so that every team applies them the same way.',
+    ],
+    skills: ['Evidence-based assessment', 'Rubric and rating-anchor literacy', 'Attention to detail', 'Structured writing', 'Confidentiality', 'Spreadsheets'],
+    learningOutcomes: ['Evidence Calibration', 'Rating Anchor Application', 'Review Cycle Tracking', 'Calibration Note Writing'],
+    qualificationType: UGPG, qualifications: STD_QUALIFICATIONS,
+    specialisations: ['Human Resources', 'Psychology', 'Business Administration', 'Statistics', 'Any Relevant Discipline'],
+    keywords: ['Performance Management', 'Performance Review', 'Calibration', 'Rating Anchors', 'HR'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether, on anonymised or synthetic work samples, you apply the published rating anchors consistently.',
+      'Each calibration note is checked for its evidence reference and the review outcome; an intern never decides a rating.',
+    ],
   }),
 ];
 

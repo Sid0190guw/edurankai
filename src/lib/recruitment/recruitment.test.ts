@@ -214,12 +214,19 @@ describe('internship terms and publication', () => {
     const plan = specialisationPlan(required, HR_SPECIALISATION_LISTINGS, listings);
     expect(plan.seatsRequired).toBe(17 * SEATS_PER_SPECIALISATION);
     expect(plan.seatsRequired).toBe(136);
-    expect(plan.missing).toBe(2);
-    expect(plan.blocked).toBe(2);
-    expect(plan.published).toBe(13);
-    expect(plan.seatsPublished).toBe(104);
+    // Every specialisation maps to one listing of the same work since R13 and R14 got their own and
+    // R03 and R15 were settled as the same work (2026-12-25).
+    expect(plan.missing).toBe(0);
+    expect(plan.blocked).toBe(0);
+    expect(plan.published).toBe(17);
+    expect(plan.seatsPublished).toBe(136);
     const fewer = specialisationPlan(required, HR_SPECIALISATION_LISTINGS, listings.map((l) => ({ ...l, seats: 4 })));
     expect(fewer.published).toBe(0);
+    // An unmapped specialisation is still never given a listing, and a close match is never published.
+    const unsure = specialisationPlan(required, { ...HR_SPECIALISATION_LISTINGS, R13: null, R03: { slug: 'technical-recruitment-intern', match: 'close' } }, listings);
+    expect([unsure.missing, unsure.blocked, unsure.published, unsure.seatsPublished]).toEqual([1, 1, 15, 120]);
+    expect(unsure.lines.find((l) => l.key === 'R13')!.listing).toBeNull();
+    expect(unsure.lines.find((l) => l.key === 'R03')!.todo.join(' ')).toMatch(/Confirm that/);
   });
 });
 

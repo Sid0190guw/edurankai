@@ -9,6 +9,7 @@
 // Support, Documentation Management, and the whole existing Executive Office set.
 import type { CatalogRole } from './role-catalog';
 import { locationLabel } from '@/lib/work-mode';
+import { HR_INTERN_MENTOR_LINE, HR_INTERN_REVIEW_LINE } from './hr-internship-lines';
 
 // Work mode is decided by the one policy module, not by a per-file constant: eleven copies of
 // 'Remote / Hybrid (India)' is how every advertised role came to claim remote work. Internships
@@ -41,11 +42,14 @@ const STANDARD_PERKS = [
 
 const ABOUT_INTRO = 'EduRankAI is developing next-generation technologies in Artificial Intelligence, Education Technology, Research, Product Engineering, and Digital Innovation.';
 
+// openings, reportingTo and evaluationCriteria are optional and passed through only when given, so
+// every listing that does not set them produces exactly the object it did before.
 function role(r: {
   slug: string; departmentId: string; title: string; duration?: string; noOfInterns: number;
   about: string; responsibilities: string[]; skills: string[]; learningOutcomes: string[];
   qualificationType: string; qualifications: string[]; specialisations: string[]; keywords: string[];
   eligibilityExtra?: string[]; perksExtra?: string[]; salary?: string;
+  openings?: number; reportingTo?: string; evaluationCriteria?: string[];
 }): CatalogRole {
   return {
     slug: r.slug,
@@ -72,6 +76,9 @@ function role(r: {
     noOfInterns: r.noOfInterns,
     keywords: r.keywords,
     perks: [...STANDARD_PERKS, ...(r.perksExtra || [])],
+    ...(r.openings != null ? { openings: r.openings } : {}),
+    ...(r.reportingTo ? { reportingTo: r.reportingTo } : {}),
+    ...(r.evaluationCriteria && r.evaluationCriteria.length ? { evaluationCriteria: r.evaluationCriteria } : {}),
     ...STANDARD_TERMS,
   };
 }
@@ -1429,6 +1436,11 @@ const FINANCE_FUNCTION: CatalogRole[] = [
 // Strategy, Talent Acquisition, Technical Recruitment, Campus Recruitment, Learning &
 // Development, HR Analytics, HR Operations, HR Technology, Employee Engagement, Employer
 // Branding.
+//
+// Three of these are HR specialisation listings (src/lib/recruitment/internship-terms.ts):
+// Total Rewards is R15, Workforce Planning R16 and Organizational Development R17. Like R01 to R14
+// in intern-catalog.ts they carry 8 seats, the shared mentor line and review criteria grounded in
+// their template; see the note above HUMAN_RESOURCES there.
 // =====================================================================================
 const PEOPLE_FUNCTION: CatalogRole[] = [
   role({
@@ -1442,7 +1454,7 @@ const PEOPLE_FUNCTION: CatalogRole[] = [
     keywords: ['Talent Management', 'Performance Management', 'Career Development', 'HR'],
   }),
   role({
-    slug: 'organizational-development-intern', departmentId: 'people', title: 'Organizational Development Intern', noOfInterns: 2,
+    slug: 'organizational-development-intern', departmentId: 'people', title: 'Organizational Development Intern', noOfInterns: 8, openings: 8,
     about: 'Designing the organisation itself — structures, operating models, and how change actually lands with people.',
     responsibilities: ['Research organisational-design and operating-model frameworks.', 'Support documentation of role and structure clarity.', 'Assist in change-management planning for internal initiatives.', 'Document OD findings and recommendations.', 'Support organisational-health measurement.'],
     skills: ['Organisational design', 'Change management', 'Research skills', 'Documentation', 'Facilitation'],
@@ -1450,9 +1462,15 @@ const PEOPLE_FUNCTION: CatalogRole[] = [
     qualificationType: UGPG, qualifications: ['BBA/MBA (HR)', "Any Bachelor's Degree", 'Any Relevant Degree'],
     specialisations: ['Human Resources', 'Psychology', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['Organizational Development', 'OD', 'Organisational Design', 'Change Management'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you map a process and separate waiting time from active effort.',
+      'Each workflow change you propose is checked for a before-and-after process comparison and a pilot result.',
+    ],
   }),
   role({
-    slug: 'total-rewards-intern', departmentId: 'people', title: 'Total Rewards Intern', noOfInterns: 2,
+    slug: 'total-rewards-intern', departmentId: 'people', title: 'Total Rewards Intern', noOfInterns: 8, openings: 8,
     about: 'Compensation and benefits as one system — pay structures, benchmarking, and the full value proposition beyond salary.',
     responsibilities: ['Support compensation benchmarking research.', 'Assist in documenting pay structures and band logic.', 'Research total-rewards models and benefit design.', 'Document rewards-policy material.', 'Support rewards-communication clarity for employees.'],
     skills: ['Compensation benchmarking', 'Rewards structure literacy', 'Data analysis', 'Documentation', 'Confidentiality'],
@@ -1460,6 +1478,12 @@ const PEOPLE_FUNCTION: CatalogRole[] = [
     qualificationType: UGPG, qualifications: ['BBA/MBA (HR)', "Any Bachelor's Degree", 'Any Relevant Degree'],
     specialisations: ['Human Resources', 'Business Administration', 'Any Relevant Discipline'],
     keywords: ['Total Rewards', 'Compensation and Benefits', 'Comp and Ben', 'HR'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you normalise pay benchmarks by scope, hours, location and pay period before comparing them.',
+      'Each comparison is checked for a reconciliation and the reference of the decision it supports.',
+    ],
   }),
   role({
     slug: 'hr-business-partner-intern', departmentId: 'people', title: 'HR Business Partner Intern', noOfInterns: 2,
@@ -1482,7 +1506,7 @@ const PEOPLE_FUNCTION: CatalogRole[] = [
     keywords: ['Employee Experience', 'EX', 'Employee Journey', 'HR'],
   }),
   role({
-    slug: 'workforce-planning-intern', departmentId: 'people', title: 'Workforce Planning Intern', noOfInterns: 2,
+    slug: 'workforce-planning-intern', departmentId: 'people', title: 'Workforce Planning Intern', noOfInterns: 8, openings: 8,
     about: 'Planning the shape of the workforce ahead of need — capability gaps, hiring sequencing, and scenario-based headcount modelling.',
     responsibilities: ['Support headcount modelling and scenario planning.', 'Assist in capability-gap analysis across functions.', 'Research workforce-planning methodologies.', 'Document planning assumptions and scenarios.', 'Coordinate with hiring on sequencing recommendations.'],
     skills: ['Workforce modelling', 'Scenario planning', 'Data analysis', 'Documentation', 'Cross-team coordination'],
@@ -1490,6 +1514,12 @@ const PEOPLE_FUNCTION: CatalogRole[] = [
     qualificationType: UGPG, qualifications: ['BBA/MBA (HR)', "Any Bachelor's Degree", 'Any Relevant Degree'],
     specialisations: ['Human Resources', 'Business Analytics', 'Any Relevant Discipline'],
     keywords: ['Workforce Planning', 'Headcount Planning', 'Capacity Planning', 'HR'],
+    reportingTo: HR_INTERN_MENTOR_LINE,
+    evaluationCriteria: [
+      HR_INTERN_REVIEW_LINE,
+      'Whether you convert workload into qualified hours and find the schedule conflicts in a plan.',
+      'Each scenario is checked for a feasible allocation and the gap that remains.',
+    ],
   }),
 ];
 
