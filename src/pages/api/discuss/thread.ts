@@ -3,6 +3,7 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 
@@ -36,7 +37,11 @@ export const POST: APIRoute = async ({ request, locals }) => {
   // Someone who asks for an announcement and is not entitled to one gets a question posted under
   // their name and is told ok:true. Telling them would be better; changing the response shape is not
   // an authorization fix and does not belong in a mechanism-only commit.
-  const isStaff = user.role && user.role !== 'applicant';
+  //
+  // hr_staff is not one of the ten. It is the HR desk role, given automatically to People & Talent
+  // hires, and in a course they are learners like every other employee; the old test let it post
+  // announcements only because it was written before the role existed.
+  const isStaff = !!user.role && !isPortalPerson(user.role);
   const finalKind = (kind === 'announcement' && !isStaff) ? 'question' : kind;
 
   if (!courseId) return json({ ok: false, error: 'course_id required' }, 400);

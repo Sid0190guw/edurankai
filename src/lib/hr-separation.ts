@@ -988,6 +988,12 @@ export async function completeSeparation(opts: {
              updated_at = NOW()
        WHERE id = ${separationId}::uuid`);
 
+    // The record is closed: an automatic HR desk grant on it ends with it. Never throws.
+    {
+      const { recheckDeskGrant } = await import('@/lib/workforce/desk-role-grant');
+      await recheckDeskGrant(employeeId, { actorUserId: actor, surface: 'separation completed', closed: true, reason: 'separation completed' });
+    }
+
     await logAudit({
       userId: actor,
       action: 'separation.completed',

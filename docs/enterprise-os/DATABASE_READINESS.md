@@ -23,6 +23,7 @@ narrower query, or show that the table is not there yet, rather than failing the
 | pay sources | Market pay ranges (recruitment C) | Not written yet. |
 | catalogue, grants and access requests | HRMS vertical slice | Not written yet. |
 | `user_role` enum label `hr_staff` | The HR desk role | One `ALTER TYPE ... ADD VALUE IF NOT EXISTS`, sent by **Create module tables** (`hr-staff-role`, which then reads `pg_enum` and fails the row if the label is missing), or pasted from `db/hr-staff-role.sql` into the SQL editor; reverse script `db/hr-staff-role-rollback.sql`. Not applied until the owner does one of them. The HR desk itself needs no new table. |
+| `hr_desk_role_grants` | The HR desk role given at onboarding to People & Talent records that are not internships, and taken back with the record | Created by **Create module tables** (`hr-desk-grants`) or pasted from `db/hr-desk-grants.sql`; reverse script `db/hr-desk-grants-rollback.sql` (returns every automatic grant still open to `applicant`). Until it exists, completing onboarding gives no role and the screen says to press the button. Needs the `hr_staff` label too. |
 | none | The HR workbench and the onboarding trigger | Reads `hr_employees`, `applications` and `roles`, which exist. Nothing is stored. |
 
 Each will ship with a reverse script, and every migration is additive: nothing existing is dropped,

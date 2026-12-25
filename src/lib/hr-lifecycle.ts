@@ -1490,6 +1490,10 @@ async function applyApprovedTransfer(t: TransferRow, actorUserId: string | null)
       await db.execute(sql`
         UPDATE hr_employees SET department_id = ${t.toDepartmentId}, updated_at = NOW()
          WHERE id = ${t.employeeId}::uuid`);
+      // Moved out of People & Talent ends an automatic HR desk grant. Never throws; the daily check
+      // repeats it if this one could not read.
+      const { recheckDeskGrant } = await import('@/lib/workforce/desk-role-grant');
+      await recheckDeskGrant(t.employeeId, { actorUserId, surface: 'transfer applied' });
     }
 
     await db.execute(sql`
@@ -1554,6 +1558,13 @@ async function applyApprovedPromotion(p: PromotionRow, actorUserId: string | nul
       } catch (e: any) {
         logMoveFail('applyApprovedPromotion.newTerm', e);
       }
+    }
+
+    // A new designation or engagement type can make this an internship, which ends an automatic HR
+    // desk grant. Never throws, and costs one read when the record has no grant.
+    {
+      const { recheckDeskGrant } = await import('@/lib/workforce/desk-role-grant');
+      await recheckDeskGrant(p.employeeId, { actorUserId, surface: 'promotion applied' });
     }
 
     await db.execute(sql`

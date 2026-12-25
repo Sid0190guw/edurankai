@@ -4,6 +4,7 @@ import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { postMessage } from '@/lib/request-threads';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -20,7 +21,7 @@ function rows(r: any) { return Array.isArray(r) ? r : (r?.rows || []); }
 export const POST: APIRoute = async ({ request, locals }) => {
   const user = (locals as any)?.user;
   if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
-  if (user.role !== 'applicant') return json({ ok: false, error: 'forbidden' }, 403);
+  if (!isPortalPerson(user.role)) return json({ ok: false, error: 'forbidden' }, 403);
   let body: any = {};
   try { body = await request.json(); } catch { return json({ ok: false, error: 'invalid JSON' }, 400); }
   const id = (body.requestId || '').toString();

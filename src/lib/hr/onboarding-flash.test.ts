@@ -99,3 +99,35 @@ describe('the person\'s record moves onboarding behind both gates, with the clos
     expect(rec).toContain('onboardingChangeSentence(_newStatus, onboardingStatusLabel(_newStatus), r)');
   });
 });
+
+describe('onboardingChangeSentence: the HR desk role', () => {
+  const base = { ok: true, told: true, audited: true, opened: { hrWorkbench: true, specialisation: null } };
+  const desk = (outcome: any, extra: any = {}) => ({ outcome, accountRole: null, grantId: null, audited: null, error: null, ...extra });
+
+  it('says the desk opened when the role was given', () => {
+    const s = onboardingChangeSentence('complete', 'Complete', { ...base, deskRole: desk('granted', { audited: true }) });
+    expect(s).toContain('Their account now holds the HR staff role, so the HR desk is open to them at /portal/hr.');
+    expect(s).not.toContain('audit row for the role change');
+  });
+
+  it('says when the role change was not audited', () => {
+    const s = onboardingChangeSentence('complete', 'Complete', { ...base, deskRole: desk('granted', { audited: false }) });
+    expect(s).toContain('The audit row for the role change could not be written');
+  });
+
+  it('says nothing about the desk outside People & Talent, and says why for an internship', () => {
+    expect(onboardingChangeSentence('complete', 'Complete', { ...base, deskRole: desk('not-hr') }))
+      .toBe('Onboarding is now complete. They have been told. Their HR workbench is open from now on; nobody has to assign it.');
+    expect(onboardingChangeSentence('complete', 'Complete', { ...base, deskRole: desk('intern') }))
+      .toContain('The HR desk is not given to an internship');
+  });
+
+  it('says the step could not run when it threw, and that the role was not changed', () => {
+    expect(onboardingChangeSentence('complete', 'Complete', { ...base, deskRole: null }))
+      .toContain('their role was not changed');
+  });
+
+  it('never mentions the desk for Checked', () => {
+    expect(onboardingChangeSentence('verified', 'Checked', { ...base, deskRole: desk('granted') })).not.toMatch(/HR desk|HR staff/);
+  });
+});

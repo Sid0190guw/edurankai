@@ -8,6 +8,7 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -43,7 +44,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   // applicants on their own international-payment request. A capability answers "may this person do
   // X", never "is this person an applicant", so converting it would invert its meaning and hand the
   // route to staff. Left as a role comparison on purpose.
-  if (user.role !== 'applicant') return json({ ok: false, error: 'forbidden' }, 403);
+  if (!isPortalPerson(user.role)) return json({ ok: false, error: 'forbidden' }, 403);
 
   let body: any = {};
   try { body = await request.json(); } catch { return json({ ok: false, error: 'invalid JSON' }, 400); }

@@ -464,6 +464,9 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // Employee ID cards: the register a scanned card is checked against. Absent, every scan reads "we
   // could not check this card", which is the honest answer but not a working ID system.
   { module: 'Employee ID cards', table: 'hr_id_cards', owner: 'src/lib/hr/id-card.ts' },
+  // HR desk roles given at onboarding. Absent, completing a People & Talent hire's onboarding gives no
+  // desk role and says "press Create module tables" instead.
+  { module: 'HR desk role grants', table: 'hr_desk_role_grants', owner: 'src/lib/workforce/desk-role-grant.ts' },
   { module: 'Engagement completions', table: 'hr_engagement_completions', owner: 'src/lib/hr/completion-engine.ts' },
   // SAMARTH. Absent, /samarth/register cannot save a request and every SAMARTH page says it is not
   // set up; listing the first and last tables of the batch shows a half-created schema too.

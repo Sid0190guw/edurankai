@@ -313,6 +313,9 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'hiring-invitations', run: async () => (await import('@/lib/hiring/invitations')).ensureInvitationSchema() },
   { name: 'hr-bgv', run: async () => (await import('@/lib/hr-bgv')).ensureBgvSchema() },
   { name: 'hr-classification', run: async () => (await import('@/lib/hr-classification')).ensureClassificationSchema() },
+  // The register of HR desk roles given automatically when a People & Talent hire's onboarding is
+  // completed. No REFERENCES. Until it exists no such role is given, and the screen says so.
+  { name: 'hr-desk-grants', run: async () => (await import('@/lib/workforce/desk-role-grant')).ensureDeskGrantSchema() },
   { name: 'hr-flags', run: async () => (await import('@/lib/hr-flags')).ensureFlagsSchema() },
   { name: 'hr-leave', run: async () => (await import('@/lib/hr-leave')).ensureLeaveSchema() },
   { name: 'hr-onboarding', run: async () => (await import('@/lib/hr-onboarding')).ensureOnboardingDocsSchema() },
