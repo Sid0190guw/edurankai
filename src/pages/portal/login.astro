@@ -5,6 +5,7 @@ import { users } from '@/lib/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
+import { codeBoxLabel, codeBoxNote } from '@/lib/auth/second-step-copy';
 import { findUserByLoginIdentifier, verifyPasswordForLogin } from '@/lib/auth/handle';
 import {
   isSecondStepRequired, availableSecondFactors, startPendingChallenge,
@@ -506,12 +507,12 @@ const showPasswordForm = !requireSecondStep && !requireFaceFirstFactor;
         <input type="hidden" name="action" value="second_factor"/>
         <input type="hidden" name="method" value="totp"/>
         <div>
-          <label style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#6b7280;margin-bottom:6px;">{offerCode ? 'Authenticator code, or a recovery code' : 'Recovery code'}</label>
+          <label style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#6b7280;margin-bottom:6px;">{codeBoxLabel({ offerCode, offerFace })}</label>
           <input type="text" name="code" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="one-time-code" maxlength="16" placeholder={offerCode ? '123456' : 'abcde-12345'} required style="width:100%;padding:12px 14px;min-height:48px;border:1px solid rgba(0,0,0,0.15);border-radius:8px;font-size:18px;letter-spacing:0.18em;text-align:center;outline:none;background:#fafaf9;"/>
         </div>
         <button type="submit" style="background:#DC5000;color:#fff;border:none;font-size:15px;font-weight:700;padding:13px;min-height:48px;border-radius:8px;cursor:pointer;">Verify</button>
       </form>
-      <p style="font-size:12px;color:#6b7280;margin:14px 0 0;text-align:center;line-height:1.6;">Lost your phone? Use one of the <strong>recovery codes</strong> you saved when you turned this on. Each one works once.</p>
+      <p style="font-size:12px;color:#6b7280;margin:14px 0 0;text-align:center;line-height:1.6;">{codeBoxNote({ offerCode, offerFace })}</p>
       <form method="POST" style="text-align:center;margin-top:10px;">
         <input type="hidden" name="action" value="cancel_second_step"/>
         <button type="submit" style="background:transparent;border:none;color:#6b7280;font-size:13px;font-weight:600;cursor:pointer;text-decoration:underline;padding:12px;min-height:44px;">Use a different account</button>
@@ -714,16 +715,31 @@ if (pwToggle && pwInput) {
       setStatus('Position your face in the oval');
     }
 
+    // SEVERAL FRAMES, AND A LITTLE MORE FORGIVING THAN THE LIBRARY DEFAULT (0.5). One dim or blurred
+    // frame used to be enough to say "No face detected" with a face plainly in the oval. This only
+    // finds the face; whether it is the right face is still decided on the server from the
+    // descriptor, against the same threshold as before.
+    async function findFace(el) {
+      var opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
+      var tries = 6;
+      while (tries) {
+        tries -= 1;
+        var d = await faceapi.detectSingleFace(el, opts).withFaceLandmarks(true).withFaceDescriptor();
+        if (d) return d;
+        if (tries) await new Promise(function (r) { setTimeout(r, 250); });
+      }
+      return null;
+    }
+
     async function capture() {
       if (submitted) return;
       verifyBtn.disabled = true;
       verifyBtn.textContent = 'Checking...';
       setStatus('Scanning...');
       try {
-        var det = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-          .withFaceLandmarks(true).withFaceDescriptor();
+        var det = await findFace(video);
         if (!det) {
-          setStatus('No face detected. Try again in better light.');
+          setStatus('No face found. Face a light, fill the oval and try again.');
           verifyBtn.disabled = false;
           verifyBtn.textContent = 'Try again';
           return;

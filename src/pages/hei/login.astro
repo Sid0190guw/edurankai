@@ -5,6 +5,7 @@ import { users } from '@/lib/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
+import { codeBoxLabel, codeBoxNote } from '@/lib/auth/second-step-copy';
 import { findUserByLoginIdentifier, verifyPasswordForLogin } from '@/lib/auth/handle';
 import {
   isSecondStepRequired, availableSecondFactors, startPendingChallenge,
@@ -257,11 +258,11 @@ const showPasswordForm = !requireSecondStep;
         <input type="hidden" name="action" value="second_factor"/>
         <input type="hidden" name="method" value="totp"/>
         <div>
-          <label class="block text-[0.7rem] font-bold uppercase tracking-wider text-ink-soft mb-2">{offerCode ? 'Authenticator code, or a recovery code' : 'Recovery code'}</label>
+          <label class="block text-[0.7rem] font-bold uppercase tracking-wider text-ink-soft mb-2">{codeBoxLabel({ offerCode, offerFace })}</label>
           <input type="text" name="code" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="one-time-code" maxlength="16" required style="min-height:48px;text-align:center;letter-spacing:0.18em;font-size:18px;" class="w-full px-4 py-3 border border-ink/15 rounded-lg outline-none focus:border-burn bg-cream-2" />
         </div>
         <button type="submit" style="min-height:48px;" class="bg-burn hover:bg-burn/90 text-white font-semibold py-3 px-6 rounded-lg text-[0.95rem]">Verify</button>
-        <p class="text-[0.75rem] text-ink-soft text-center">Lost your phone? Use one of the recovery codes you saved. Each one works once.</p>
+        <p class="text-[0.75rem] text-ink-soft text-center">{codeBoxNote({ offerCode, offerFace })}</p>
       </form>
     )}
 
@@ -326,16 +327,31 @@ const showPasswordForm = !requireSecondStep;
         setStatus('Position your face in the oval');
       }
 
+      // SEVERAL FRAMES, AND A LITTLE MORE FORGIVING THAN THE LIBRARY DEFAULT (0.5). One dim or blurred
+      // frame used to be enough to say "No face detected" with a face plainly in the oval. This only
+      // finds the face; whether it is the right face is still decided on the server from the
+      // descriptor, against the same threshold as before.
+      async function findFace(el) {
+        var opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
+        var tries = 6;
+        while (tries) {
+          tries -= 1;
+          var d = await faceapi.detectSingleFace(el, opts).withFaceLandmarks(true).withFaceDescriptor();
+          if (d) return d;
+          if (tries) await new Promise(function (r) { setTimeout(r, 250); });
+        }
+        return null;
+      }
+
       async function capture() {
         if (submitted) return;
         verifyBtn.disabled = true;
         verifyBtn.textContent = 'Checking...';
         setStatus('Scanning...');
         try {
-          var det = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-            .withFaceLandmarks(true).withFaceDescriptor();
+          var det = await findFace(video);
           if (!det) {
-            setStatus('No face detected. Try again in better light.');
+            setStatus('No face found. Face a light, fill the oval and try again.');
             verifyBtn.disabled = false;
             verifyBtn.textContent = 'Try again';
             return;

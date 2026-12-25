@@ -5,6 +5,7 @@ import { users } from '@/lib/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
+import { codeBoxLabel, codeBoxNote } from '@/lib/auth/second-step-copy';
 import { findUserByLoginIdentifier, verifyPasswordForLogin } from '@/lib/auth/handle';
 import {
   isSecondStepRequired, availableSecondFactors, startPendingChallenge,
@@ -244,7 +245,7 @@ const showPasswordForm = !requireSecondStep;
           <input type="hidden" name="action" value="second_factor"/>
           <input type="hidden" name="method" value="totp"/>
           <div>
-            <label for="code" style="display:block; font-family:'Inter Tight',sans-serif; font-size:11px; letter-spacing:0.16em; text-transform:uppercase; color:var(--ink-500); margin-bottom:6px; font-weight:600;">{offerCode ? 'Authenticator code, or a recovery code' : 'Recovery code'}</label>
+            <label for="code" style="display:block; font-family:'Inter Tight',sans-serif; font-size:11px; letter-spacing:0.16em; text-transform:uppercase; color:var(--ink-500); margin-bottom:6px; font-weight:600;">{codeBoxLabel({ offerCode, offerFace })}</label>
             <input id="code" name="code" type="text" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="one-time-code" maxlength="16" required style="width:100%; padding:11px 14px; min-height:48px; border:1px solid var(--rule); border-radius:8px; background:var(--paper); font-family:'JetBrains Mono',monospace; font-size:18px; letter-spacing:0.18em; text-align:center; color:var(--ink); outline:none;" />
           </div>
           <button type="submit" style="background:var(--ink); color:var(--sand-50); padding:13px 24px; min-height:48px; border:none; border-radius:6px; font-family:'Inter Tight',sans-serif; font-size:14px; font-weight:600; cursor:pointer;">Verify</button>
@@ -253,7 +254,7 @@ const showPasswordForm = !requireSecondStep;
 
       {requireSecondStep && (
         <div style="text-align:center; margin-top:16px;">
-          <p style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500); margin:0 0 8px; line-height:1.6;">Lost your phone? Use one of the recovery codes you saved. Each one works once.</p>
+          <p style="font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500); margin:0 0 8px; line-height:1.6;">{codeBoxNote({ offerCode, offerFace })}</p>
           <form method="POST" style="display:inline;">
             <input type="hidden" name="action" value="cancel_second_step"/>
             <button type="submit" style="background:transparent; border:none; font-family:'Inter Tight',sans-serif; font-size:12.5px; color:var(--ink-500); cursor:pointer; text-decoration:underline; padding:12px; min-height:44px;">Use a different account</button>
@@ -325,16 +326,31 @@ const showPasswordForm = !requireSecondStep;
         setStatus('Position your face in the oval');
       }
 
+      // SEVERAL FRAMES, AND A LITTLE MORE FORGIVING THAN THE LIBRARY DEFAULT (0.5). One dim or blurred
+      // frame used to be enough to say "No face detected" with a face plainly in the oval. This only
+      // finds the face; whether it is the right face is still decided on the server from the
+      // descriptor, against the same threshold as before.
+      async function findFace(el) {
+        var opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
+        var tries = 6;
+        while (tries) {
+          tries -= 1;
+          var d = await faceapi.detectSingleFace(el, opts).withFaceLandmarks(true).withFaceDescriptor();
+          if (d) return d;
+          if (tries) await new Promise(function (r) { setTimeout(r, 250); });
+        }
+        return null;
+      }
+
       async function capture() {
         if (submitted) return;
         verifyBtn.disabled = true;
         verifyBtn.textContent = 'Checking';
         setStatus('Scanning...');
         try {
-          var det = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-            .withFaceLandmarks(true).withFaceDescriptor();
+          var det = await findFace(video);
           if (!det) {
-            setStatus('No face detected. Try again in better light.');
+            setStatus('No face found. Face a light, fill the oval and try again.');
             verifyBtn.disabled = false;
             verifyBtn.textContent = 'Try again';
             return;
