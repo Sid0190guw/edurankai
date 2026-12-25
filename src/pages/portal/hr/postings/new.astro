@@ -1,0 +1,168 @@
+---
+// /portal/hr/postings/new — WRITE A JOB POSTING ON THE HR DESK. IT IS SAVED AS A DRAFT.
+//
+// Nothing written here reaches the careers site on save. The row is inserted closed and marked DRAFT;
+// the only way onto the site is Publish on the posting's own desk (/portal/hr/postings/[id]), which runs
+// the publication gate and records the change with the person's name. See
+// src/lib/recruitment/desk-posting-form.ts for the rules, which are the admin form's own: roleSchema
+// (including the unpaid rule for every internship and apprenticeship but the one paid exception) and
+// the work-mode policy.
+//
+// THE GATE: requireHrDesk() and roles.edit, asked on the render and again for the POST.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { db } from '@/lib/db';
+import { roles, departments } from '@/lib/db/schema';
+import { asc, eq } from 'drizzle-orm';
+import { can } from '@/lib/auth/permissions';
+import { logAudit } from '@/lib/audit';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { locationLabel } from '@/lib/work-mode';
+import { setJobStatus } from '@/lib/xscale/roles-ext';
+import { recordVacancyEvent } from '@/lib/recruitment/store';
+import { parsePostingForm, POSTING_LEVELS, POSTING_ENGAGEMENTS, type PostingFormValues } from '@/lib/recruitment/desk-posting-form';
+
+const PAGE = '/portal/hr/postings/new';
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the POST handler. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const mayPost = gate.ok && can(user, 'roles.edit');
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : !mayPost
+    ? { title: 'Job postings need the posting permission', reason: 'Writing and publishing job postings needs roles.edit, which your role does not hold. Ask whoever administers roles if this is part of your work.' }
+    : null;
+const blank: PostingFormValues = {
+  title: '', slug: '', departmentId: '', level: 'Mid', function: '', engagementType: 'Full-Time',
+  location: locationLabel('on-site'), duration: 'Permanent', salary: 'Not Disclosed', about: '',
+  responsibilities: [], skills: [], eligibility: [],
+};
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/postings/new] compose', why(e));
+}
+
+let depts: { id: string; name: string }[] = [];
+let deptError = '';
+if (mayPost) {
+  try {
+    const rows = await db.select({ id: departments.id, name: departments.name }).from(departments).orderBy(asc(departments.sortOrder));
+    depts = rows.map((d: any) => ({ id: String(d.id), name: String(d.name || d.id) }));
+  } catch (e: any) {
+    deptError = why(e);
+    console.error('[portal/hr/postings/new] departments', deptError);
+  }
+}
+
+let values: PostingFormValues = blank;
+let errorMsg = '';
+if (Astro.request.method === 'POST' && mayPost) {
+  const parsed = parsePostingForm(await Astro.request.formData());
+  values = parsed.values;
+  if (!parsed.ok) {
+    errorMsg = parsed.error;
+  } else if (depts.length && !depts.some((d) => d.id === parsed.row.departmentId)) {
+    errorMsg = 'Choose a department from the list. Nothing was saved.';
+  } else {
+    // Every write inside one try/catch, and the reason is shown from e.cause, never swallowed.
+    try {
+      const taken = await db.select({ id: roles.id }).from(roles).where(eq(roles.slug, parsed.row.slug)).limit(1);
+      if (taken.length > 0) {
+        errorMsg = 'A role with the web address "' + parsed.row.slug + '" already exists. Change the title or the address. Nothing was saved.';
+      } else {
+        const inserted = await db.insert(roles).values(parsed.row).returning({ id: roles.id });
+        const roleId = String(inserted[0].id);
+        // Marked a draft, so the desk offers Publish. If this one write fails the row is still closed
+        // (is_open false), which is not live either; the page says so rather than hiding it.
+        let draftNote = '';
+        try {
+          await setJobStatus(roleId, 'DRAFT');
+        } catch (e: any) {
+          console.error('[portal/hr/postings/new] draft status', why(e));
+          draftNote = 'draft-not-marked';
+        }
+        const actor = { userId: String(user.id), name: String(user.name || '').trim() || 'HR desk user' };
+        // recordVacancyEvent never throws; a history line that was not written is logged there.
+        await recordVacancyEvent({ roleId, kind: 'created', reason: 'Written on the HR desk as a draft.', actor, from: null, to: 'draft', headcountFrom: null, headcountTo: null });
+        const au = await logAudit({
+          userId: String(user.id), action: 'role.create', entity: 'role', entityId: roleId,
+          diff: { created: parsed.row, surface: PAGE, draft: true }, ipAddress: Astro.clientAddress,
+        });
+        if (!au.ok) console.error('[portal/hr/postings/new] audit row not written for role', roleId);
+        return Astro.redirect('/portal/hr/postings/' + roleId + '?saved=' + (draftNote ? 'closed' : 'draft'));
+      }
+    } catch (e: any) {
+      console.error('[portal/hr/postings/new] create failed:', why(e));
+      errorMsg = 'The posting was NOT saved: ' + why(e) + '. Your entries are still on this form.';
+    }
+  }
+}
+const linesOf = (xs: string[]) => xs.join('\n');
+---
+<HrDeskFrame title="New job posting" active="postings" postings={mayPost} decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted" style="margin-top:4px;"><a href="/portal/hr/postings">All job postings</a></p>
+  <p class="hd-muted" style="margin-top:4px;">
+    Saved as a draft. It goes on the careers site only when you press Publish on its page, which checks that the
+    work, a supervisor, the budget and the terms are confirmed and that seats are approved. Every internship and
+    apprenticeship is unpaid, and its pay line is written that way whatever is typed below.
+  </p>
+
+  {errorMsg && <div class="hd-flash err" role="alert">{errorMsg}</div>}
+  {deptError && <div class="hd-flash err" role="alert">The departments could not be read just now, so the posting cannot be saved: {deptError}</div>}
+
+  <form method="POST" class="hd-card" style="display:grid;gap:12px;">
+    <label class="hd-meta">Title
+      <input class="hd-input" name="title" required minlength="2" maxlength="200" value={values.title} style="width:100%;" />
+    </label>
+    <label class="hd-meta">Web address (leave empty to make one from the title; lower-case letters, numbers and hyphens)
+      <input class="hd-input" name="slug" maxlength="200" pattern="[a-z0-9-]+" value={values.slug} style="width:100%;" />
+    </label>
+    <label class="hd-meta">Department
+      <select class="hd-select" name="departmentId" required style="width:100%;">
+        <option value="">Choose one</option>
+        {depts.map((d) => <option value={d.id} selected={d.id === values.departmentId}>{d.name}</option>)}
+      </select>
+    </label>
+    <label class="hd-meta">Level
+      <select class="hd-select" name="level" required style="width:100%;">
+        {POSTING_LEVELS.map((l) => <option value={l} selected={l === values.level}>{l}</option>)}
+      </select>
+    </label>
+    <label class="hd-meta">Engagement
+      <select class="hd-select" name="engagementType" required style="width:100%;">
+        {POSTING_ENGAGEMENTS.map((l) => <option value={l} selected={l === values.engagementType}>{l}</option>)}
+      </select>
+    </label>
+    <label class="hd-meta">What the role does, in one line
+      <input class="hd-input" name="function" required minlength="2" maxlength="300" value={values.function} style="width:100%;" />
+    </label>
+    <label class="hd-meta">Location
+      <input class="hd-input" name="location" required maxlength="100" value={values.location} style="width:100%;" />
+    </label>
+    <label class="hd-meta">Duration
+      <input class="hd-input" name="duration" required maxlength="50" value={values.duration} style="width:100%;" />
+    </label>
+    <label class="hd-meta">Pay line (internships and apprenticeships are written as unpaid)
+      <input class="hd-input" name="salary" required maxlength="100" value={values.salary} style="width:100%;" />
+    </label>
+    <label class="hd-meta">About the role
+      <textarea class="hd-input" name="about" required minlength="10" rows="5" style="width:100%;">{values.about}</textarea>
+    </label>
+    <label class="hd-meta">Responsibilities, one per line
+      <textarea class="hd-input" name="responsibilities" rows="5" style="width:100%;">{linesOf(values.responsibilities)}</textarea>
+    </label>
+    <label class="hd-meta">Skills, one per line
+      <textarea class="hd-input" name="skills" rows="4" style="width:100%;">{linesOf(values.skills)}</textarea>
+    </label>
+    <label class="hd-meta">Who may apply, one per line
+      <textarea class="hd-input" name="eligibility" rows="3" style="width:100%;">{linesOf(values.eligibility)}</textarea>
+    </label>
+    <button class="hd-btn" type="submit" style="justify-self:start;">Save as a draft</button>
+  </form>
+</HrDeskFrame>

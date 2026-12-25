@@ -29,16 +29,13 @@ export const prerender = false;
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { can } from '@/lib/auth/permissions';
 import { civilToday } from '@/lib/page-safety';
-import { logAudit } from '@/lib/audit';
 import { isFeatureEnabled } from '@/lib/feature-flags';
-import { STATUS_LABEL } from '@/lib/recruitment/seats';
 import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
 import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
-import {
-  CONFIRMATION_KINDS, isConfirmationKind, confirmationsForGate, recordConfirmation, revokeConfirmation,
-  recordVacancyEvent, readVacancyEvents, statusBeforeHold, applyVacancyChange, type Actor,
-} from '@/lib/recruitment/store';
-import { availableIntents, isDeskIntent, parseDeskAction, planDeskChange, deskState, eventLabel, INTENT_LABEL, INTENT_FIELDS } from '@/lib/recruitment/desk';
+import { readVacancyEvents, type Actor } from '@/lib/recruitment/store';
+// The handler and the view model are shared with the HR desk's copy of this page
+// (/portal/hr/postings/[id]), so the two doors to one vacancy cannot drift apart.
+import { runVacancyDeskPost, vacancyDeskView } from '@/lib/recruitment/desk-post';
 
 const user = Astro.locals.user as any;
 const id = String(Astro.params.id || '');
@@ -56,7 +53,6 @@ const today = civilToday();
 const ctx = { todayIso: today, hoursRequired: SPEC_HOURS_PER_WEEK };
 const actor: Actor = { userId: String(user.id), name: String(user.name || '').trim() || 'Admin user' };
 const gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
-const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
 
 let okMsg = '';
 let errorMsg = '';
@@ -64,159 +60,23 @@ let v = await readOneVacancy(id, ctx);
 let events = await readVacancyEvents(id, 100);
 
 if (Astro.request.method === 'POST') {
-  try {
-    const fd = await Astro.request.formData();
-    const intent = String(fd.get('_intent') || '');
-    const a = v.assessment;
-    if (!canEdit) {
-      errorMsg = 'Changing a vacancy needs the roles.edit permission. Nothing was changed.';
-    } else if (!v.readable || !a) {
-      errorMsg = 'The vacancy could not be read, so nothing was changed.';
-    } else if (intent === 'confirm') {
-      const kind = String(fd.get('kind') || '');
-      const note = String(fd.get('note') || '');
-      if (!isConfirmationKind(kind)) {
-        errorMsg = 'That is not something that can be confirmed. Nothing was saved.';
-      } else if (kind === 'lawful-basis' && !a.needsLawfulBasis) {
-        errorMsg = 'Only an unpaid internship needs a lawful basis recorded. Nothing was saved.';
-      } else {
-        const r = await recordConfirmation({ roleId: id, kind, note, actor });
-        if (!r.ok) {
-          errorMsg = r.error || 'The confirmation was not saved.';
-        } else {
-          const label = (CONFIRMATION_KINDS.find((k) => k.kind === kind) || { label: kind }).label;
-          const ev = await recordVacancyEvent({ roleId: id, kind: 'confirmed:' + kind, reason: note.trim().slice(0, 1000), actor, from: a.status, to: a.status, headcountFrom: a.seats.total, headcountTo: a.seats.total });
-          const au = await logAudit({ userId: user.id, action: 'recruitment.confirm', entity: 'role', entityId: id, diff: { kind, confirmationId: r.id }, ipAddress: Astro.clientAddress });
-          okMsg = 'Recorded with your name: ' + label.toLowerCase() + '.'
-            + (ev.ok ? '' : ' Its line in the vacancy history was not written (' + String(ev.error || '').slice(0, 120) + '); the confirmation itself is kept.')
-            + (au.ok ? '' : ' The audit entry was not written.');
-        }
-      }
-    } else if (intent === 'revoke') {
-      const cid = String(fd.get('confirmation') || '');
-      const reason = String(fd.get('reason') || '');
-      const r = await revokeConfirmation({ id: cid, roleId: id, reason, actor });
-      if (!r.ok) {
-        errorMsg = r.error || 'The confirmation was not withdrawn.';
-      } else {
-        const ev = await recordVacancyEvent({ roleId: id, kind: 'revoked:' + r.kind, reason: reason.trim().slice(0, 1000), actor, from: a.status, to: a.status, headcountFrom: a.seats.total, headcountTo: a.seats.total });
-        const au = await logAudit({ userId: user.id, action: 'recruitment.confirmation_revoke', entity: 'role', entityId: id, diff: { kind: r.kind, confirmationId: cid }, ipAddress: Astro.clientAddress });
-        okMsg = 'Withdrawn, with your reason. A live vacancy stays live: withdrawing a confirmation blocks the next publication, it does not unpublish.'
-          + (ev.ok ? '' : ' Its line in the vacancy history was not written.')
-          + (au.ok ? '' : ' The audit entry was not written.');
-      }
-    } else if (isDeskIntent(intent)) {
-      const parsed = parseDeskAction(intent, {
-        reason: fd.get('reason'), seats: fd.get('seats'), approvedBy: fd.get('approvedBy'), startsOn: fd.get('startsOn'),
-      });
-      if (!parsed.ok) {
-        errorMsg = parsed.error + ' Nothing was changed.';
-      } else {
-        const state = deskState(a, { beforeHold: statusBeforeHold(events.rows), cohorts: events.rows.filter((e) => e.kind === 'new-cohort').length });
-        const planned = planDeskChange({ assessment: a, state, action: parsed.action, actor: { id: actor.userId, name: actor.name, authorised: canEdit }, gateEnforced });
-        if (!planned.ok) {
-          errorMsg = planned.reason;
-        } else {
-          const p = planned.plan;
-          const w = await applyVacancyChange({
-            roleId: id,
-            expect: { jobStatus: a.role.jobStatus, isOpen: a.role.isOpen, openings: a.role.openings },
-            set: p.set,
-            event: { roleId: id, kind: p.event.kind, reason: p.event.reason, actor, from: p.event.from, to: p.event.to, headcountFrom: p.event.headcountFrom, headcountTo: p.event.headcountTo },
-          });
-          if (!w.ok) {
-            errorMsg = w.error;
-          } else {
-            const au = await logAudit({
-              userId: user.id, action: 'recruitment.vacancy.' + p.event.kind, entity: 'role', entityId: id,
-              diff: { from: p.event.from, to: p.event.to, headcountFrom: p.event.headcountFrom, headcountTo: p.event.headcountTo, jobStatus: p.set.jobStatus ?? null, reason: p.event.reason, gateEnforced, blockersOutstanding: p.unenforcedBlockers.length },
-              ipAddress: Astro.clientAddress,
-            });
-            const moved = p.next.status !== state.status;
-            okMsg = INTENT_LABEL[intent] + ': done.'
-              + (moved ? ' It is now ' + STATUS_LABEL[p.next.status].toLowerCase() + '.' : '')
-              + (p.next.headcount !== state.headcount ? ' Approved seats: ' + p.next.headcount + '.' : '')
-              + (p.unenforcedBlockers.length ? ' It went live with ' + p.unenforcedBlockers.length + ' publication blocker(s) outstanding, because the gate is not switched on; they are written into the history.' : '')
-              + (au.ok ? '' : ' The audit entry was not written; the vacancy history has the change.');
-          }
-        }
-      }
-    } else {
-      errorMsg = 'That is not an action this desk takes. Nothing was changed.';
-    }
-  } catch (e: any) {
-    console.error('[admin/recruitment/seats/[id]] action failed:', reasonOf(e));
-    errorMsg = 'The action failed, and nothing is reported as done: ' + reasonOf(e).slice(0, 200);
-  }
+  const r = await runVacancyDeskPost({
+    roleId: id, fd: await Astro.request.formData(), vacancy: v, events, actor, canEdit, gateEnforced,
+    auditUserId: String(user.id), ipAddress: Astro.clientAddress, surface: 'admin/recruitment/seats/[id]',
+  });
+  okMsg = r.okMsg;
+  errorMsg = r.errorMsg;
   // Show what is stored now, not what was asked for.
   v = await readOneVacancy(id, ctx);
   events = await readVacancyEvents(id, 100);
 }
 
-// ---- view model: every comparison here, never in the markup ------------------------------------
-const a = v.assessment;
-const notFound = v.readable && !a;
-const archived = !!a && String(a.role.jobStatus || '').toUpperCase() === 'ARCHIVED';
-const fromRequisition = !!a && a.seats.source === 'requisition';
-const stored = confirmationsForGate(v.confirmations.rows);
-const confirmRows = !a ? [] : CONFIRMATION_KINDS.filter((k) => k.kind !== 'lawful-basis' || a.needsLawfulBasis).map((k) => {
-  const current = k.kind === 'lawful-basis' ? a.lawfulBasis : a.confirmations[k.kind];
-  const source = k.kind === 'lawful-basis' ? (a.lawfulBasis ? 'recorded' : 'none') : a.confirmationSource[k.kind];
-  const mine = stored[k.kind];
-  const inForce = v.confirmations.rows.filter((c) => c.kind === k.kind).length;
-  return {
-    kind: k.kind, label: k.label, asks: k.asks,
-    has: !!current,
-    by: current ? current.by : '',
-    at: current ? String(current.at).slice(0, 10) : '',
-    note: current ? current.note : '',
-    sourceLabel: source === 'recorded' ? 'Recorded on this desk' : source === 'requisition' ? 'From the approved requisition' : '',
-    storedId: mine ? mine.id : '',
-    olderNote: inForce > 1 ? ' (' + (inForce - 1) + ' earlier confirmation(s) still in force)' : '',
-  };
-});
-const intents = !a || !canEdit ? [] : availableIntents(a.status, archived)
-  .filter((i) => !(fromRequisition && (i === 'resize' || i === 'new-cohort')))
-  .map((i) => ({
-    intent: i, label: INTENT_LABEL[i],
-    reason: INTENT_FIELDS[i].includes('reason'),
-    seats: INTENT_FIELDS[i].includes('seats'),
-    approvedBy: INTENT_FIELDS[i].includes('approvedBy'),
-    startsOn: INTENT_FIELDS[i].includes('startsOn'),
-    makesLive: i === 'publish' || i === 'resume' || i === 'reopen',
-    stops: i === 'pause' || i === 'close' || i === 'hold',
-  }));
-const blockers = a ? a.gate.blockers : [];
-const passes = !!a && a.gate.publishable;
-const attention = a ? [...a.disagreements, ...a.distribution.attention] : [];
-const history = events.rows.map((e) => ({
-  at: e.at.slice(0, 16).replace('T', ' '),
-  what: eventLabel(e.kind),
-  change: e.from && e.to && e.from !== e.to ? 'from ' + e.from + ' to ' + e.to : '',
-  seats: e.headcountFrom !== e.headcountTo ? 'seats from ' + (e.headcountFrom ?? 'none') + ' to ' + (e.headcountTo ?? 'none') : '',
-  by: e.actorName || 'Unnamed account',
-  reason: e.reason || '',
-}));
-const hasHistory = history.length > 0;
-const hasAttention = attention.length > 0;
-const hasBlockers = blockers.length > 0;
-const hasIntents = intents.length > 0;
-const nums = !a ? [] : [
-  { k: 'Approved seats', v: a.counts.total == null ? 'None recorded' : String(a.counts.total), src: a.seats.source === 'requisition' ? 'approved requisition' : a.seats.source === 'role' ? 'set on the role' : '' },
-  { k: 'Joined', v: String(a.counts.joined), src: '' },
-  { k: 'Reserved by an offer', v: String(a.counts.reserved), src: '' },
-  { k: 'Available', v: a.counts.available == null ? '-' : String(a.counts.available), src: '' },
-  { k: 'Still to fill', v: a.counts.toFill == null ? '-' : String(a.counts.toFill), src: '' },
-  { k: 'Released offers', v: String(a.counts.released.expired + a.counts.released.withdrawn + a.counts.released.declined), src: '' },
-  { k: 'Apply takes', v: a.distribution.accepting === 'applications' ? 'Applications' : a.distribution.accepting === 'waitlist' ? 'Waitlist' : 'Nothing', src: '' },
-];
-const wouldMoveText = a && a.wouldMove ? 'On its own the lifecycle would move this to: ' + STATUS_LABEL[a.wouldMove].toLowerCase() + '. Nothing moves it automatically yet.' : '';
-const statusText = a ? STATUS_LABEL[a.status] : '';
-const title = a ? a.role.title : 'Vacancy';
-const noOfInternsNote = a && a.role.noOfInterns != null && a.counts.total == null
-  ? 'The AICTE form says ' + a.role.noOfInterns + ' intern(s). That figure is not an approval, so it is not read as seats.' : '';
-const confirmTableMissing = v.confirmations.tableMissing || events.tableMissing;
-const confirmUnreadable = !v.confirmations.readable && !v.confirmations.tableMissing && !!a;
+// ---- view model: every comparison here, never in the markup (src/lib/recruitment/desk-post.ts) ----
+const {
+  a, notFound, archived, fromRequisition, confirmRows, intents, blockers, passes, attention, history, nums,
+  hasHistory, hasAttention, hasBlockers, hasIntents, wouldMoveText, statusText, title, noOfInternsNote,
+  confirmTableMissing, confirmUnreadable,
+} = vacancyDeskView(v, events, canEdit);
 ---
 <AdminLayout title={'Desk: ' + title} activeNav="recruitment-seats">
 <div class="wrap">

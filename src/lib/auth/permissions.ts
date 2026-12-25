@@ -1553,6 +1553,12 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   //                    task assignment on /portal/tasks, and the HR view of a completion record.
   //   leave.approve    every pending leave request in the company at /portal/approvals, decided
   //                    through decideLeave(), which re-checks this key at the write.
+  //   roles.edit       job postings on the desk (/portal/hr/postings): write a posting as a draft,
+  //                    record the confirmations the publication gate asks for, and publish, pause,
+  //                    close or resize one, each with the person's name and reason in the vacancy
+  //                    history. Added by the owner's decision of 2026-12-25. It opens nothing else:
+  //                    every other page that asks for roles.edit is in the admin console, which this
+  //                    role never reaches (no admin.access), and no /api route asks for it.
   //
   // WHAT IS DELIBERATELY NOT HERE, and each is a decision for a person rather than a default:
   //   admin.access     the whole point. middleware.ts sends this role to /portal, never into the
@@ -1566,7 +1572,7 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   //   department.lead  a scope, not a rank. HR sees the company through requireHr's explicit reads.
   //
   // Nobody holds this role until the owner runs db/hr-staff-role.sql and assigns it on /admin/users.
-  hr_staff: ['employee.manage', 'leave.approve'],
+  hr_staff: ['employee.manage', 'leave.approve', 'roles.edit'],
 };
 
 export function can(user: User | null, perm: Permission): boolean {
