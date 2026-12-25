@@ -65,6 +65,7 @@ import {
 // THE ELEVATED DOORS. Imported for their section QUESTIONS only — the module holds no action, no
 // query and no answer. See step 8b for why the answers are resolved here rather than in the nav.
 import { ELEVATED_SECTION_PAIRS, mayOpenConsole } from '@/lib/workforce/elevation';
+import { workbenchDoor } from '@/lib/workforce/position-access';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared at the top, above
 // everything that uses it: `const` is not hoisted, and a handler reaching a later declaration has
@@ -612,7 +613,26 @@ async function compose(
     // opens cannot disagree. NOT `holds('employee.manage')`: that is the registry, which would also
     // answer for a custom role granted the key, and the desk would then refuse the person the card
     // had just invited in.
-    runsHrDesk: holdsCapability(user, 'employee.manage') && engagement !== 'internship',
+    //
+    // AND ONLY FOR AN OPEN RECORD, OR NONE AT ALL. A closed record composes with engagement 'unknown',
+    // which passed the internship test, so somebody who had left HR was still sent from /portal to a
+    // desk that then refused them ("your record is closed"). The desk's own gate refuses exactly
+    // these two states (inactive, and a lookup that did not answer), so the door now does too.
+    runsHrDesk: holdsCapability(user, 'employee.manage') && engagement !== 'internship'
+      && (reason === 'ok' || reason === 'no-employee-record'),
+    // THE HR WORKBENCH: opened by the POSITION once onboarding is complete, not by a role. Decided from
+    // facts already on hand (the record's own department and onboarding status, and the capability), so
+    // it costs no query. See workbenchDoor() for why it is never wider than the page's gate.
+    hrWorkbench: (reason === 'ok' || reason === 'no-employee-record')
+      ? workbenchDoor({
+          hasRecord: !!workspace,
+          recordActive: !!workspace && workspace.isActive !== false,
+          isIntern: !!workspace && workspace.isIntern,
+          holdsEmployeeManage: holdsCapability(user, 'employee.manage'),
+          recordDepartmentId: workspace?.department?.id ?? null,
+          onboardingStatus: workspace?.onboardingStatus ?? null,
+        })
+      : null,
     holds,
     permissions,
     sections: sectionGrants,

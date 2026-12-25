@@ -6,6 +6,7 @@
 |---|---|---|
 | Admin pages | `src/middleware.ts` | `/admin/*` needs an admin-capable role, then a VIEW of the section mapped to the path by longest prefix. A role without the console is sent to its own workspace: the three AquinTutor scopes to their panels, `hr_staff` to `/portal` (`adminBounceFor()` in `src/lib/workforce/landing.ts`). |
 | HR desk | `requireHrDesk()` in `src/lib/workforce/hr-desk.ts` | `/portal/hr/*` needs `employee.manage` in the compiled matrix, and refuses an internship record, a closed record, an ambiguous record or a lookup that did not answer. |
+| HR workbench | `requireHrWorkbench()` in `src/lib/workforce/hr-workbench-gate.ts`, deciding with `decideWorkbench()` in `src/lib/workforce/position-access.ts` | `/portal/employee/workbench` opens for an open employee record in People & Talent (by the role it was hired into, or by its own department) once onboarding is complete, and for an `employee.manage` holder whose record is not an internship. Worked out on every request from the record as it stands; nothing is stored, so a closed record or an onboarding moved back closes it on the next page load. |
 | Section checks | `canAccessSection()` in `src/lib/auth/permissions.ts` | View, edit or delete on a section; built-in roles and custom roles. |
 | Named permissions | `can()` and the registry's `hasPermission()` | A specific capability such as `mail.manage`. |
 | Admin APIs | each route under `src/pages/api/admin/` | Middleware does not cover these; every route checks for itself. |
@@ -23,14 +24,41 @@ copied here.
 | `/admin/recruitment/seats/[id]` | Sign-in, then `applications.view` to see; `roles.edit` for every write, both through `can()` | The recruitment desk for one vacancy. Records confirmations and changes the vacancy; each change commits with its event in one transaction, and a stale page is refused. No candidate is shown. |
 | `/admin/roles/[id]` status control | `roles.edit` (unchanged) | A status that stops recruiting (PAUSED, CLOSED, ARCHIVED) now needs a reason, written to the audit entry and the vacancy history. With the site switch `recruitmentPublicationGate` on, Publish is refused for a role that does not pass the gate. |
 | `/portal/hr`, `/portal/hr/people`, `/portal/hr/people/[id]`, `/portal/hr/today`, `/portal/hr/ending` | `requireHrDesk()` | The HR desk for people who work in HR, without the admin console. Reads work facts only, never pay, identity numbers, bank details, leave reasons, the punch log or wellness data. Opening a record writes an audit row (`hr_desk.record_view`). |
+| `/portal/hr/people/[id]`, Mark onboarding complete | `requireHrDesk()`, then the record must say Checked: the write is `setOnboardingStatus(..., { from: 'verified' })` and lands only while it still does | The one write on the desk. Offered only once HR has checked the joining details elsewhere (the desk never shows bank or identity details). Refused on your own record. Tells the person and writes `hr.onboarding_status` with the starting state, the page and what opened. |
+| `/portal/employee/workbench` | `requireHrWorkbench()` | The specialisation's duty card and the 27 HR and recruitment calculators. Computes on what is typed and stores nothing, reads no other person, so an internship may open it. |
+| `/admin/roles/[id]`, What the person hired into this role gets | The page's existing gate, unchanged (a read-only card) | The permission preview the directive asks for in section 8: what the platform opens for the eventual holder of the position, and when, and what the position never opens. Grants nothing. |
 
 ## The `hr_staff` role
 
 HR staff who work from the portal. It holds `employee.manage` and `leave.approve` and nothing else: no
 `admin.access`, no money, no payroll, no applicant data, no console section. Leave is decided on
 `/portal/approvals` through `decideLeave()`, which checks `leave.approve` again at the write. The role
-exists in the database only after the owner runs `db/hr-staff-role.sql`; it is then given to a person on
-`/admin/users`, which is an audited role change.
+exists in the database once the owner presses **Create module tables** at `/admin/setup` (module
+`hr-staff-role`, which reads `pg_enum` afterwards and fails the row if the label is not there) or pastes
+`db/hr-staff-role.sql` into the SQL editor. It is then given to a person on `/admin/users`, which is an
+audited role change. Adding the label changes nobody's access.
+
+## What a position opens, and when
+
+The trigger is onboarding marked complete, the step the people team already takes for every joiner on
+`/admin/hr/reconciliation` or on the HR desk. Nobody assigns anything by hand, and nothing is stored: the
+decision is made again on every request, from the record.
+
+| Position | Before onboarding is complete | After |
+|---|---|---|
+| Any hire | Their own workspace at `/portal/employee` from the moment the hire creates the record (unchanged). | Unchanged. |
+| People & Talent (the 17 HR specialisations R01 to R17, or any record in the `people` department) | The workspace shows an HR workbench card that says onboarding is not finished, what is outstanding and who finishes it. | `/portal/employee/workbench` opens: their specialisation's duty card and calculators first, all 27 on request. Closes when the record closes. |
+| HR staff who already hold `employee.manage` and are not interns | The workbench is open (unchanged by onboarding). | Unchanged. |
+
+What it does not open, for anyone: the HR desk, the admin console, live employee or applicant records,
+pay, bank or identity details. The HR desk stays a per-person grant by the owner (`hr_staff` on
+`/admin/users`), because it reads live records.
+
+Access change, as the three-layer rule asks: **current** behaviour is that a person hired into HR gets
+only their own workspace; **proposed** behaviour is that, once onboarding is complete, they also get the
+workbench, which reads and stores no record; **affected** are people with an open record in People &
+Talent; **business impact**: HR hires can practise the procedures they are hired for from day one without
+anybody assigning a role, and no confidential record becomes reachable.
 
 Every new surface that writes will ask for edit (or a named permission) on the write itself, and will
 record an audit row before reporting success.

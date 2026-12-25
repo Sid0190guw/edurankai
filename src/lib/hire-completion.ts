@@ -716,31 +716,81 @@ export async function retryHire(offerId: string, actorUserId: string | null): Pr
   }
 }
 
+/** What finishing onboarding opened for the person, when that could be read. */
+export interface OnboardingOpened {
+  /** The HR workbench opens for them from now on (People & Talent). */
+  hrWorkbench: boolean;
+  /** 'R02 Candidate Experience', when the role they were hired into is one of R01-R17. */
+  specialisation: string | null;
+}
+
 /**
  * MOVE ONBOARDING FORWARD — OR FINISH IT.
  *
  * The exit from a state that had none. Writes the status, tells the person when it is finished (they
  * are the one waiting to hear it), and audits who decided.
+ *
+ * opts.from, when given, makes the write conditional: it lands only while the record still says that
+ * state. A screen that offers ONE step ("mark complete" from Checked) passes it, so two people pressing
+ * at once, or a page left open while somebody else moved the record back, cannot jump a state that was
+ * not on the screen. No row back then means "it changed", and nothing is written.
+ *
+ * Finishing onboarding is the moment a position's features open (src/lib/workforce/position-access.ts),
+ * so on 'complete' the result says what opened, and the person is told the same thing.
  */
 export async function setOnboardingStatus(
   employeeId: string,
   status: string,
   actorUserId: string | null,
-): Promise<{ ok: boolean; error?: string }> {
+  opts: { from?: string | null; surface?: string | null } = {},
+): Promise<{ ok: boolean; error?: string; stale?: boolean; opened?: OnboardingOpened | null }> {
   const id = uuidOrNull(employeeId);
   if (!id) return { ok: false, error: 'That employee could not be identified.' };
   if (!ONBOARDING_STATUSES.some((s) => s.key === status)) {
     return { ok: false, error: 'That is not a state onboarding records.' };
   }
+  const from = opts.from ? String(opts.from) : null;
+  if (from !== null && !ONBOARDING_STATUSES.some((s) => s.key === from)) {
+    return { ok: false, error: 'That is not a state onboarding records.' };
+  }
   const actor = uuidOrNull(actorUserId);
   try {
-    const updated = rows(await db.execute(sql`
+    // A missing status reads as 'pending' everywhere else (onboardingStatusLabel), so the guard does too.
+    const updated = rows(await db.execute(from === null
+      ? sql`
       UPDATE hr_employees
          SET onboarding_status = ${status}, updated_at = NOW()
        WHERE id = ${id}::uuid
+       RETURNING id, user_id, full_name, onboarding_status`
+      : sql`
+      UPDATE hr_employees
+         SET onboarding_status = ${status}, updated_at = NOW()
+       WHERE id = ${id}::uuid
+         AND COALESCE(onboarding_status, 'pending') = ${from}
        RETURNING id, user_id, full_name, onboarding_status`));
-    if (!updated.length) return { ok: false, error: 'No employee record was changed.' };
+    if (!updated.length) {
+      if (from === null) return { ok: false, error: 'No employee record was changed.' };
+      return {
+        ok: false,
+        stale: true,
+        error: 'Nothing was changed. This record no longer says ' + onboardingStatusLabel(from)
+          + ': somebody may have moved it since the page was opened. Reload to see where it stands now.',
+      };
+    }
     const row = updated[0] as any;
+
+    // WHAT OPENED. Read after the write, never before it: the answer is about the record as it now is.
+    // A read that does not answer leaves `opened` null and the sentences below say nothing about
+    // features, rather than promising or denying one.
+    let opened: OnboardingOpened | null = null;
+    if (status === 'complete') {
+      try {
+        const { featuresOpenedBy } = await import('@/lib/workforce/hr-workbench-gate');
+        opened = await featuresOpenedBy(id);
+      } catch (e: any) {
+        logFail('setOnboardingStatus.opened', e);
+      }
+    }
 
     // BOTH SETTLED STATES ARE TOLD TO THE PERSON IN THEM, not only the last one.
     //
@@ -755,10 +805,16 @@ export async function setOnboardingStatus(
           title: status === 'complete' ? 'Onboarding complete' : 'Your joining details have been checked',
           body: status === 'complete'
             ? 'The people desk has signed off your joining details. Nothing further is outstanding.'
+              + (opened && opened.hrWorkbench
+                ? ' Your HR workbench is open on your workspace'
+                  + (opened.specialisation ? ', starting with ' + opened.specialisation : '') + '. Nobody has to assign it.'
+                : '')
             : 'The people desk has read your bank, identity and emergency details and they are right. '
               + 'Anything still outstanding is on your onboarding checklist.',
           type: 'hire',
-          actionUrl: status === 'complete' ? '/portal/employee' : '/portal/employee/onboarding',
+          actionUrl: status === 'complete'
+            ? (opened && opened.hrWorkbench ? '/portal/employee/workbench' : '/portal/employee')
+            : '/portal/employee/onboarding',
           entityType: 'hr_employee',
           entityId: id,
         });
@@ -773,12 +829,18 @@ export async function setOnboardingStatus(
       const { logAudit } = await import('@/lib/audit');
       await logAudit({
         userId: actor, action: 'hr.onboarding_status', entity: 'hr_employee', entityId: id,
-        diff: { onboardingStatus: status, employee: String(row.full_name || '') },
+        diff: {
+          onboardingStatus: status,
+          from,
+          surface: opts.surface ? String(opts.surface) : null,
+          employee: String(row.full_name || ''),
+          opened: opened ? { hrWorkbench: opened.hrWorkbench, specialisation: opened.specialisation } : null,
+        },
       });
     } catch (e: any) {
       logFail('setOnboardingStatus.audit', e);
     }
-    return { ok: true };
+    return { ok: true, opened };
   } catch (e: any) {
     logFail('setOnboardingStatus', e);
     return { ok: false, error: 'The status was not changed: ' + reasonOf(e) };

@@ -317,6 +317,9 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'hr-leave', run: async () => (await import('@/lib/hr-leave')).ensureLeaveSchema() },
   { name: 'hr-onboarding', run: async () => (await import('@/lib/hr-onboarding')).ensureOnboardingDocsSchema() },
   { name: 'hr-requisition', run: async () => (await import('@/lib/hr-requisition')).ensureRequisitionSchema() },
+  // Not a table: the hr_staff label on the users.role enum, so the HR staff role can be given on
+  // /admin/users without anybody running db/hr-staff-role.sql by hand. Throws when it did not land.
+  { name: 'hr-staff-role', run: async () => (await import('@/lib/auth/role-labels')).ensureRoleLabels() },
   { name: 'hr-support', run: async () => (await import('@/lib/hr-support')).ensureHrSupportSchema() },
   { name: 'hr-wallet', run: async () => (await import('@/lib/hr-wallet')).ensureWalletSchema() },
   { name: 'huddle-session', run: async () => (await import('@/lib/huddle-session')).ensureHuddleSchema() },

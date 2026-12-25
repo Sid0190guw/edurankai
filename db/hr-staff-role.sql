@@ -1,7 +1,12 @@
 -- ================================================================================================
 -- db/hr-staff-role.sql — ADD THE `hr_staff` ROLE TO THE DATABASE.
 --
--- WHO RUNS THIS: the owner, once, in the Supabase SQL editor or with psql.
+-- WHO RUNS THIS: nobody needs to any more. The "Create module tables" button on /admin/setup sends
+-- the same statement (module hr-staff-role, src/lib/auth/role-labels.ts) and reads pg_enum after it.
+-- This file stays for the SQL editor, if the button cannot be used.
+-- HOW, IF YOU DO: open the Supabase dashboard, SQL editor, paste this whole file and press Run. It is
+-- not a command: typed into PowerShell or a terminal, `db/hr-staff-role.sql` is only a file name and
+-- the shell answers "not recognized". From a terminal it is `psql "<connection string>" -f db/hr-staff-role.sql`.
 -- WHO DOES NOT RUN THIS: the agent that wrote it. Nothing in this change connected to a database.
 --
 -- WHAT IT DOES. users.role is a Postgres ENUM (user_role). The code now knows a role called
