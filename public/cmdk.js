@@ -51,8 +51,16 @@
     input.addEventListener('keydown', handleKey);
   }
 
+  // Opening or closing the palette retires every search in flight, so an answer that arrives later
+  // never draws over a fresh palette.
+  function retireSearches() {
+    clearTimeout(debounceTimer);
+    searchSeq++;
+  }
+
   function open() {
     if (!built) build();
+    retireSearches();
     isOpen = true;
     modal.style.display = 'flex';
     input.value = '';
@@ -61,6 +69,7 @@
   }
 
   function close() {
+    retireSearches();
     isOpen = false;
     if (modal) modal.style.display = 'none';
   }
@@ -97,10 +106,12 @@
   var debounceTimer;
   function search() {
     var q = input.value.trim();
-    clearTimeout(debounceTimer);
-    if (q.length < 2) { searchSeq++; renderEmpty(); return; }
+    // Every keystroke retires the search before it, at once, not when the next request leaves: an
+    // answer to "ra" arriving while "rav" waits out its debounce must not draw.
+    retireSearches();
+    if (q.length < 2) { renderEmpty(); return; }
+    var seq = searchSeq;
     debounceTimer = setTimeout(function() {
-      var seq = ++searchSeq;
       fetch('/api/search?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
         .then(function(r) {
           return r.json()

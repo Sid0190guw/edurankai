@@ -99,6 +99,14 @@ describe('/api/search (the command palette)', () => {
     expect(sent).toEqual([]);
   });
 
+  it('answers 503, not "cannot use admin search", when the door check reports its lookup failed', async () => {
+    canOpenAdmin.mockResolvedValue({ allowed: false, reason: 'lookup-failed', role: 'hr', department: null });
+    const r = await call(paletteGET, '/api/search?q=test');
+    expect(r.status).toBe(503);
+    expect(r.body).toMatchObject({ ok: false, error: 'unavailable', results: [] });
+    expect(sent).toEqual([]);
+  });
+
   it('gives super_admin pages first, then all four kinds of record, and is never cached', async () => {
     getViewableSectionKeys.mockResolvedValue(null);
     const r = await call(paletteGET, '/api/search?q=test');

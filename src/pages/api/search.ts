@@ -81,6 +81,9 @@ export const GET: APIRoute = async ({ request, locals }) => {
     throw e;
   }
   if (!verdict.allowed) {
+    // A failed lookup is not a refusal: the palette says the database could not be reached, never
+    // "this account cannot use admin search" to somebody who can.
+    if (verdict.reason === 'lookup-failed') return json({ ok: false, error: 'unavailable', results: [] }, 503);
     return json({ ok: false, error: 'unauthorized', results: [] }, verdict.reason === 'not-signed-in' ? 401 : 403);
   }
 
