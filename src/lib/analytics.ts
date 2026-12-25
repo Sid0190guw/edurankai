@@ -64,7 +64,10 @@ export async function platformAnalytics(): Promise<any> {
 
 export async function studentExportRows(userId: string): Promise<{ headers: string[]; records: (string | number)[][] }> {
   const { db, sql } = await ctx();
-  const q = async (s: any) => { try { return rows(await db.execute(s)); } catch { return []; } };
+  // A READ THAT FAILS THROWS. It used to answer an empty list, so the learner was handed a file that
+  // said they had no lessons or no assessments, which is a statement about them, not about the
+  // database. The one caller (/api/aquintutor/my-data) turns the throw into a refusal.
+  const q = async (s: any) => rows(await db.execute(s));
   const recs: (string | number)[][] = [];
   for (const p of await q(sql`SELECT ko_id, completed, seconds, updated_at FROM edu_progress WHERE user_id = ${userId} ORDER BY updated_at`)) recs.push(['lesson', p.ko_id, p.completed ? 'completed' : 'in-progress', p.seconds || 0, new Date(p.updated_at).toISOString()]);
   for (const a of await q(sql`SELECT assessment_id, mode, pct, passed, graded_at FROM edu_attempts WHERE user_id = ${userId} ORDER BY started_at`)) recs.push(['assessment', a.assessment_id, a.mode + (a.passed ? ' pass' : ''), a.pct || 0, a.graded_at ? new Date(a.graded_at).toISOString() : '']);

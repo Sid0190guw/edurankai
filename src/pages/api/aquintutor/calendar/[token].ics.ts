@@ -17,7 +17,12 @@ export const GET: APIRoute = async ({ params }) => {
   try {
     ics = await buildIcs(userId);
   } catch (e: any) {
-    return new Response('Could not build calendar.', { status: 500, headers: { 'Content-Type': 'text/plain' } });
+    // Not an empty or partial feed: a calendar app would replace the learner's copy with it. On a
+    // non-2xx answer the app keeps its last good copy and asks again later.
+    console.error('[aquintutor/calendar.ics]', e?.cause?.message || e?.message);
+    return new Response('The calendar could not be read just now.', {
+      status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '300' },
+    });
   }
   return new Response(ics, {
     status: 200,
