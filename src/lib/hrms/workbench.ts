@@ -567,3 +567,25 @@ export function toolInput(source: FormData | Record<string, string>): ToolInput 
   const map = source as Record<string, string>;
   return { get: (n) => String(map[n] ?? ''), has: (n) => n in map };
 }
+
+/** One request to a tools page: which tool was submitted, what it returned and the values as typed. */
+export interface ToolPost { activeKey: string; result: ToolResult | null; submitted: Map<string, string> }
+
+/**
+ * Read a tools page's request and run the submitted tool. A GET is the empty state. Never throws: a
+ * body that cannot be read comes back as a result with an error and no active tool, which the bench
+ * shows above the cards (otherwise it would belong to no card and nobody would see it).
+ */
+export async function readToolPost(request: Request, run: (key: string, input: ToolInput) => ToolResult, tag: string): Promise<ToolPost> {
+  const submitted = new Map<string, string>();
+  if (request.method !== 'POST') return { activeKey: '', result: null, submitted };
+  try {
+    const fd = await request.formData();
+    for (const [k, v] of fd.entries()) if (typeof v === 'string') submitted.set(k, v);
+    const activeKey = String(fd.get('tool') || '');
+    return { activeKey, result: run(activeKey, toolInput(fd)), submitted };
+  } catch (e: any) {
+    console.error('[' + tag + '] form read', e?.cause?.message || e?.message);
+    return { activeKey: '', result: { ok: false, lines: [], notes: [], error: 'The form could not be read. Submit it again.' }, submitted };
+  }
+}

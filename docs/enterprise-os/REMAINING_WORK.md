@@ -2,10 +2,8 @@
 
 In the order it will be done. Each item names what proves it finished.
 
-1. **Recruitment B: engines and read-only surfaces.** Seat ledger and vacancy lifecycle, experience
-   counting, internship terms, publication gate, pay package and incentive rules, availability,
-   acknowledgements, competency matching, portfolio requests, coverage report. Proof: tests reproducing
-   every figure in RECRUITMENT_CHECKLIST.md, and admin pages reading live roles.
+1. **Recruitment B: engines and read-only surfaces.** Done in this pull request: `src/lib/recruitment/`,
+   `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
 2. **Recruitment C: stored state and wiring.** Seat and closure events, waitlist, acknowledgements and
    pay sources, each with a hand-run file, a setup entry and a reverse script; offers reserve seats under
    a row lock; careers pages, JobPosting markup, the jobs feed and the sitemap read one distribution
@@ -23,6 +21,10 @@ In the order it will be done. Each item names what proves it finished.
   pay rule itself is unchanged).
 - The internship week: the specification's exactly 40 hours including training, or the current 36
   hours (six days of six hours, set on 2026-12-04).
+- A closing date that passes: today the careers gate closes the role; the specification says time never
+  closes hiring. `/admin/recruitment/seats` lists the roles where the two disagree.
+- The seat count for each listing. Only `roles.openings` is read as seats (or an approved requisition,
+  once one is linked to a role); `no_of_interns` is not an approval.
 - What GIRIVON and Everything.support are, and which departments hire for them.
 - Which of the two talent table families to build on.
 - The held SAMARTH rewrite.

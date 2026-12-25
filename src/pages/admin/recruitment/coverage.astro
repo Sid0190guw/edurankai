@@ -1,0 +1,231 @@
+---
+// /admin/recruitment/coverage — WHAT EACH ROLE RECORDS ABOUT ITS WORK, WHICH PRODUCTS HAVE ROLES, AND
+// WHICH ROLES REPEAT.
+//
+// The recruitment specification asks for every department and role to record its owner or supervisor,
+// collaborators, outcomes, skills, tools, licences, assessment, training, access and progression; for
+// the gaps to be reported; and for duplicate roles to be avoided. src/lib/recruitment/coverage.ts does
+// the counting over the live role register; this page shows it.
+//
+// IT REPORTS AND CHANGES NOTHING. It never fills a field in, merges two roles or retires one: each of
+// those is a decision for the person who owns the role, made on /admin/roles/[id], which every role on
+// this page links to. Four of the ten fields (licences, training, access, progression) have no column
+// on the register at all, and the page says that instead of counting every role as missing them.
+//
+// GATE: applications.view, like the other recruitment pages.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { coverageReport, productCoverage, SPEC_PRODUCTS } from '@/lib/recruitment/coverage';
+import { readRoleRegister, coverageRole } from '@/lib/recruitment/vacancy-register';
+import { PRODUCT_DOMAINS } from '@/lib/product-domains';
+
+const PAGE = '/admin/recruitment/coverage';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!can(user, 'applications.view')) return Astro.redirect('/admin?denied=applications');
+
+const url = Astro.url;
+const dept = String(url.searchParams.get('dept') || '').trim();
+const openOnly = url.searchParams.get('open') === '1';
+const pageParam = Number.parseInt(String(url.searchParams.get('page') || '1'), 10);
+const PER_PAGE = 50;
+
+const register = await readRoleRegister();
+const everyRole = register.rows.map(coverageRole);
+const names = new Map(register.rows.map((r) => [r.departmentId, r.department || r.departmentId]));
+const scoped = everyRole.filter((r) => (!dept || r.departmentId === dept) && (!openOnly || r.isOpen));
+const report = coverageReport(scoped);
+const products = productCoverage(SPEC_PRODUCTS, PRODUCT_DOMAINS, everyRole).map((p) => ({
+  ...p,
+  // The platform line can hold dozens of departments; past six the count says more than the list.
+  deptLabel: p.departments.length === 0 ? '' : p.departments.length > 6 ? p.departments.length + ' departments' : p.departments.map((d) => names.get(d) || d).join(', '),
+}));
+const otherVentures = PRODUCT_DOMAINS.filter((d) => !SPEC_PRODUCTS.some((p) => p.slug === d.slug)).map((d) => ({
+  slug: d.slug, departments: d.departments.map((x) => names.get(x) || x),
+  roles: everyRole.filter((r) => d.departments.includes(r.departmentId)).length,
+}));
+const otherVenturesText = otherVentures.map((v) => v.slug + ' (' + (v.departments.length ? v.departments.join(', ') + ', ' + v.roles + ' roles' : 'no department') + ')').join('; ');
+
+const departments = [...names.entries()].map(([id, name]) => ({
+  id, name,
+  roles: everyRole.filter((r) => r.departmentId === id).length,
+  open: everyRole.filter((r) => r.departmentId === id && r.isOpen).length,
+})).sort((a, b) => a.name.localeCompare(b.name));
+
+const fieldRows = report.fields.map((f) => ({
+  label: f.label,
+  missing: f.missing == null ? 'No place to record it' : String(f.missing),
+  share: f.missing == null || report.roles === 0 ? '' : Math.round((f.missing / report.roles) * 100) + '%',
+  tone: f.missing == null ? 'bad' : f.missing === 0 ? 'good' : 'warn',
+  note: f.note || '',
+}));
+const pages = Math.max(1, Math.ceil(report.perRole.length / PER_PAGE));
+const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.min(pageParam, pages) : 1;
+const gaps = report.perRole.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((r) => ({ ...r, department: names.get(r.departmentId) || r.departmentId }));
+const dupes = report.duplicates.map((d) => ({ ...d, department: names.get(d.departmentId) || d.departmentId }));
+const qs = (p: number) => {
+  const s = new URLSearchParams();
+  if (dept) s.set('dept', dept);
+  if (openOnly) s.set('open', '1');
+  if (p > 1) s.set('page', String(p));
+  const out = s.toString();
+  return PAGE + (out ? '?' + out : '');
+};
+const prevHref = page > 1 ? qs(page - 1) : '';
+const nextHref = page < pages ? qs(page + 1) : '';
+---
+<AdminLayout title="Role coverage" activeNav="applications">
+<div class="wrap">
+  <p class="eyebrow">Recruitment &middot; Coverage</p>
+  <h1>Role coverage</h1>
+  <p class="lede">
+    What each role records about its work, which products have roles behind them, and which roles describe the same work
+    twice. Counted from the live role register. Nothing here changes a role: open one to fill in what it lacks, or to merge
+    or retire it. Seats and publication are on <a href="/admin/recruitment/seats">Seats and publication</a>.
+  </p>
+
+  {!register.readable && <div class="flash bad" role="alert">The role register could not be read, so nothing on this page is a count. Reload in a minute; if it persists, the database is unreachable from this deployment.</div>}
+
+  {register.readable && (
+    <form method="get" action={PAGE} class="filters">
+      <label>Department
+        <select name="dept">
+          <option value="">Every department</option>
+          {departments.map((d) => <option value={d.id} selected={d.id === dept}>{d.name} ({d.roles})</option>)}
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" name="open" value="1" checked={openOnly} /> Open roles only</label>
+      <button type="submit">Show</button>
+    </form>
+  )}
+
+  {register.readable && (
+    <section class="block">
+      <h2>What the roles record</h2>
+      <p class="sub">{report.roles} role(s) in scope. A field with no place to record it is a gap in the register itself, not in any one role.</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Field</th><th>Roles missing it</th><th>Share</th><th>Note</th></tr></thead>
+          <tbody>
+            {fieldRows.map((f) => (
+              <tr><td>{f.label}</td><td><span class={'pill ' + f.tone}>{f.missing}</span></td><td class="mono">{f.share}</td><td class="muted">{f.note}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
+
+  {register.readable && (
+    <section class="block">
+      <h2>Products</h2>
+      <p class="sub">
+        The products the recruitment specification names, and the departments whose roles build each one, from the reviewed
+        mapping in src/lib/product-domains.ts. A product with no department is reported as a gap; no department is assigned
+        to it from here.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Product</th><th>Departments</th><th>Roles</th><th>Open</th><th>Note</th></tr></thead>
+          <tbody>
+            {products.map((p) => (
+              <tr>
+                <td><strong>{p.name}</strong>{p.gap && <span class="pill bad gapp">No department</span>}</td>
+                <td>{p.deptLabel ? p.deptLabel : <span class="muted">None</span>}</td>
+                <td class="mono">{p.roles}</td>
+                <td class="mono">{p.open}</td>
+                <td class="muted">{p.note}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {otherVentures.length > 0 && (
+        <p class="sub more">
+          Other ventures in the mapping: {otherVenturesText}.
+        </p>
+      )}
+    </section>
+  )}
+
+  {register.readable && (
+    <section class="block">
+      <h2>Roles that may repeat</h2>
+      <p class="sub">
+        Roles in one department, at one level, whose titles describe the same work once level words are set aside. Each group
+        is for a person to judge: two listings for one job split candidates and seats; two genuinely different jobs need titles
+        that say how they differ. {dupes.length === 0 ? 'No group found.' : dupes.length + ' group(s).'}
+      </p>
+      {dupes.map((d) => (
+        <div class="dupe">
+          <p class="dh">{d.department} &middot; {d.level} &middot; <span class="mono">{d.work || '(no distinguishing words)'}</span></p>
+          <ul>
+            {d.roles.map((r) => <li><a href={'/admin/roles/' + r.id}>{r.title}</a> <span class="muted">{r.slug}{r.isOpen ? '' : ', closed'}</span></li>)}
+          </ul>
+        </div>
+      ))}
+    </section>
+  )}
+
+  {register.readable && (
+    <section class="block">
+      <h2>Roles with gaps</h2>
+      <p class="sub">{report.perRole.length === 0 ? 'Every role in scope records every field the register has a place for.' : report.perRole.length + ' role(s), the most gaps first. Page ' + page + ' of ' + pages + '.'}</p>
+      {gaps.length > 0 && (
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Role</th><th>Department</th><th>Missing</th></tr></thead>
+            <tbody>
+              {gaps.map((r) => (
+                <tr><td><a href={'/admin/roles/' + r.id}>{r.title}</a></td><td>{r.department}</td><td>{r.missing.join(', ')}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {pages > 1 && (
+        <nav class="pager" aria-label="Pages">
+          {prevHref ? <a href={prevHref}>Previous</a> : <span class="muted">Previous</span>}
+          <span>Page {page} of {pages}</span>
+          {nextHref ? <a href={nextHref}>Next</a> : <span class="muted">Next</span>}
+        </nav>
+      )}
+    </section>
+  )}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 6px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 85ch; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 0 0 14px; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .filters label.chk { display: flex; align-items: center; gap: 6px; }
+  .filters select { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  .filters button { background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .block { margin: 0 0 20px; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .sub.more { margin-top: 8px; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  .mono { font-family: var(--o-font-mono); }
+  .muted { color: var(--o-low); }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.good { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .gapp { margin-left: 8px; }
+  .dupe { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; margin: 0 0 8px; }
+  .dupe .dh { font-size: 12.5px; color: var(--o-soft); margin: 0 0 4px; }
+  .dupe ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+  .pager { display: flex; gap: 14px; align-items: center; justify-content: center; font-size: 13px; color: var(--o-mid); margin: 12px 0 0; }
+</style>
+</AdminLayout>
