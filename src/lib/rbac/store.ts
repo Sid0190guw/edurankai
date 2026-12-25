@@ -5,7 +5,7 @@
 import { CORE_CAPABILITIES, type Capability } from './capabilities';
 import { SEED_ROLES, resolveRoleCapabilities, type SeedRole } from './roles';
 import { RBAC_DDL, RBAC_TOKENS_DDL } from './schema';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import { assertPermissionTransition, type CapabilityToken, type PermissionGrant, type PermissionState, type Principal } from './types';
 import type { AuditEntry } from './guard';
 import { textIn, textArray } from '@/lib/pg-array';
@@ -26,7 +26,7 @@ async function ctx() {
 }
 
 export async function ensureRbacSchema(): Promise<void> {
-  if (bootstrapped) return;
+  if (bootstrapped && !operatorRun()) return;
   const { db, sql } = await ctx();
   for (const ddl of [...RBAC_DDL, ...RBAC_TOKENS_DDL]) await db.execute(sql.raw(ddl));
   // NOT `= true`. A suppressed DDL run must not latch as a completed one.

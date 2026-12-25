@@ -35,6 +35,7 @@
 // is kept in step and is rebuilt if it goes missing.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 // Declared before anything that uses them — `const` is not hoisted.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -101,7 +102,7 @@ export type SaveDraftResult =
 let draftSchemaReady: Promise<void> | null = null;
 
 export function ensureDraftSchema(): Promise<void> {
-  if (!draftSchemaReady) draftSchemaReady = bootstrapDraftSchema();
+  if (!draftSchemaReady || operatorRun()) draftSchemaReady = bootstrapDraftSchema();
   return draftSchemaReady;
 }
 

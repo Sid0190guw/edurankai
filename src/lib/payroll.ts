@@ -71,6 +71,7 @@
 //     schema as provisioned.
 //   - no exception is swallowed in a write path: every writer returns { ok, error } and logs the
 //     cause.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { logAudit } from '@/lib/audit';
@@ -210,7 +211,7 @@ const CODE_RE = /^[a-z][a-z0-9_]{1,38}$/;
 let ready: Promise<void> | null = null;
 
 export function ensurePayrollSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS payroll_components (

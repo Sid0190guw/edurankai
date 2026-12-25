@@ -78,16 +78,65 @@ export function schemaBootstrapEnabled(): boolean {
 // AsyncLocalStorage, not a module-level flag: one warm instance serves concurrent invocations, and a
 // plain boolean set by an admin repair would let an unrelated visitor's page render DDL for the
 // duration. The scope here follows the async call chain and nothing else.
-const ddlScope = new AsyncLocalStorage<true>();
+const ddlScope = new AsyncLocalStorage<DdlRun>();
+
+/**
+ * Takes over sending the schema statements of one operator run. The button on /admin/setup uses one
+ * (src/lib/schema-repair.ts) to send only the statements that still have something to do.
+ */
+export interface DdlApplier {
+  /** Take one statement, or a batch of them. It may be held back and sent with the ones after it. */
+  apply(ddl: string): Promise<void>;
+  /** Send everything held back. Called before any other query, which may read what it creates. */
+  flush(): Promise<void>;
+}
+
+interface DdlRun {
+  applier: DdlApplier | null;
+  /** What each ensureOnce() key did in this run, so a key several modules share runs once per press. */
+  once: Map<string, Promise<void>>;
+}
 
 /** Run fn with request-time DDL permitted, whatever the environment says. For operator actions only. */
-export function allowingDdl<T>(fn: () => Promise<T>): Promise<T> {
-  return ddlScope.run(true, fn);
+export function allowingDdl<T>(fn: () => Promise<T>, applier?: DdlApplier): Promise<T> {
+  // A module that opens the scope for itself stays inside the run it was called from: same applier,
+  // same record of what has already run.
+  const parent = ddlScope.getStore();
+  return ddlScope.run({
+    applier: applier || parent?.applier || null,
+    once: parent?.once || new Map(),
+  }, fn);
+}
+
+/** The applier of the operator run this call belongs to, if it has one. */
+export function ddlApplier(): DdlApplier | null {
+  return ddlScope.getStore()?.applier || null;
+}
+
+/** What ensureOnce() keys have done in this operator run, or null outside one. */
+export function operatorRunOnce(): Map<string, Promise<void>> | null {
+  return ddlScope.getStore()?.once || null;
+}
+
+/**
+ * Is an operator asking for the tables right now, through the button on /admin/setup?
+ *
+ * A MODULE'S "ALREADY DONE" MEMORY HAS TO ASK THIS. Ninety-six setup functions keep a flag so their
+ * CREATE TABLEs run once per process, and in production the first visitor sets it: db.execute
+ * refuses the statements without throwing, the flag says done, and nothing exists. When the button
+ * was then pressed on that same warm instance the module answered "done" and created nothing.
+ * src/lib/bootstrap-modules-visitor.test.ts fails if one of them still does.
+ *
+ * Every statement behind those flags can be run twice with the same result (IF NOT EXISTS, ON
+ * CONFLICT, CREATE OR REPLACE), so running one again when a person asks for it is safe.
+ */
+export function operatorRun(): boolean {
+  return ddlScope.getStore() !== undefined;
 }
 
 /** Is DDL permitted right here, right now? */
 export function ddlPermitted(): boolean {
-  return ddlScope.getStore() === true || schemaBootstrapEnabled();
+  return operatorRun() || schemaBootstrapEnabled();
 }
 
 // -------------------------------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 // credentials (P10). Registrar-managed. The prereq/capacity checks are pure and unit-tested.
 
 /** Prerequisites are met when every required course is among the student's credentialed courses. Pure. */
+import { operatorRun } from '@/lib/schema-bootstrap';
 export function meetsPrereqs(requiredCourseIds: string[], credentialedCourseIds: string[]): boolean {
   const held = new Set(credentialedCourseIds);
   return requiredCourseIds.every((id) => held.has(id));
@@ -19,7 +20,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureEnrolmentSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_enrolments (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL, course_obj_id UUID NOT NULL, status TEXT NOT NULL DEFAULT 'active', enrolled_by UUID, enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE (user_id, course_obj_id))`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_course_meta (course_obj_id UUID PRIMARY KEY, capacity INT, prereq_course_ids TEXT[] NOT NULL DEFAULT '{}')`));
   booted = true;

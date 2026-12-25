@@ -3,6 +3,8 @@
 // KnowledgeObjects and concepts; results respect securityLabels + the viewer's access and NEVER
 // surface exam-secure content. Ranking is a pure token-overlap function (title-boosted), unit-tested.
 
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
+
 export interface IndexDoc {
   id: string; type: string; title: string; body?: string;
   school?: string | null; level?: string | null; language?: string | null;
@@ -42,8 +44,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureSearchSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
-  const { ddlPermitted } = await import('@/lib/schema-bootstrap');
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_search_index (object_id UUID PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', school TEXT, level TEXT, language TEXT, security_labels TEXT[] NOT NULL DEFAULT '{public}', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   // search() orders every candidate read by updated_at DESC and indexStatus() reads MAX(updated_at).
   // Also in db/search-index-schema.sql, so a bootstrapped dev database and a hand-created production

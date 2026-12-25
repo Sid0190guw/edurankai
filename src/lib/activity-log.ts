@@ -11,12 +11,16 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready: Promise<void> | null = null;
+/** What the button on /admin/setup runs. */
+export function ensureActivityLogSchema(): Promise<void> { return ensureSchema(); }
+
 function ensureSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     const ex = async (q: any) => { try { await db.execute(q); } catch (_) {} };
     await ex(sql`CREATE TABLE IF NOT EXISTS activity_events (

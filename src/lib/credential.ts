@@ -4,6 +4,7 @@
 // revocable, and tamper-evident via an HMAC signature over the credential fields. This is a
 // distinct kernel-course credential — the existing universal_certificates system is left intact.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 // Stable per-deploy secret: CREDENTIAL_SIGNING_SECRET, else SESSION_SECRET. Changing it invalidates
 // previously-issued signatures, so keep it stable. With neither set nothing is signed and nothing
@@ -60,7 +61,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureCredentialSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_credentials (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(), code TEXT NOT NULL UNIQUE, user_id UUID NOT NULL,
     course_obj_id UUID NOT NULL, holder_name TEXT NOT NULL, course_title TEXT NOT NULL,

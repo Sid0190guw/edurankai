@@ -3,12 +3,13 @@
 // (NOT applications) so the real `applications` table never carries an unpaid
 // row. After Razorpay captures, payment-effects materialises the intent into
 // a real applications row + deletes the intent.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
 let schemaReady: Promise<void> | null = null;
 export function ensureApplicationIntentsSchema(): Promise<void> {
-  if (schemaReady) return schemaReady;
+  if (schemaReady && !operatorRun()) return schemaReady;
   schemaReady = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS application_intents (

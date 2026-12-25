@@ -243,6 +243,14 @@ const DAILY_SENDS_DDL = `CREATE TABLE IF NOT EXISTS mailapi_daily_sends (
     PRIMARY KEY (org_id, day)
   )`;
 
+/** The developer API's tables and the daily counter. Also what the button on /admin/setup runs. */
+export async function ensureDailySendsSchema(): Promise<void> {
+  const { db } = await import('@/lib/db');
+  const { sql } = await import('drizzle-orm');
+  await ensureMailApiSchema();
+  await ensureOnce('mailapi.daily_sends', async () => { await db.execute(sql.raw(DAILY_SENDS_DDL)); });
+}
+
 /**
  * Reserve one send against today's allowance and return the post-increment total.
  *
@@ -256,8 +264,7 @@ const DAILY_SENDS_DDL = `CREATE TABLE IF NOT EXISTS mailapi_daily_sends (
 async function reserveDailySend(orgId: string): Promise<number> {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  await ensureMailApiSchema();
-  await ensureOnce('mailapi.daily_sends', async () => { await db.execute(sql.raw(DAILY_SENDS_DDL)); });
+  await ensureDailySendsSchema();
   const r = dbRows(await db.execute(sql`
     INSERT INTO mailapi_daily_sends (org_id, day, count)
     VALUES (${orgId}, (now() AT TIME ZONE 'utc')::date, 1)

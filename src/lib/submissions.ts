@@ -2,6 +2,7 @@
 // Applicants submit full-fledged original work (work samples, assignment
 // responses, portfolio pieces) and Campus Ambassadors submit their period
 // reports. All through one schema. Self-bootstrapping.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -9,7 +10,7 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready: Promise<void> | null = null;
 export function ensureSubmissionsSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS portal_submissions (

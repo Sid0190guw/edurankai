@@ -1,12 +1,13 @@
 // 1 CHF day-pass for /portal/tools. A simple credit-style row: each pass
 // unlocks the toolset for 24 hours. Razorpay is the gateway; webhook flips
 // status to active. Self-bootstrapping schema.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
 let ready: Promise<void> | null = null;
 export function ensureToolPassSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS tool_day_passes (

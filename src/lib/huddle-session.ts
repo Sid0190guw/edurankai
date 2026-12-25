@@ -2,6 +2,8 @@
 // grants, a fire/presenter AUDIT trail, per-room class-mode config, and per-participant tier presence
 // for the admin inspector. Authoritative role check (room host) reads the existing meet_rooms table;
 // everything else is additive self-bootstrapping edu_huddle_* tables (this repo's dominant pattern).
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 const HUDDLE_DDL = [
   `CREATE TABLE IF NOT EXISTS edu_huddle_presenters (
     room_id text NOT NULL, user_id text NOT NULL, granted_by text, granted_at timestamptz NOT NULL DEFAULT now(),
@@ -25,9 +27,11 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const ddl of HUDDLE_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const ddl of HUDDLE_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
   return { db, sql };
 }
+/** What the button on /admin/setup runs. */
+export async function ensureHuddleSchema(): Promise<void> { await ctx(); }
 
 /** Authoritative room-host check (the existing meet_rooms table owns this). */
 export async function isRoomHost(roomId: string, userId: string): Promise<boolean> {

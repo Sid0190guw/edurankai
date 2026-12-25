@@ -89,6 +89,7 @@
 //     attendance signal enters this file.
 //   - A candidate is never penalised for having used AI. Nothing here reads for it, scores it, or
 //     records it.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { logAudit } from '@/lib/audit';
@@ -187,7 +188,7 @@ export interface SkillEdge {
 let _ready: Promise<void> | null = null;
 
 export function ensureMatchSchema(): Promise<void> {
-  if (_ready) return _ready;
+  if (_ready && !operatorRun()) return _ready;
   _ready = (async () => {
     try {
       await ensurePerformanceSchema(); // hr_skills is the catalogue both tables reference

@@ -7,6 +7,7 @@
 // learner and Aquin exchange is ALSO captured as a training example
 // (ai_training_example) so the data trains AquinTutor's own model over time.
 // Disabled by default: nothing in the core learning loops depends on this (P9).
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -41,7 +42,7 @@ const DEFAULTS: LlmConfig = {
 
 let ready: Promise<void> | null = null;
 export function ensureLlmSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS ai_llm_config (

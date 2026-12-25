@@ -21,6 +21,9 @@ import { ensureOnce } from '@/lib/ensure-once';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
+/** What the button on /admin/setup runs. */
+export async function ensureRequestThreadSchema(): Promise<void> { await ensureSchema(); }
+
 async function ensureSchema() {
   return ensureOnce('request_threads_v1', async () => {
   try {

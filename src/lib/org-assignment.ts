@@ -304,7 +304,7 @@ const EMPTY_RESULT = {
  * here: if the column is still missing, the very next statement fails loudly with the real Postgres
  * reason and the write is refused. Nothing downstream trusts this having worked.
  */
-async function ensureManagerColumn(): Promise<void> {
+export async function ensureManagerColumn(): Promise<void> {
   await ensureOnce('hr_employees_reporting_manager_v1', async () => {
     await (await database()).execute(sql`ALTER TABLE hr_employees ADD COLUMN IF NOT EXISTS reporting_manager_id UUID`);
   }).catch((e: any) => logFail('reporting_manager_id bootstrap', e));

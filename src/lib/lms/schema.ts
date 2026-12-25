@@ -21,6 +21,8 @@
 // stored as plain UUIDs, because those live in more than one table depending on which content model
 // authored them, and a broken FK would take the whole bootstrap down.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 export { rows };
 
@@ -36,7 +38,7 @@ async function ctx() {
  *  (it memoises). A failure resets the memo so the next request retries rather than serving a page
  *  that silently has no tables. */
 export function ensureLmsSchema(): Promise<void> {
-  if (booted) return booted;
+  if (booted && !operatorRun()) return booted;
   booted = (async () => {
     const { db, sql } = await ctx();
     const ex = async (statement: string) => {

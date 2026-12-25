@@ -6,6 +6,9 @@ import { randomBytes } from 'node:crypto';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
+/** What the button on /admin/setup runs. */
+export async function ensureFriendSchema(): Promise<void> { await ensureSchema(); }
+
 async function ensureSchema() {
   try {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS friendships (

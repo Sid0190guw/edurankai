@@ -4,6 +4,8 @@
 // students, consent-gated settings are editable only by a linked GUARDIAN, not the minor themselves.
 // The authorization + merge logic is pure and unit-tested.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 export const LANGUAGES = ['en', 'hi', 'mr', 'ta', 'te', 'bn', 'gu', 'kn', 'ml', 'pa', 'ur'];
 export const LEARNING_STYLES = ['balanced', 'visual', 'reading', 'practical', 'socratic'];
 export const THEMES = ['system', 'light', 'dark'];
@@ -50,7 +52,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureSettingsSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_student_settings (user_id UUID PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', accessibility JSONB NOT NULL DEFAULT '{}'::jsonb, learning_style TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`ALTER TABLE edu_student_settings ADD COLUMN IF NOT EXISTS prefs JSONB NOT NULL DEFAULT '{}'::jsonb`));
   booted = true;

@@ -1,13 +1,14 @@
 // Gate + data layer for Viśvambhara restricted access.
 // The hub page is public; the deep modules (3D viewers, CFD, datasheet, etc.)
 // require a signed-in user with an admin-approved access request on file.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
 let schemaReady: Promise<void> | null = null;
 
 export function ensureVisvambharaAccessSchema(): Promise<void> {
-  if (!schemaReady) {
+  if (!schemaReady || operatorRun()) {
     schemaReady = db.execute(sql`
       CREATE TABLE IF NOT EXISTS visvambhara_access_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -10,13 +10,14 @@ async function database(): Promise<any> {
   if (!_db) _db = (await import('@/lib/db')).db;
   return _db;
 }
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { sql } from 'drizzle-orm';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready: Promise<void> | null = null;
 export function ensureUniversalCertSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await (await database()).execute(sql`CREATE TABLE IF NOT EXISTS universal_certificates (

@@ -10,6 +10,7 @@
 //     completed | cancelled.
 //
 // All schema is self-bootstrapping — no separate migration file required.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -17,7 +18,7 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready: Promise<void> | null = null;
 export function ensureStudyAbroadSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       // Consultants — staff members the admin can assign requests to.

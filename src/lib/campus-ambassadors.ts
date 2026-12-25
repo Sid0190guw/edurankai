@@ -6,6 +6,7 @@
 // users.role = 'campus_ambassador' as well. That word is not in the user_role list, so Postgres
 // refused it every time, and the admin was told the form "will still be closed to them", which was
 // not true: activeAmbassadorFor() below has read this table since the form was fixed.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -13,7 +14,7 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 let ready: Promise<void> | null = null;
 
 export function ensureCaSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS campus_ambassadors (

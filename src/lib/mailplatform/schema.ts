@@ -23,7 +23,7 @@
 
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 
 /** Bumped whenever MP_DDL changes. Stored in mp_schema_migrations so a cold start can skip work. */
 export const SCHEMA_VERSION = 2;
@@ -944,7 +944,15 @@ let ready: Promise<{ ok: boolean; error?: string }> | null = null;
  * resolved cache while every query failed, with nothing anywhere naming the reason.
  */
 export function ensureMailPlatformSchema(): Promise<{ ok: boolean; error?: string }> {
-  if (!ready) ready = applySchema();
+  // "NOT APPLIED" IS NOT REMEMBERED. It used to be, for the life of the process, so an instance that
+  // had been asked once went on saying it after the tables had been created from /admin/setup.
+  // Asking again costs one indexed read, and only while the answer is still no.
+  if (!ready || operatorRun()) {
+    ready = applySchema().then((state) => {
+      if (!state.ok) ready = null;
+      return state;
+    });
+  }
   return ready;
 }
 

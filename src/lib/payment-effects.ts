@@ -6,6 +6,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { fetchOrderPayments } from '@/lib/razorpay';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -25,8 +26,11 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 // page load and un-guarded alerts buried admins in duplicates.
 // ---------------------------------------------------------------------------
 let effectCols: Promise<void> | null = null;
+/** What the button on /admin/setup runs. */
+export function ensurePaymentEffectColumns(): Promise<void> { return ensureEffectColumns(); }
+
 function ensureEffectColumns(): Promise<void> {
-  if (effectCols) return effectCols;
+  if (effectCols && !operatorRun()) return effectCols;
   effectCols = (async () => {
     try {
       await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS effect_error TEXT`);

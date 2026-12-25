@@ -2,6 +2,7 @@
 // per-user signatures, scheduled send, labels, inbound rules/filters, and
 // link-click tracking for campaign analytics. Isolated here so the large
 // mail.ts stays untouched. All tables self-bootstrap.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { uuidIn } from '@/lib/pg-array';
@@ -11,7 +12,7 @@ async function ex(q: any) { try { await db.execute(q); } catch (_) { /* idempote
 
 let ready: Promise<void> | null = null;
 export function ensureMailAdvancedSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     await ex(sql`CREATE TABLE IF NOT EXISTS mail_user_prefs (
       user_id UUID PRIMARY KEY,

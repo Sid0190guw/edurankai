@@ -28,6 +28,7 @@
 // that the reason is written down and the returned channel list tells the truth about what was
 // actually delivered.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 export type NotifType = 'result' | 'credential' | 'admission' | 'deadline' | 'guardian' | 'general';
 
 interface Prefs { notifications?: { deadlines?: boolean; results?: boolean; email?: boolean } }
@@ -46,7 +47,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureNotifySchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_notifications (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', link TEXT, read BOOLEAN NOT NULL DEFAULT false, channel TEXT NOT NULL DEFAULT 'in_app', at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_notif_user_idx ON edu_notifications (user_id, read, at DESC)`));
   booted = true;

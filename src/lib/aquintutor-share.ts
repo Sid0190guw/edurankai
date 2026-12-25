@@ -2,6 +2,7 @@
 // can view their verified progress without needing an account or a fragile
 // account-linking flow. Self-bootstrapping schema, no LLM. Tokens are
 // unguessable; a learner can revoke any time.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -9,7 +10,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
 export function ensureShareSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_progress_share (

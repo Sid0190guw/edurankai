@@ -23,6 +23,7 @@ import type { AssetClass } from './objectives';
 import type { BackupArtefact, RestoreCheck, RestoreTest } from './backup';
 import type { ComponentId } from './failure-model';
 import type { MigrationId, MigrationReport } from './migration';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
@@ -114,12 +115,15 @@ let _ready = false;
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) {
+  if (!_ready || operatorRun()) {
     for (const stmt of DDL) await db.execute(sql.raw(stmt));
     _ready = true;
   }
   return { db, sql };
 }
+
+/** What the button on /admin/setup runs. ctx() creates the tables the first time it is allowed to. */
+export async function ensureContinuitySchema(): Promise<void> { await ctx(); }
 
 // ---------------------------------------------------------------------------
 // Backup artefacts

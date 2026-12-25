@@ -5,6 +5,7 @@
 // (no clock, no randomness) — same telemetry in => identical profile out.
 import { z } from 'zod';
 import { estimateDevice, estimateNetwork, type DeviceSignals, type RenderTier } from '@/lib/edu-runtime';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 // ---- telemetry (untrusted client input; superset of DeviceSignals) ----
 export interface DeviceTelemetry extends DeviceSignals {
@@ -158,7 +159,7 @@ let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 export async function ensureProfileSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(
     `CREATE TABLE IF NOT EXISTS edu_device_profile (
        user_id UUID PRIMARY KEY,

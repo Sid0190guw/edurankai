@@ -55,6 +55,7 @@
 //   - every `const` above the function that reads it.
 //   - self-bootstrapping DDL in an ensureOnce guard that RESETS on failure.
 //   - no exception swallowed in a write path.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { logAudit } from '@/lib/audit';
@@ -190,7 +191,7 @@ const MAX_AMOUNT = 100000000; // one hundred million, in whatever currency. A ty
 let ready: Promise<void> | null = null;
 
 export function ensureExpenseSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS expense_claims (

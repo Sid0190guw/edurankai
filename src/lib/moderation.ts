@@ -3,6 +3,7 @@
 // MINORS use strict mode (mild language + unmoderated peer-contact attempts are blocked, not just
 // flagged) — a reframe can never lower a minor room's protection. The screen is PURE (tested); the
 // queue + live mute/kick are DB-backed. Incident logs are data-minimized (redacted text, category).
+import { operatorRun } from '@/lib/schema-bootstrap';
 export type Severity = 'clean' | 'mild' | 'severe';
 export interface ScreenResult { severity: Severity; categories: string[]; allowed: boolean; flagged: boolean; redacted: string }
 
@@ -59,9 +60,12 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const ddl of MOD_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const ddl of MOD_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
   return { db, sql };
 }
+
+/** What the button on /admin/setup runs. ctx() creates the tables the first time it is allowed to. */
+export async function ensureModerationSchema(): Promise<void> { await ctx(); }
 
 export async function enqueueIncident(surface: string, roomId: string | null, userId: string | null, res: ScreenResult, opts: { reporter?: string | null; status?: string; minimize?: boolean } = {}): Promise<number> {
   const { db, sql } = await ctx();

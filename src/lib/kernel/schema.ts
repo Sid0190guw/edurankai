@@ -93,3 +93,10 @@ export const KERNEL_DDL = [
   `CREATE UNIQUE INDEX IF NOT EXISTS kernel_object_versions_obj_ver_idx
      ON kernel_object_versions (object_id, version)`,
 ];
+
+/** What the button on /admin/setup runs. The store runs the same list the first time it is used. */
+export async function ensureKernelSchema(): Promise<void> {
+  const { db } = await import('@/lib/db');
+  const { sql } = await import('drizzle-orm');
+  for (const ddl of KERNEL_DDL) await db.execute(sql.raw(ddl));
+}

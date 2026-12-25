@@ -4,6 +4,7 @@
 //   - exit-ticket verification log ("completed but unverified" is impossible
 //     to fake) and teach-it-back audio-recall log
 // Self-bootstrapping schema (ALTER/CREATE IF NOT EXISTS at runtime), no LLM.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -24,7 +25,7 @@ export const TIER_IDS = TIERS.map((t) => t.id);
 
 let ready: Promise<void> | null = null;
 export function ensureLearnSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_learner_profile (

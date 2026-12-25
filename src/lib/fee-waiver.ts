@@ -4,12 +4,13 @@
 // application is materialised from the intent the same way Razorpay capture
 // would, but with fee_paid=true + fee_waiver_granted=true. On rejection the
 // intent stays so the user can either resubmit the waiver or pay normally.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
 let ready: Promise<void> | null = null;
 export function ensureFeeWaiverSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS application_fee_waivers (

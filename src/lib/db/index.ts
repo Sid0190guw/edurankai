@@ -3,7 +3,7 @@
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
-import { ddlPermitted, isDdlStatement, noteSuppressedDdl } from '@/lib/schema-bootstrap';
+import { ddlApplier, ddlPermitted, isDdlStatement, noteSuppressedDdl } from '@/lib/schema-bootstrap';
 import { DbCircuitOpenError, dbCircuitOpen, registerAbortedTransactionHealer, registerPoolResetter } from '@/lib/db-timeout';
 import { currentDbScope, scopeRefusesQuery } from '@/lib/db-scope';
 import { transactionPoolerUrl } from './pooler-url';
@@ -316,6 +316,17 @@ function guardedExecute(real: any, query: any): Promise<any> {
     }
   } catch { /* a guard may never become the failure; fall through and run the statement */ }
   try {
+    // AN OPERATOR RUN WITH AN APPLIER: the button on /admin/setup. Its schema statements go to
+    // src/lib/schema-repair.ts, which compares them with what the database already has and may hold
+    // some back to send several in one message. Every other query waits until those are sent,
+    // because it may read or fill a table they create. Outside such a run this is one undefined
+    // lookup.
+    const applier = ddlApplier();
+    if (applier) {
+      const q = typeof query === 'string' ? { sql: query, params: [] } : real.dialect.sqlToQuery(query);
+      if (!q.params.length && isDdlStatement(q.sql)) return applier.apply(q.sql).then(() => []);
+      return applier.flush().then(() => real.execute(query));
+    }
     if (ddlPermitted()) return real.execute(query);
     const text = typeof query === 'string' ? query : String(real.dialect.sqlToQuery(query).sql || '');
     if (!isDdlStatement(text)) return real.execute(query);

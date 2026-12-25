@@ -5,6 +5,7 @@
 // so the model/key/config are the admin's — never hardcoded here. Conversations are logged per
 // session for the admin inspector. The prompt builder is pure and unit-tested.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 export interface GroundingUnit {
   id: string;
   title: string;
@@ -64,7 +65,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureTutorSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_tutor_log (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), session_id TEXT NOT NULL, user_id UUID, ko_id UUID, role TEXT NOT NULL, content TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_tutor_log_session_idx ON edu_tutor_log (session_id, at)`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_tutor_log_at_idx ON edu_tutor_log (at DESC)`));

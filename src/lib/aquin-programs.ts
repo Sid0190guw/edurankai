@@ -4,6 +4,7 @@
 // Self-bootstrapping DDL + an idempotent seed of the founder's degree portfolio.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
@@ -105,7 +106,7 @@ const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || '
 
 let _ready: Promise<void> | null = null;
 export function ensureProgramsSchema(): Promise<void> {
-  if (_ready) return _ready;
+  if (_ready && !operatorRun()) return _ready;
   _ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aquin_programs (

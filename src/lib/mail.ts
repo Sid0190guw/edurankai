@@ -1,4 +1,5 @@
 // src/lib/mail.ts - unified mail engine (internal delivery + envelope + threading)
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -31,7 +32,7 @@ function rows<T = any>(r: any): T[] {
 // .dev-scripts migration was never run. Idempotent; runs once per warm instance.
 let schemaReady: Promise<void> | null = null;
 export function ensureMailSchema(): Promise<void> {
-  if (!schemaReady) schemaReady = bootstrapSchema();
+  if (!schemaReady || operatorRun()) schemaReady = bootstrapSchema();
   return schemaReady;
 }
 async function bootstrapSchema(): Promise<void> {

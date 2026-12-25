@@ -5,6 +5,8 @@
 // sub-second latency — this Postgres queue is genuinely reliable at normal scale; we don't claim broker
 // throughput from it. Workers process delivery (in-app + email + optional push).
 
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 // ---- pure retry/backoff/idempotency (tested) ----
 export function backoffMs(attempt: number): number { return Math.min(300000, 1000 * Math.pow(2, Math.max(0, attempt))); }   // 1s,2s,4s… capped 5m
 export function shouldRetry(attempts: number, maxAttempts: number): boolean { return attempts < maxAttempts; }
@@ -40,7 +42,7 @@ const JOB_DDL = [
 ];
 let _ready = false;
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
-async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready) { for (const d of JOB_DDL) await db.execute(sql.raw(d)); _ready = true; } return { db, sql }; }
+async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready || operatorRun()) { for (const d of JOB_DDL) await db.execute(sql.raw(d)); _ready = true; } return { db, sql }; }
 
 /** Enqueue a job. A dedup_key makes it IDEMPOTENT — a repeat enqueue is ignored (no double send). */
 export async function enqueue(kind: string, payload: any, opts: { dedupKey?: string; maxAttempts?: number; runAfterMs?: number } = {}): Promise<number | null> {

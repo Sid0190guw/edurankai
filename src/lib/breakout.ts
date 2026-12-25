@@ -3,6 +3,8 @@
 // facilities (announce to all, countdown timer, close). Additive self-bootstrapping table; room-host
 // authority reuses meet_rooms via huddle-session. Each breakout is its own SMALL mesh room (base__boN);
 // the animation spec-broadcast (H1) works inside each because it's just another room over the transport.
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 const BREAKOUT_DDL = [
   `CREATE TABLE IF NOT EXISTS edu_breakout_sessions (
     room_id text PRIMARY KEY,
@@ -19,9 +21,11 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const ddl of BREAKOUT_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const ddl of BREAKOUT_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
   return { db, sql };
 }
+/** What the button on /admin/setup runs. */
+export async function ensureBreakoutSchema(): Promise<void> { await ctx(); }
 function safeArr(v: any): any[] { if (Array.isArray(v)) return v; try { return JSON.parse(String(v || '[]')); } catch { return []; } }
 
 export interface BreakoutState { open: boolean; rooms: string[][]; labels: string[]; endsAt: string | null; announcement: string | null; closed: boolean }

@@ -49,6 +49,7 @@
 // any capability is consulted — because the capability is exactly what would otherwise let somebody
 // do it.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { ensureFeeWaiverSchema } from '@/lib/fee-waiver';
@@ -141,7 +142,7 @@ export interface WaiverResult {
 let waiverSchema: Promise<boolean> | null = null;
 
 export function ensureCourseWaiverSchema(): Promise<boolean> {
-  if (waiverSchema) return waiverSchema;
+  if (waiverSchema && !operatorRun()) return waiverSchema;
   waiverSchema = (async () => {
     // The base table and the grant columns already have an owner. Called first so this module never
     // creates a second definition of the same table.

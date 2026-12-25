@@ -10,7 +10,7 @@ function textOf(q: any): string {
 function paramsOf(q: any): any[] {
   return (q?.queryChunks || []).filter((c: any) => !(c && Array.isArray(c.value)));
 }
-vi.mock('@/lib/schema-bootstrap', () => ({ ddlPermitted: () => true }));
+vi.mock('@/lib/schema-bootstrap', () => ({ ddlPermitted: () => true, operatorRun: () => false }));
 vi.mock('@/lib/db', () => ({
   db: {
     execute: async (q: any) => {

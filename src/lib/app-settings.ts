@@ -4,12 +4,16 @@
 // role-driven and server-computed). Stored as a single jsonb row per key.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
+/** What the button on /admin/setup runs. */
+export function ensureAppSettingsSchema(): Promise<void> { return ensure(); }
+
 function ensure(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS app_settings (

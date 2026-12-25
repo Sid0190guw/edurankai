@@ -53,6 +53,7 @@ import type {
 import type { MembershipRow, RecordResult, SaasStore, UsageEventQuery } from './store';
 import { normalizeTeamRole, platformRoleFor } from './roles';
 import { DEFAULT_OVERAGE } from './plans';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 /** postgres-js returns a plain array, never `{ rows }`. See CLAUDE.md; this has broken before. */
 function rows(r: any): any[] {
@@ -71,7 +72,7 @@ function reason(e: any): string {
 let schemaReady: Promise<void> | null = null;
 
 export function ensureSaasSchema(): Promise<void> {
-  if (!schemaReady) {
+  if (!schemaReady || operatorRun()) {
     schemaReady = bootstrap().catch((e) => {
       // Reset so the NEXT call retries. A one-shot promise that caches a failure turns a transient
       // pooler timeout at boot into a permanently broken subsystem for the life of the process.

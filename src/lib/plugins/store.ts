@@ -1,13 +1,14 @@
 // src/lib/plugins/store.ts — Block 09: DB layer for per-institution plugin state (self-bootstrapping).
 import { PLUGIN_DDL, NIL_INSTITUTION } from './schema';
 import { getPlugin } from './registry';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 export async function ensurePluginSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   for (const ddl of PLUGIN_DDL) await db.execute(sql.raw(ddl));
   booted = true;
 }

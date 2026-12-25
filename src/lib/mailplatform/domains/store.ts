@@ -29,6 +29,7 @@ import { normalizeDomain, isValidDomain } from './dns';
 import { validateAlias, type AliasEdge, type DeliveryGraph, type MailboxDeliveryStatus, normalizeAddress } from './aliases';
 import { canTransition, validateMailboxAddress, type MailboxStatus } from './mailbox-rules';
 import type { DomainHealth } from './verify';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 /** The real Postgres reason lives on `cause`; `message` is only the SQL that failed. */
@@ -165,7 +166,7 @@ let domainSchemaReady: Promise<{ ok: boolean; error?: string }> | null = null;
  * logged and swallowed.
  */
 export function ensureDomainSchema(): Promise<{ ok: boolean; error?: string }> {
-  if (!domainSchemaReady) domainSchemaReady = applyDomainSchema();
+  if (!domainSchemaReady || operatorRun()) domainSchemaReady = applyDomainSchema();
   return domainSchemaReady;
 }
 

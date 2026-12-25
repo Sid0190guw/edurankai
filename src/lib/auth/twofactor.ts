@@ -10,7 +10,7 @@
 // so a deploy never needs a manual migration to start working.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 function rowsOf(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
@@ -31,7 +31,7 @@ function rowsOf(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); 
 // hatch with allowingDdl(), the next call does the real work.
 let ensured = false;
 export async function ensureTwoFactorSchema(): Promise<void> {
-  if (ensured) return;
+  if (ensured && !operatorRun()) return;
   await db.execute(sql`CREATE TABLE IF NOT EXISTS user_totp (
     user_id uuid PRIMARY KEY,
     secret text NOT NULL,
