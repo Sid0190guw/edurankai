@@ -35,7 +35,7 @@ import { logEvent } from '@/lib/logger';
 // landing cannot come to disagree about where a teacher belongs. That module's top level is a plain
 // array and a type import — it opens no database connection and pulls no page code into the
 // middleware bundle; everything that touches the database in it is behind a dynamic import.
-import { aquinPanelFor } from '@/lib/workforce/landing';
+import { adminBounceFor } from '@/lib/workforce/landing';
 // The application gate. DB-free by construction — see the note at the call site, and the header of
 // src/lib/talent/gate-pass.ts, for why this is not imported from src/lib/talent/gateway.ts.
 import { applyGate, GATE_COOKIE, OPEN_TTL_MINUTES } from '@/lib/talent/gate-pass';
@@ -677,7 +677,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
     // nowhere else, which meant /portal had no way to send a teacher to their own console and simply
     // rendered them the applicant portal instead — the wrong surface, live today. One definition, two
     // consumers, and the answer cannot drift between them.
-    return new Response(null, { status: 302, headers: { Location: aquinPanelFor(result.user.role as string) } });
+    //
+    // NOT EVERY ROLE WITHOUT admin.access IS AN AQUINTUTOR SCOPE ANY MORE. hr_staff is an internal
+    // role that works from the portal, and the old partner fallback would have sent HR staff to the
+    // AquinTutor partner console. adminBounceFor() sends the three scopes to their panels and every
+    // other role to /portal, which is where its workspace is.
+    return new Response(null, { status: 302, headers: { Location: adminBounceFor(result.user.role as string) } });
   }
 
   // DENY BY DEFAULT — the structural gate, and the only one that a NEW admin page cannot forget.

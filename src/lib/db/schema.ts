@@ -12,7 +12,11 @@ export const userRoleEnum = pgEnum('user_role', [
   // Admin-scoped roles (DB values added via scripts/fix-user-role-enum.mjs).
   'recruiter', 'reviewer', 'department_head', 'marketing',
   // AquinTutor-scoped roles: confined to /aquintutor/admin, never the main admin.
-  'partner', 'teacher', 'technical_moderator'
+  'partner', 'teacher', 'technical_moderator',
+  // HR staff who work from the portal and hold no admin console. The DATABASE value is added by hand
+  // with db/hr-staff-role.sql; until it is, no account can be given this role and nothing changes.
+  // What it may do is PERMS_BY_ROLE.hr_staff in src/lib/auth/permissions.ts and nothing else.
+  'hr_staff'
 ]);
 
 export const levelEnum = pgEnum('role_level', [

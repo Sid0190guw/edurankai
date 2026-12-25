@@ -172,6 +172,12 @@ export interface WorkspaceContext {
   /** Can decide a leave request or a withdrawal — the same authority hr-leave.ts and hr-wallet.ts
    *  enforce at the write, so a widget shown here always has rows to act on at /portal/approvals. */
   approvesRequests: boolean;
+  /**
+   * May open the HR desk at /portal/hr: holds employee.manage in the compiled matrix (super_admin,
+   * hr, hr_staff) and is not on an internship. Resolved by the composer with the same expression the
+   * desk's own gate uses. Optional so a context built without it reads as "no", never as "yes".
+   */
+  runsHrDesk?: boolean;
   /** Wildcard-aware membership of the resolved permission set. Use this, never `permissions.has()`:
    *  a super_admin holds '*' and would answer false to a bare .has('users.edit'). */
   holds: (key: string) => boolean;
@@ -1367,6 +1373,28 @@ export const WIDGETS: readonly WidgetDefinition[] = [
       'it still answers "you are signed in as", which is exactly the right thing on a degraded screen. ' +
       'users has `name`, NOT full_name — four files queried full_name and 500ed a live page. Identity and ' +
       'engagement only: no gender, no government ids, no bank details, no salary.',
+  },
+  {
+    key: 'hr.desk',
+    title: 'HR desk',
+    group: 'account',
+    dataSource: 'None. A DOOR to /portal/hr, decided by ctx.runsHrDesk and nothing else. No query.',
+    // employee.manage through the registry AND runsHrDesk through the compiled matrix. Both must
+    // answer yes, so the card is never wider than the desk's own gate (requireHr: the matrix, and no
+    // internship). A custom role granted the key in the registry passes the first test and fails the
+    // second, which is the right answer: the desk would refuse them.
+    requires: ['employee.manage'],
+    audience: (c) => c.runsHrDesk === true,
+    priority: 950,
+    size: 'sm',
+    render: 'link',
+    href: '/portal/hr',
+    quickAction: { label: 'HR desk', href: '/portal/hr', icon: 'people' },
+    notes:
+      'THE HR SYSTEM INSIDE THE WORKSPACE. People who work in HR asked for it in their own dashboard ' +
+      'rather than behind the admin console; the hr_staff role holds employee.manage and leave.approve ' +
+      'without admin.access, and this is its way in. A DOOR AND NOTHING ELSE on the workspace card: no ' +
+      'count, no name, no fragment of anybody else\'s record. The desk itself reads, behind requireHr.',
   },
   {
     key: 'console.admin',

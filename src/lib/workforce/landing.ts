@@ -105,6 +105,27 @@ export function isAquinScope(role: string | null | undefined): boolean {
   return AQUIN_PANELS.some((p) => p.role === r);
 }
 
+/**
+ * WHERE /admin SENDS A SIGNED-IN, NON-APPLICANT ROLE THAT DOES NOT HOLD admin.access.
+ *
+ * It used to be aquinPanelFor() alone, whose fallback is the partner panel — correct while the only
+ * roles without admin.access were applicant and the three AquinTutor scopes. hr_staff broke that
+ * assumption: it is an internal role whose workspace is the portal, and the fallback would have put
+ * HR staff on the AquinTutor partner console. So the roles named in PORTAL_WORKSPACE_ROLES go to
+ * /portal, where resolveLanding() takes them to their own workspace, and EVERY OTHER ROLE keeps
+ * exactly the destination it had — including live values schema.ts does not list (institution_admin),
+ * whose right destination is a separate decision and is not made in passing here.
+ *
+ * Cannot loop: /portal never redirects into /admin for somebody canOpenAdmin() refuses (point 1 of
+ * the proof at the top of this file), and this is only reached for a role without admin.access.
+ */
+export const PORTAL_WORKSPACE_ROLES: readonly string[] = ['hr_staff'];
+
+export function adminBounceFor(role: string | null | undefined): string {
+  const r = String(role || '').trim().toLowerCase();
+  return PORTAL_WORKSPACE_ROLES.includes(r) ? '/portal' : aquinPanelFor(r);
+}
+
 export type LandingReason =
   | 'not-signed-in'
   /** canOpenAdmin said yes. The admin console is the workspace for HR, finance and leadership today. */
@@ -115,6 +136,8 @@ export type LandingReason =
    *  is the only screen that can explain that in words. */
   | 'ambiguous-record'
   | 'aquintutor-panel'
+  /** HR staff with no employee record of their own: the HR desk is their workspace. */
+  | 'hr-desk'
   /** Stay here and render the applicant portal. */
   | 'applicant-portal'
   /** Something did not answer. Stay here — never redirect on an error. */
@@ -234,6 +257,17 @@ export async function resolveLanding(
   // a worse answer than the one the console can still give.
   if (composed.reason === 'lookup-failed') {
     return { href: null, reason: 'undecided', degraded: true };
+  }
+
+  // ---- 2b. The HR desk ---------------------------------------------------------------------------
+  //
+  // HR staff hold employee.manage without admin.access, so arm 2 refuses them and, with no employee
+  // record of their own, they would otherwise be shown the applicant portal. Their workspace is the
+  // HR desk. Asked with the same holdsCapability() test requireHr() applies at /portal/hr, so the
+  // landing never sends somebody to a desk that refuses them. Terminal: /portal/hr redirects only a
+  // signed-out visitor (to /portal/login) and renders every other refusal in place.
+  if (composed.context?.runsHrDesk === true) {
+    return { href: '/portal/hr', reason: 'hr-desk', degraded: composed.degraded };
   }
 
   // ---- 3. The AquinTutor scopes ------------------------------------------------------------------

@@ -1,0 +1,100 @@
+---
+// /portal/hr/today — TODAY'S ATTENDANCE ACROSS THE COMPANY, on the HR desk.
+//
+// Gate first (requireHrDesk). Read from hr_attendance — status and hours — and never from
+// hr_clock_events, which stores GPS, IP, device and a selfie per punch. Three things, and the
+// difference between the last two is the point of the page:
+//
+//   recorded      counts per status for open records
+//   away          on leave or marked absent today, by name
+//   not recorded  open records with no attendance row yet. NOT ABSENT. Nobody on this desk, and
+//                 nothing in this code, turns "nothing recorded yet" into a finding about a person.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { civilToday } from '@/lib/page-safety';
+import { requireHrDesk, readToday, attendanceLabel, DAY_LIST_CAP, type TodaySnapshot } from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, '/portal/hr/today');
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const today = civilToday();
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr/today' });
+} catch (e: any) {
+  console.error('[portal/hr/today] compose', why(e));
+}
+
+let snap: TodaySnapshot | null = null;
+let readError = '';
+if (gate.ok) {
+  const t = await readToday(today);
+  if (t.ok && t.rows[0]) snap = t.rows[0]; else readError = t.reason || 'unknown error';
+}
+
+const n = (v: number) => v.toLocaleString('en-IN');
+const recordedTotal = snap ? snap.counts.reduce((a, c) => a + c.n, 0) : 0;
+const awayShown = snap ? snap.away.length : 0;
+const unrecordedShown = snap ? snap.unrecorded.length : 0;
+// Comparisons live up here: a bare angle bracket inside a JSX expression breaks the .astro parser.
+const awayCapped = awayShown >= DAY_LIST_CAP;
+const unrecordedCapped = snap ? snap.notRecorded > unrecordedShown : false;
+const hasAway = awayShown > 0;
+const hasUnrecorded = unrecordedShown > 0;
+const hoursText = (h: number | null) => (h === null || !Number.isFinite(h) || h === 0 ? '' : h + ' h');
+---
+<HrDeskFrame title="Today" active="today" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <p class="hd-muted">Attendance for {today}, as recorded so far. Status and hours only.</p>
+
+  {readError ? (
+    <div class="hd-flash err" role="alert" style="margin-top:10px;">Today's attendance could not be read just now: {readError}. Nothing has changed. Reload in a moment.</div>
+  ) : snap && (
+    <Fragment>
+      <p class="hd-sec">Recorded</p>
+      <div class="hd-grid">
+        <div class="hd-tile"><p class="hd-k">Open records</p><p class="hd-num">{n(snap.active)}</p></div>
+        <div class="hd-tile"><p class="hd-k">Recorded today</p><p class="hd-num">{n(recordedTotal)}</p></div>
+        <div class="hd-tile"><p class="hd-k">Nothing recorded yet</p><p class="hd-num">{n(snap.notRecorded)}</p><p class="hd-muted">Not the same as absent.</p></div>
+      </div>
+      <div class="hd-card" style="margin-top:10px;">
+        {snap.counts.length === 0
+          ? <p class="hd-muted">No attendance has been recorded for anybody yet today.</p>
+          : snap.counts.map((c) => (
+            <div class="hd-row"><span>{attendanceLabel(c.status)}</span><span class="hd-meta tnum">{n(c.n)}</span></div>
+          ))}
+      </div>
+
+      <p class="hd-sec">On leave or marked absent</p>
+      <div class="hd-card">
+        {hasAway
+          ? snap.away.map((p) => (
+            <div class="hd-row">
+              <span><a href={'/portal/hr/people/' + p.id}>{p.fullName}</a><br /><span class="hd-meta">{[p.employeeCode, p.designation].filter(Boolean).join(' · ')}</span></span>
+              <span class={p.status === 'absent' ? 'hd-pill hot' : 'hd-pill'}>{attendanceLabel(p.status)}</span>
+            </div>
+          ))
+          : <p class="hd-muted">Nobody is recorded as on leave or absent today.</p>}
+        {awayCapped && <p class="hd-muted" style="margin-top:8px;">Showing the first {DAY_LIST_CAP}.</p>}
+      </div>
+
+      <p class="hd-sec" id="unrecorded">Nothing recorded yet</p>
+      <div class="hd-card">
+        {hasUnrecorded
+          ? snap.unrecorded.map((p) => (
+            <div class="hd-row">
+              <span><a href={'/portal/hr/people/' + p.id}>{p.fullName}</a><br /><span class="hd-meta">{[p.employeeCode, p.designation].filter(Boolean).join(' · ')}</span></span>
+              <span class="hd-meta">{hoursText(p.hours)}</span>
+            </div>
+          ))
+          : <p class="hd-muted">Every open record has attendance recorded today.</p>}
+        {unrecordedCapped && <p class="hd-muted" style="margin-top:8px;">Showing {n(unrecordedShown)} of {n(snap.notRecorded)}, in name order.</p>}
+        <p class="hd-muted" style="margin-top:8px;">Somebody can be on a different shift, travelling, or simply not checked in yet. Ask before treating this list as anything more.</p>
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>

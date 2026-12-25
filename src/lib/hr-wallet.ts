@@ -678,9 +678,13 @@ export async function approverRole(
     // rows written before this change say 'super_admin' or 'hr_head'. The labels are kept byte-for-
     // byte so the history stays readable and payWithdrawal's old narrowing means the same thing.
     // Reading user.role here decides only what the record is CALLED — never who may act.
-    // HONEST LIMIT: a role granted this capability later would be recorded as 'hr_head'. Give it its
-    // own label at that point; do not let the label decide anything.
-    return String(user.role || '').toLowerCase() === 'super_admin' ? 'super_admin' : 'hr_head';
+    // A role granted this capability later gets its own label, so the record says who actually
+    // decided. hr_staff holds leave.approve (never payouts.approve), so this label only ever appears on
+    // leave rows. The label decides nothing; payWithdrawal asks payouts.pay, not this string.
+    const r = String(user.role || '').trim().toLowerCase();
+    if (r === 'super_admin') return 'super_admin';
+    if (r === 'hr_staff') return 'hr_staff';
+    return 'hr_head';
   }
 
   // The employee's own reporting manager may approve.

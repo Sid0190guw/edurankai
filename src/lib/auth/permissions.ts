@@ -1539,7 +1539,34 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   // canOpenAdmin() still refuses them, and ROLE_SECTIONS still gives them no section at all.
   partner: [...INTERNAL_ROLE_KEYS],
   teacher: [...INTERNAL_ROLE_KEYS],
-  technical_moderator: [...INTERNAL_ROLE_KEYS]
+  technical_moderator: [...INTERNAL_ROLE_KEYS],
+  // HR STAFF: THE PEOPLE TEAM'S DESK, WITHOUT THE ADMIN CONSOLE.
+  //
+  // The ask was that people who work in HR should have the HR system inside their own dashboard,
+  // without being handed the admin panel. The `hr` role above cannot be that: it holds admin.access,
+  // and with it the applicant pipeline, offers, refunds, payroll and every console section in
+  // ROLE_SECTIONS. This role holds the two abilities the portal's HR desk (/portal/hr) is built on
+  // and nothing else:
+  //
+  //   employee.manage  what requireHr() admits on: the HR desk (register, one person's working
+  //                    record, today's attendance, the dates coming due), the organisation-wide
+  //                    task assignment on /portal/tasks, and the HR view of a completion record.
+  //   leave.approve    every pending leave request in the company at /portal/approvals, decided
+  //                    through decideLeave(), which re-checks this key at the write.
+  //
+  // WHAT IS DELIBERATELY NOT HERE, and each is a decision for a person rather than a default:
+  //   admin.access     the whole point. middleware.ts sends this role to /portal, never into the
+  //                    console, and canOpenAdmin() refuses it because the allow list is derived from
+  //                    who holds admin.access.
+  //   payouts.*        money. Approving a withdrawal is a portal act for a reporting manager today;
+  //                    company-wide money authority stays with `hr` until somebody decides otherwise.
+  //   payroll.manage   a payroll run cannot be regenerated (src/lib/day-one.ts).
+  //   INTERNAL_ROLE_KEYS  lesson authoring, interview authoring, jobs.run and restricted research are
+  //                    not HR work. Least privilege: an HR desk does not need them.
+  //   department.lead  a scope, not a rank. HR sees the company through requireHr's explicit reads.
+  //
+  // Nobody holds this role until the owner runs db/hr-staff-role.sql and assigns it on /admin/users.
+  hr_staff: ['employee.manage', 'leave.approve'],
 };
 
 export function can(user: User | null, perm: Permission): boolean {
@@ -1568,7 +1595,8 @@ export const ROLE_LABELS: Record<User['role'], string> = {
   applicant: 'Applicant',
   partner: 'AquinTutor Partner',
   teacher: 'AquinTutor Teacher',
-  technical_moderator: 'AquinTutor Moderator'
+  technical_moderator: 'AquinTutor Moderator',
+  hr_staff: 'HR staff (portal desk, no admin console)'
 };
 
 // Roles that need a department assignment
@@ -1624,6 +1652,10 @@ export async function userCanAccess(userId: string, pageKey: string, action: Per
 // Default section access per built-in role (used when a user has NO custom role
 // assigned). super_admin is unrestricted. Keys come from src/lib/admin-sections.ts.
 const ROLE_SECTIONS: Record<string, string[]> = {
+  // No console section at all. Written as an EMPTY list rather than left out, because a role with no
+  // entry here reads as "no section filtering" to defaultSectionKeysForRole(). hr_staff never reaches
+  // the console (no admin.access), and this makes the sidebar answer agree with the door.
+  hr_staff: [],
   hr: [
     'dashboard', 'applications', 'offers', 'messages', 'dms', 'discussion',
     'hr', 'employees', 'leave', 'attendance', 'payroll', 'payouts', 'training', 'finance',

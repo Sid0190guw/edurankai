@@ -1,0 +1,167 @@
+---
+// /portal/hr — THE HR DESK. The HR system in the portal, for people who work in HR, without the admin
+// console. See src/lib/workforce/hr-desk.ts for the rules every page here keeps.
+//
+// WHAT THIS PAGE IS. What needs HR today, as counts, each one a door to the page that shows the people
+// behind it. Every count is a real read; a read that failed says so where its number would be.
+//
+// GATE FIRST. requireHrDesk() runs before any read: employee.manage in the compiled matrix, and not an
+// internship or a closed record. A refusal renders in place and never redirects, except a signed-out
+// visitor, who is sent to sign in. That is what keeps the /portal landing arm that sends HR staff here
+// from ever looping.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { pendingLeaveForApprover } from '@/lib/hr-leave';
+import { contractsDueForRenewal } from '@/lib/contracts';
+import { listOpenProbations } from '@/lib/hr-lifecycle';
+import { civilToday } from '@/lib/page-safety';
+import {
+  requireHrDesk, readActiveHeadcount, readToday, readLastWorkingDays, readJoiners,
+  buildDueList, ALERT_HORIZON_DAYS, type DueSource,
+} from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, '/portal/hr');
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the markup reads is declared here, before it. `const` is not hoisted.
+const today = civilToday();
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr' });
+} catch (e: any) {
+  console.error('[portal/hr] compose', why(e));
+}
+
+let headcount: number | null = null;
+let headcountError = '';
+let leaveWaiting: number | null = null;
+let leaveError = '';
+let recorded: number | null = null;
+let notRecorded: number | null = null;
+let todayError = '';
+let dueIn30: number | null = null;
+let duePassed: number | null = null;
+let dueErrors: string[] = [];
+let joiningSoon: number | null = null;
+let joinError = '';
+
+if (gate.ok) {
+  // Sequential on purpose: one desk page, one connection at a time. The fan-out scheduler exists for
+  // pages that must be fast at scale; this one is read by the people team, a few times a day.
+  const hc = await readActiveHeadcount();
+  if (hc.ok) headcount = hc.rows[0] ?? 0; else headcountError = hc.reason || 'unknown error';
+
+  if (gate.decidesLeave) {
+    let failed: unknown = null;
+    const pending = await pendingLeaveForApprover(user, { onError: (e) => { failed = e; } });
+    if (failed) leaveError = why(failed); else leaveWaiting = pending.length;
+  }
+
+  const t = await readToday(today);
+  if (t.ok && t.rows[0]) {
+    recorded = t.rows[0].counts.reduce((a, c) => a + c.n, 0);
+    notRecorded = t.rows[0].notRecorded;
+  } else {
+    todayError = t.reason || 'unknown error';
+  }
+
+  const sources: DueSource[] = [];
+  let contractFail: unknown = null;
+  const contracts = await contractsDueForRenewal(ALERT_HORIZON_DAYS, { onError: (e) => { contractFail = e; } });
+  if (contractFail) dueErrors.push('contracts: ' + why(contractFail));
+  for (const c of contracts) {
+    sources.push({ kind: 'contract', employeeId: c.employeeId, name: c.employeeName, code: c.employeeCode,
+      what: c.renewalDueDate ? 'Contract renewal due' : 'Contract ends', date: c.renewalDueDate || c.endDate });
+  }
+  let probationFail: unknown = null;
+  const probations = await listOpenProbations(400, { onError: (e) => { probationFail = e; } });
+  if (probationFail) dueErrors.push('probations: ' + why(probationFail));
+  for (const p of probations) {
+    sources.push({ kind: 'probation', employeeId: p.employeeId, name: p.employeeName, code: p.employeeCode,
+      what: 'Probation ends', date: p.endsOn });
+  }
+  const exits = await readLastWorkingDays(today);
+  if (!exits.ok) dueErrors.push('last working days: ' + (exits.reason || 'unknown error'));
+  for (const x of exits.rows) {
+    sources.push({ kind: 'exit', employeeId: x.id, name: x.fullName, code: x.employeeCode, what: 'Last working day', date: x.date });
+  }
+  const due = buildDueList(sources, today);
+  dueIn30 = due.filter((d) => d.daysUntil >= 0 && d.daysUntil <= 30).length;
+  duePassed = due.filter((d) => d.daysUntil < 0).length;
+
+  const j = await readJoiners(today, 30);
+  if (j.ok) joiningSoon = j.rows.length; else joinError = j.reason || 'unknown error';
+}
+
+const n = (v: number | null) => (v === null ? '' : v.toLocaleString('en-IN'));
+// Comparisons live up here: a bare angle bracket inside a JSX expression breaks the .astro parser.
+const hasDueErrors = dueErrors.length > 0;
+const dueUnsure = hasDueErrors && dueIn30 === 0;
+const passedNote = duePassed ? ' ' + duePassed + (duePassed === 1 ? ' has' : ' have') + ' passed with nothing closed.' : '';
+const recordedNote = recorded !== null ? ', and ' + n(recorded) + ' recorded' : '';
+---
+<HrDeskFrame title="HR desk" active="home" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <p class="hd-muted" style="margin-top:4px;">
+    The people team's work, without the admin console. Every number below is read now, for today ({today}).
+    Nothing on this desk shows pay, identity numbers, bank details, leave reasons or anything about health.
+  </p>
+
+  <p class="hd-sec">Needs someone</p>
+  <div class="hd-grid">
+    {gate.decidesLeave && (
+      <a class="hd-tile" href="/portal/approvals">
+        <p class="hd-k">Leave waiting</p>
+        {leaveError
+          ? <p class="hd-muted">Could not be read: {leaveError}</p>
+          : <p class="hd-num">{n(leaveWaiting)}</p>}
+        <p class="hd-muted">Requests across the company, oldest first. Decide them on Approvals.</p>
+      </a>
+    )}
+    <a class="hd-tile" href="/portal/hr/ending">
+      <p class="hd-k">Coming due in 30 days</p>
+      {dueUnsure
+        ? <p class="hd-muted">Not every source could be read.</p>
+        : <p class="hd-num">{n(dueIn30)}</p>}
+      <p class="hd-muted">Contracts, probations and last working days.{passedNote}</p>
+    </a>
+    <a class="hd-tile" href="/portal/hr/today">
+      <p class="hd-k">Nothing recorded today</p>
+      {todayError
+        ? <p class="hd-muted">Could not be read: {todayError}</p>
+        : <p class="hd-num">{n(notRecorded)}</p>}
+      <p class="hd-muted">Open records with no attendance yet today{recordedNote}. Not recorded is not absent.</p>
+    </a>
+    <a class="hd-tile" href="/portal/hr/ending#joining">
+      <p class="hd-k">Joining in 30 days</p>
+      {joinError
+        ? <p class="hd-muted">Could not be read: {joinError}</p>
+        : <p class="hd-num">{n(joiningSoon)}</p>}
+      <p class="hd-muted">People whose joining date is still ahead.</p>
+    </a>
+  </div>
+  {hasDueErrors && (
+    <div class="hd-flash err" role="alert" style="margin-top:10px;">
+      Part of the coming-due count could not be read, so it may be short: {dueErrors.join('; ')}.
+    </div>
+  )}
+
+  <p class="hd-sec">The register</p>
+  <a class="hd-tile" href="/portal/hr/people">
+    <p class="hd-k">Open records</p>
+    {headcountError
+      ? <p class="hd-muted">Could not be read: {headcountError}</p>
+      : <p class="hd-num">{n(headcount)}</p>}
+    <p class="hd-muted">Find anybody by name, employee code, title or department, and open their working record.</p>
+  </a>
+
+  <p class="hd-sec">Elsewhere in your workspace</p>
+  <div class="hd-card">
+    <div class="hd-row"><a href="/portal/tasks">Tasks</a><span class="hd-meta">Assign work to anybody in the organisation.</span></div>
+    <div class="hd-row"><a href="/portal/organization">Organisation</a><span class="hd-meta">Who reports to whom.</span></div>
+    {gate.decidesLeave && <div class="hd-row"><a href="/portal/approvals">Approvals</a><span class="hd-meta">Leave requests from the whole company, and anything routed to you.</span></div>}
+  </div>
+</HrDeskFrame>

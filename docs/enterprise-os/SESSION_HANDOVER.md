@@ -15,6 +15,11 @@ Last updated: 2026-12-25.
   `/admin/recruitment/tools`. All three read; nothing writes. The two tools pages share
   `src/components/admin/ToolBench.astro`.
 
+- HR desk (this pull request): HR staff get the HR system inside their own portal, without the admin
+  console. `/portal/hr` with People, Today and Coming due; the `hr_staff` role (`employee.manage` and
+  `leave.approve` only); a door on `/portal/employee` and a nav entry. Recruitment C1 is held as a local
+  commit on `feat/recruitment-stored` and resumes after this.
+
 ## How to resume
 
 1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C is next: the lines marked C.

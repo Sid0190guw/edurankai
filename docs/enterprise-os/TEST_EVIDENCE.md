@@ -32,3 +32,16 @@ failure that is also on `main` and is not caused by the change.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Orphan gate | Passes: every new module is used by a page. |
+
+## HR desk in the portal
+
+| Check | Result |
+|---|---|
+| `src/lib/workforce/hr-desk.test.ts` | 32 tests pass. Alert bands at 90/60/30/15/7/1 days and past dates first; the register filter clamps and never widens; `hr_staff` holds exactly `employee.manage` and `leave.approve` and no console, money, payroll or applicant key, and decides leave under its own `hr_staff` label but no withdrawal; `/admin` sends `hr_staff` to `/portal` while every other role keeps its destination; the workspace door and nav entry follow the desk's own gate; the gate refuses an internship, a closed, ambiguous or unreadable record; every statement the readers send names no sensitive column or table; a failed read is reported, never shown as empty. |
+| Readers against a real Postgres | Run once in an in-memory PGlite (not committed): register with search, escaped wildcard, code search, department and keyset cursor; one record with the manager resolved by account; today's counts, absences and nothing-recorded list; month attendance; leave lines without the reason; last working days; joiners; and the two column fallbacks. All passed. |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 299 files, 6,428 tests pass (before the one test added with the decision label, which passes on its own). |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
