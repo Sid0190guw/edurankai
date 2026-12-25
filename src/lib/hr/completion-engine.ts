@@ -421,6 +421,11 @@ export async function closeConcludedRecord(e: Engagement, userId: string | null)
       RETURNING employee_code`))[0];
   }
   if (!hit) return { ok: false, message: 'No open record matched, so nothing was changed. It may already be closed.' };
+  // Closed: an automatic HR desk grant on this record ends with it. Never throws.
+  {
+    const { recheckDeskGrant } = await import('@/lib/workforce/desk-role-grant');
+    await recheckDeskGrant(e.employeeId, { actorUserId: userId, surface: 'engagement completed', closed: true, reason: 'engagement completed' });
+  }
   await logAudit({
     userId, action: 'hr.completion.record_closed', entity: 'hr_employee', entityId: e.employeeId,
     diff: { closedOn: day, outcome: e.outcome || null, certificateSerial: e.certificateSerial || null },

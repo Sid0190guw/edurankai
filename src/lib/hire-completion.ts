@@ -48,6 +48,7 @@
 import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import type { DeskGrantResult } from '@/lib/workforce/desk-role-rule';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 function reasonOf(e: any): string {
@@ -742,6 +743,11 @@ export interface OnboardingResult {
   noAccount?: boolean;
   /** The audit row was written. A false here is reported to whoever pressed the button, never hidden. */
   audited?: boolean;
+  /**
+   * What finishing onboarding did about the HR desk role (src/lib/workforce/desk-role-rule.ts).
+   * Present only for 'complete'; null when the step itself could not run.
+   */
+  deskRole?: DeskGrantResult | null;
 }
 
 /**
@@ -816,6 +822,24 @@ export async function setOnboardingStatus(
       }
     }
 
+    // THE HR DESK ROLE, for People & Talent records that are not internships (approved 2026-12-26).
+    // Before the notification, so the person is told the desk is open only when it is. The rule and
+    // its sentences: src/lib/workforce/desk-role-rule.ts.
+    let deskRole: DeskGrantResult | null | undefined;
+    if (status === 'complete') {
+      try {
+        const { grantDeskRoleOnCompletion } = await import('@/lib/workforce/desk-role-grant');
+        deskRole = await grantDeskRoleOnCompletion({
+          employeeId: id, actorUserId: actor, surface: opts.surface ? String(opts.surface) : null,
+          inHrDepartment: opened ? opened.hrWorkbench : null,
+        });
+      } catch (e: any) {
+        logFail('setOnboardingStatus.deskRole', e);
+        deskRole = null;
+      }
+    }
+    const deskOpened = !!deskRole && deskRole.outcome === 'granted';
+
     // BOTH SETTLED STATES ARE TOLD TO THE PERSON IN THEM, not only the last one.
     //
     // 'verified' is a decision about somebody's bank, identity and emergency details that they
@@ -836,6 +860,7 @@ export async function setOnboardingStatus(
                 ? ' Your HR workbench is open'
                   + (opened.specialisation ? ', starting with ' + opened.specialisation : '') + '. Nobody has to assign it.'
                 : '')
+              + (deskOpened ? ' The HR desk is open to you too, at /portal/hr.' : '')
             : 'The people desk has read your bank, identity and emergency details and they are right. '
               + 'Anything still outstanding is on your onboarding checklist.',
           type: 'hire',
@@ -865,6 +890,7 @@ export async function setOnboardingStatus(
           employee: String(row.full_name || ''),
           opened: opened ? { hrWorkbench: opened.hrWorkbench, specialisation: opened.specialisation } : null,
           told,
+          deskRole: deskRole ? deskRole.outcome : (deskRole === null ? 'not-run' : undefined),
         },
       });
       audited = !!(a && (a as any).ok);
@@ -872,7 +898,7 @@ export async function setOnboardingStatus(
     } catch (e: any) {
       logFail('setOnboardingStatus.audit', e);
     }
-    return { ok: true, opened, told, noAccount, audited };
+    return { ok: true, opened, told, noAccount, audited, ...(deskRole !== undefined ? { deskRole } : {}) };
   } catch (e: any) {
     logFail('setOnboardingStatus', e);
     return { ok: false, error: 'The status was not changed: ' + reasonOf(e) };

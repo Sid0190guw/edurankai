@@ -62,6 +62,7 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { convertToInrPaise } from '@/lib/fx';
 import { logAudit } from '@/lib/audit';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 // -------------------------------------------------------------------------------------------------
 // CONSTANTS — every one declared ABOVE the functions that read it. `const` is not hoisted, and on
@@ -274,10 +275,17 @@ export function feeModelOf(accessType: AccessType, priceMinor: number, employees
  * changes WHO GETS A COURSE FREE, which is a policy decision with money attached, so it is reported
  * for a human rather than made in passing. Centralising it here is the mechanism half: when somebody
  * does decide, it is one function and every surface follows.
+ *
+ * THE HR DESK ROLE COUNTS AS THE APPLICANT ROLE HERE, on purpose (2026-12-26). hr_staff is given
+ * automatically to People & Talent hires when onboarding finishes, and every other hired employee
+ * still holds `applicant`. Counting hr_staff as "one of ours" would have made exactly those hires the
+ * only employees who see employee-only courses and get employee pricing, decided by a role switch
+ * nobody meant as a pricing decision. isPortalPerson() keeps them where every other hire is, so the
+ * switch changes nothing about courses. The decision above is still owed, and still one function.
  */
 export function treatedAsEmployee(user: PricedUser | null | undefined): boolean {
   const role = String(user?.role || '').trim();
-  return !!role && role !== 'applicant';
+  return !!role && !isPortalPerson(role);
 }
 
 /** Is this person inside the course's audience? The same rule as the five existing gates. */

@@ -12,6 +12,7 @@ import { convertToInrPaise } from '@/lib/fx';
 import { clientIp, overPublicFormLimit } from '@/lib/public-form-limit';
 import { normalizeFormFields, validateFormAnswers, validateFormForPublishing, type FormField } from '@/lib/forms/form-schema';
 import { decidePriorApplication, splitApplicantName } from '@/lib/forms/application-policy';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
@@ -101,7 +102,7 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 
   if (applicationLink) {
     const sessionUser = locals.user;
-    if (!sessionUser || sessionUser.role !== 'applicant') {
+    if (!sessionUser || !isPortalPerson(sessionUser.role)) {
       return json({
         ok: false,
         error: 'Sign in to your verified applicant account before submitting this application form.',
@@ -129,12 +130,16 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
 
     let account: any;
     try {
+      // The role is read and tested here rather than in the WHERE clause: comparing the enum column
+      // with a label the database has not been given yet (hr_staff, before "Create module tables")
+      // is an error, not a non-match, and would refuse every applicant along with it.
       account = rows(await db.execute(sql`
-        SELECT id, email, email_verified
+        SELECT id, email, email_verified, role::text AS role
         FROM users
-        WHERE id = ${sessionUser.id} AND role = 'applicant' AND is_active = true
+        WHERE id = ${sessionUser.id} AND is_active = true
         LIMIT 1
       `))[0];
+      if (account && !isPortalPerson(account.role)) account = undefined;
     } catch (error) {
       console.error('[forms/submit] applicant account validation failed:', error instanceof Error ? error.message : error);
       return json({ ok: false, error: 'We could not verify your account. Please retry.' }, 503);

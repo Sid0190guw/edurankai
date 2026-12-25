@@ -182,3 +182,23 @@ Adds `roles.edit` to `hr_staff`, by the owner's decision of 2026-12-25.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A signed-in `hr_staff` account publishing a real posting on the live site: that needs such an account. Anonymous requests are checked live after deploy. |
+
+## The HR desk role given at onboarding
+
+Approved by the owner on 2026-12-26 as a broadening of effective access, with the person's own portal pages kept open to the new role.
+
+| Check | Result |
+|---|---|
+| `src/lib/workforce/desk-role-rule.test.ts` | The rule asks, in order: is the record open, is it in People & Talent, is it an internship, is there an account, is the actor the account, what role does the account hold, is it active, is there a grant already. Any question that cannot be answered is `unknown` and grants nothing. Every outcome has its own sentence; the recheck ends a grant only on a definite verdict. |
+| `src/lib/workforce/desk-role-grant.test.ts` | The grant is one statement that changes the role only from `applicant`, only on an active account, only with no open grant, and records the grant in the same statement; it is audited as `user.role_change`. A read that fails or times out grants nothing. A missing table or a missing `hr_staff` label reads as not installed, not as an error. A grant that another request took first reads as raced. A recheck after a close, a transfer out of People & Talent or a change to an internship ends the grant and returns the role to `applicant` only when no other open record carries the desk. The daily sweep checks every open grant. The table definition matches `db/hr-desk-grants.sql`. |
+| `src/lib/auth/portal-person.test.ts` | `applicant` and `hr_staff` are the portal-person roles and neither opens the console. The person's own pages, the apply steps and the APIs behind them admit both. Interview scheduling, course announcements and the face check stay closed to `hr_staff`. Every statement that closes an employee record is followed by a desk recheck, and the daily cron runs the sweep. |
+| `src/lib/hr/onboarding-flash.test.ts` | The completion message says what happened to the role, including when it could not be worked out. |
+| The four files above | 71 tests pass. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 320 files, 6,918 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A real onboarding completed on the live site giving the role: that needs the owner to press Create module tables first (modules `hr-staff-role` and `hr-desk-grants`) and a People & Talent record at the Checked stage. Anonymous requests are checked live after deploy. |

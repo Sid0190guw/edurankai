@@ -240,7 +240,8 @@ async function syncOffboardEmployee(applicationId: string, reason: string, actor
     // register as having happened YESTERDAY. exit_date drives notice period and the full-and-final
     // settlement, so a day out here is money, not formatting.
     const offboardDate = civilToday();
-    await db.execute(sql`
+    const asRows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+    const closed = asRows(await db.execute(sql`
       UPDATE hr_employees SET
         is_active = false,
         exit_date = ${offboardDate},
@@ -248,7 +249,15 @@ async function syncOffboardEmployee(applicationId: string, reason: string, actor
         updated_at = NOW()
       WHERE application_id = ${applicationId}
         AND is_active = true
-    `);
+      RETURNING id::text AS id
+    `));
+    // Each record closed here ends any automatic HR desk grant on it. Never throws.
+    if (closed.length) {
+      const { recheckDeskGrant } = await import('@/lib/workforce/desk-role-grant');
+      for (const c of closed) {
+        await recheckDeskGrant(String(c.id), { actorUserId, surface: 'application ' + reason, closed: true, reason: 'application ' + reason });
+      }
+    }
     logEvent('info', 'hr.sync.employee_offboarded', { applicationId, reason });
     return { ok: true, action: 'offboarded' };
   } catch (err: any) {

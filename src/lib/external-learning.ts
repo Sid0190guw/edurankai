@@ -41,6 +41,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { ensureBatch } from '@/lib/ensure-once';
+import { treatedAsEmployee } from '@/lib/course-pricing';
 
 export const EXTERNAL_LEARNING_DDL = `
 CREATE TABLE IF NOT EXISTS xl_resources (
@@ -462,7 +463,7 @@ async function userFacts(userId: string, role: string): Promise<{ isEmployee: bo
     departmentId = e?.department_id ? String(e.department_id) : null;
   } catch { /* no employee record: not in any department */ }
   const m = rows(await db.execute(sql`SELECT path_id FROM xl_path_members WHERE user_id = ${userId}::uuid`)).map((r) => String(r.path_id));
-  return { isEmployee: role !== 'applicant', departmentId, memberOf: new Set(m) };
+  return { isEmployee: treatedAsEmployee({ role }), departmentId, memberOf: new Set(m) };
 }
 
 export interface LearnerPath { path: Path; items: (PathItem & { progress: Progress | null })[] }

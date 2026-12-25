@@ -48,6 +48,33 @@ exists in the database once the owner presses **Create module tables** at `/admi
 `db/hr-staff-role.sql` into the SQL editor. It is then given to a person on `/admin/users`, which is an
 audited role change. Adding the label changes nobody's access.
 
+**Given automatically at onboarding** (owner's decision of 2026-12-26). When onboarding is marked
+Complete for a record that is open, in People & Talent and not an internship, the linked account moves
+from `applicant` to `hr_staff` (`src/lib/workforce/desk-role-grant.ts`; the rule is
+`src/lib/workforce/desk-role-rule.ts`). Only `applicant` is ever moved: an account with any other role keeps
+it. It is never given by the person it is for, never re-given after somebody took it back by hand, and
+the role and its grant row are written in one statement (`hr_desk_role_grants`, module `hr-desk-grants`),
+so a database without the table or the label changes nothing. Every grant is audited as `user.role_change`.
+
+**Taken back** when that record closes (relieved, deactivated, separation completed, engagement
+completed, application withdrawn or rejected), leaves People & Talent, or becomes an internship: the
+paths that do those things recheck the grant after their own write, and the daily engagement-completion
+run checks every open grant. The account goes back to `applicant` only while it still reads `hr_staff`
+and no other open record carries the desk. A role given by hand has no grant row and is never removed.
+
+**The person's own portal stays theirs.** Pages that show only the signed-in person's own data redirected
+every role but `applicant` to `/admin`, which sends `hr_staff` back to `/portal`. They now ask
+`isPortalPerson()` (`src/lib/auth/portal-person.ts`: `applicant` and the roles `/admin` sends to the
+portal): their application, profile edit, requests, fee-waiver and Visvambhara threads, study abroad,
+Visvambhara, waivers and wallet, the apply steps and recruitment-link forms, and the four endpoints behind
+them. Course audience and pricing treat `hr_staff` as they treat every other hired person.
+
+**Not given by not being an applicant.** Three checks admitted every role except `applicant` and so let
+`hr_staff` in by accident: scheduling an interview (`/api/interviews/schedule`, which reads the
+candidate's name and email), posting a course announcement (`/api/discuss/thread`) and the ID-card face
+check button (its endpoint already refused). All three now refuse `hr_staff`; the ten older roles keep
+what they had.
+
 ## What a position opens, and when
 
 The trigger is onboarding marked complete, the step the people team already takes for every joiner on
@@ -65,9 +92,10 @@ Which listing counts as an HR specialisation is the mapping in `src/lib/recruitm
 adds them. The record's own department decides first, so somebody hired through an HR listing and later
 moved out of People & Talent no longer gets the workbench.
 
-What it does not open, for anyone: the HR desk, the admin console, live employee or applicant records,
-pay, bank or identity details. The HR desk stays a per-person grant by the owner (`hr_staff` on
-`/admin/users`), because it reads live records.
+What the workbench does not open, for anyone: the admin console, live employee or applicant records,
+pay, bank or identity details. The HR desk (`hr_staff`) is a separate grant: given automatically at
+onboarding to People & Talent records that are not internships (see the `hr_staff` section), and by the
+owner on `/admin/users` to anybody else.
 
 Access change, as the three-layer rule asks: **current** behaviour is that a person hired into HR gets
 only their own workspace; **proposed** behaviour is that, once onboarding is complete, they also get the
@@ -78,3 +106,19 @@ anybody assigning a role, and no confidential record becomes reachable.
 
 Every new surface that writes will ask for edit (or a named permission) on the write itself, and will
 record an audit row before reporting success.
+
+### Access change: the HR desk role at onboarding (2026-12-26)
+
+**Current:** a People & Talent hire keeps `applicant` after onboarding and reaches the HR desk only if the
+owner gives `hr_staff` by hand. `hr_staff` accounts lose their own application, requests, wallet and the
+apply steps (each redirected them to `/admin` and back), and can schedule interviews and post course
+announcements. **Proposed (built):** onboarding Complete on an open, non-intern People & Talent record
+moves `applicant` to `hr_staff` and records it; the grant ends with the record; `hr_staff` keeps the
+person's own portal pages and loses interview scheduling and announcements. **Affected:** People & Talent
+hires who are not interns, from their next completed onboarding (nobody is moved retroactively), and any
+account already holding `hr_staff` by hand. **Business impact:** the people team gets the HR desk without
+the owner assigning roles one by one; nobody gains applicant data or the console. Side effects of holding
+`hr_staff` rather than `applicant`: a second sign-in step at every password sign-in (the existing staff
+posture for anyone with a face on file), the header and footer link to the portal, and the account is
+listed among internal accounts on admin pickers (users list, interview panel, mail group "add all").
+

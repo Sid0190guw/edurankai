@@ -7,6 +7,7 @@ import { previewCoupon, recordRedemption, releaseRedemption, attachApplication }
 import { materialiseFromIntent } from '@/lib/fee-waiver';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -25,7 +26,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   // applicant" (applicant's grant list is empty, which is the whole point of it), and granting any key
   // to make this pass would open coupon redemption to staff. So the role comparison stays a role
   // comparison. See src/lib/auth/permissions.ts, where `applicant: []` carries the same reasoning.
-  if (user.role !== 'applicant') return json({ ok: false, error: 'forbidden' }, 403);
+  if (!isPortalPerson(user.role)) return json({ ok: false, error: 'forbidden' }, 403);
   let body: any = {};
   try { body = await request.json(); } catch { return json({ ok: false, error: 'invalid JSON' }, 400); }
   const code = (body.code || '').toString().trim();

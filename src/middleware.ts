@@ -36,6 +36,7 @@ import { logEvent } from '@/lib/logger';
 // array and a type import — it opens no database connection and pulls no page code into the
 // middleware bundle; everything that touches the database in it is behind a dynamic import.
 import { adminBounceFor } from '@/lib/workforce/landing';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 // The application gate. DB-free by construction — see the note at the call site, and the header of
 // src/lib/talent/gate-pass.ts, for why this is not imported from src/lib/talent/gateway.ts.
 import { applyGate, GATE_COOKIE, OPEN_TTL_MINUTES } from '@/lib/talent/gate-pass';
@@ -609,8 +610,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
   setSessionCookie(context.cookies, token, result.session.expiresAt);
   // Public pages come from the CDN as their signed-out render, so the shared header reads this
   // to show "My Applications" / "Admin" instead of "Sign in". It carries no identity, only which
-  // of the two links to show.
-  setSignedInHint(context.cookies, result.user.role === 'applicant' ? 'a' : 's', result.session.expiresAt);
+  // of the two links to show. The HR desk role gets the portal one: /admin sends it back to /portal.
+  setSignedInHint(context.cookies, isPortalPerson(result.user.role) ? 'a' : 's', result.session.expiresAt);
   context.locals.user = result.user;
 
   // Belt-and-braces auto-promote: any applicant who is still on
@@ -774,7 +775,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (faceState === 'absent') {
       // For applicants, route them through the portal-styled face-setup
       // page so the back-link goes back to /portal. Staff use /enroll-face.
-      const target = result.user.role === 'applicant'
+      // The HR desk role lives in the portal too, so it takes the portal page.
+      const target = isPortalPerson(result.user.role)
         ? '/portal/face-setup?next=' + encodeURIComponent(path)
         : '/enroll-face';
       return new Response(null, {

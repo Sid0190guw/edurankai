@@ -2,6 +2,7 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { isPortalPerson } from '@/lib/auth/portal-person';
 
 // EXAMINED AND DELIBERATELY NOT CONVERTED. There is no capability whose holders equal the population
 // this route admits today, and every candidate key removes somebody:
@@ -23,9 +24,16 @@ import { sql } from 'drizzle-orm';
 // to the same ten non-applicant roles, added to the Permission union and BUILTIN_PERMISSIONS first
 // and verified, after which this line becomes can(user, 'interviews.schedule') with no change in who
 // may call it. Reads applications (name, email, role title) and writes interview_rounds.
+//
+// hr_staff IS NOT ONE OF THE TEN, and it got in by accident. The test above was written before the HR
+// desk role existed and admitted every role that is not `applicant`, so hr_staff — a role made for the
+// HR desk, which reads work facts and never applicant data — could schedule an interview and read the
+// candidate's name and email. Now that the role is given automatically to People & Talent hires,
+// that would have handed the applicant pipeline to every one of them. isPortalPerson() is false for
+// exactly the ten roles listed above, so they keep this and hr_staff does not.
 export const POST: APIRoute = async ({ request, locals }) => {
   const user = locals.user;
-  if (!user || user.role === 'applicant') {
+  if (!user || isPortalPerson(user.role)) {
     return new Response(JSON.stringify({ ok: false }), { status: 401, headers: { 'Content-Type': 'application/json' } });
   }
 

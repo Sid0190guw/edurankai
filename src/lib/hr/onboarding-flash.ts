@@ -7,10 +7,13 @@
 //   - whether the person was told (a record with no linked account has nobody to tell, and a
 //     notification that could not be written has told nobody);
 //   - what finishing opened (the HR workbench, for People & Talent);
+//   - what happened to the HR desk role (given, kept, or why not);
 //   - whether the audit row was written.
 //
-// Pure: no database, no import that opens one. The type import below is erased at build time.
+// Pure: no database, no import that opens one. The type import below is erased at build time, and
+// desk-role-rule.ts is pure by its own contract.
 import type { OnboardingResult } from '@/lib/hire-completion';
+import { deskGrantSentence } from '@/lib/workforce/desk-role-rule';
 
 /**
  * The sentence for one onboarding write.
@@ -32,5 +35,18 @@ export function onboardingChangeSentence(newStatus: string, newLabel: string, r:
     : r.noAccount ? ' Nobody has been told: no account is linked to this record yet, so tell them yourself.'
     : ' The notification to them could not be written, so tell them yourself.';
   const audit = r.audited === false ? ' The audit row could not be written; the failure is in the server log.' : '';
-  return 'Onboarding is now ' + newLabel.toLowerCase() + '.' + told + opened + audit;
+  return 'Onboarding is now ' + newLabel.toLowerCase() + '.' + told + opened + deskSentence(newStatus, r) + audit;
+}
+
+/** The HR desk role part, said only for 'complete' and only when there is something to say. */
+function deskSentence(newStatus: string, r: OnboardingResult): string {
+  if (newStatus !== 'complete' || r.deskRole === undefined) return '';
+  if (r.deskRole === null) {
+    return ' Whether the HR desk role applies could not be worked out just now, so their role was not changed.';
+  }
+  const words = deskGrantSentence(r.deskRole.outcome, { role: r.deskRole.accountRole, error: r.deskRole.error });
+  const audit = r.deskRole.outcome === 'granted' && r.deskRole.audited === false
+    ? ' The audit row for the role change could not be written; the failure is in the server log.'
+    : '';
+  return (words ? ' ' + words : '') + audit;
 }
