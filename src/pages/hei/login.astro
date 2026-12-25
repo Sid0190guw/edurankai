@@ -5,12 +5,12 @@ import { users } from '@/lib/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
-import { codeBoxLabel, codeBoxNote } from '@/lib/auth/second-step-copy';
+import { codeBoxLabel, codeBoxNote, codesLeftForDisplay, showCodeBox } from '@/lib/auth/second-step-copy';
 import { findUserByLoginIdentifier, verifyPasswordForLogin } from '@/lib/auth/handle';
 import {
   isSecondStepRequired, availableSecondFactors, startPendingChallenge,
   resolvePendingChallenge, verifySecondFactor, dropPendingChallenge,
-  pendingCookieName, verifyFaceSecondFactor, canCompleteSecondStep,
+  pendingCookieName, verifyFaceSecondFactor, canCompleteSecondStep, hasRecoveryCodesLeft,
   passwordAttemptsBlocked, recordFailedPassword, clearPasswordAttempts,
   PASSWORD_THROTTLED_MESSAGE,
   PENDING_TTL_SECONDS, PENDING_COOKIE_SECURE,
@@ -55,6 +55,8 @@ let requireSecondStep = false;
 let pendingUserName = '';
 let offerFace = false;
 let offerCode = false;
+// Unused recovery codes remain. Drawing only; true unless a read says otherwise.
+let codesLeft = true;
 
 // The half-finished sign-in is named by an opaque server-minted token, not by a
 // user id the client can set.
@@ -172,6 +174,9 @@ if (pendingToken) {
       const methods = await availableSecondFactors(pending.userId);
       offerFace = methods.indexOf('face') >= 0;
       offerCode = methods.indexOf('totp') >= 0;
+      // Whether the code box could take anything at all: with no authenticator and no recovery codes it
+      // is not drawn (src/lib/auth/second-step-copy.ts). Drawing only; the server checks every code.
+      codesLeft = offerCode ? true : await codesLeftForDisplay(() => hasRecoveryCodesLeft(pending.userId), 'hei/login codesLeft');
     } else {
       clearPendingCookies(Astro.cookies);
       pendingToken = '';
@@ -188,6 +193,10 @@ if (pendingToken) {
 // The enrolled descriptor is never sent to the browser; the server compares.
 const showCamera = requireSecondStep && offerFace;
 const showPasswordForm = !requireSecondStep;
+
+// What the second step's code box says, and whether it is drawn. Declared here, after every
+// assignment above, because the template reads it.
+const codeFacts = { offerCode, offerFace, codesLeft, securityPath: '/portal/security' };
 ---
 <HeiShell title="Institution sign in | HEI" description="Sign in to your institution portal">
   <style>
@@ -253,17 +262,21 @@ const showPasswordForm = !requireSecondStep;
       </div>
     )}
 
-    {requireSecondStep && (
+    {requireSecondStep && showCodeBox(codeFacts) && (
       <form method="POST" class="bg-white border border-ink/10 rounded-2xl p-7 flex flex-col gap-5" style="margin-top:16px;">
         <input type="hidden" name="action" value="second_factor"/>
         <input type="hidden" name="method" value="totp"/>
         <div>
-          <label class="block text-[0.7rem] font-bold uppercase tracking-wider text-ink-soft mb-2">{codeBoxLabel({ offerCode, offerFace })}</label>
+          <label class="block text-[0.7rem] font-bold uppercase tracking-wider text-ink-soft mb-2">{codeBoxLabel(codeFacts)}</label>
           <input type="text" name="code" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="one-time-code" maxlength="16" required style="min-height:48px;text-align:center;letter-spacing:0.18em;font-size:18px;" class="w-full px-4 py-3 border border-ink/15 rounded-lg outline-none focus:border-burn bg-cream-2" />
         </div>
         <button type="submit" style="min-height:48px;" class="bg-burn hover:bg-burn/90 text-white font-semibold py-3 px-6 rounded-lg text-[0.95rem]">Verify</button>
-        <p class="text-[0.75rem] text-ink-soft text-center">{codeBoxNote({ offerCode, offerFace })}</p>
+        <p class="text-[0.75rem] text-ink-soft text-center">{codeBoxNote(codeFacts)}</p>
       </form>
+    )}
+
+    {requireSecondStep && !showCodeBox(codeFacts) && (
+      <p class="text-[0.75rem] text-ink-soft text-center" style="margin-top:16px;">{codeBoxNote(codeFacts)}</p>
     )}
 
     {requireSecondStep && (
@@ -327,20 +340,39 @@ const showPasswordForm = !requireSecondStep;
         setStatus('Position your face in the oval');
       }
 
-      // SEVERAL FRAMES, AND A LITTLE MORE FORGIVING THAN THE LIBRARY DEFAULT (0.5). One dim or blurred
-      // frame used to be enough to say "No face detected" with a face plainly in the oval. This only
-      // finds the face; whether it is the right face is still decided on the server from the
-      // descriptor, against the same threshold as before.
-      async function findFace(el) {
+      // THE PERSON CAN CHANGE THEIR MIND WHILE THE CAMERA LOOKS. Submitting any other form on this
+      // page (a code, "Use a different account", "Use password instead") or leaving it stops the search,
+      // so a face found a moment later cannot post over the choice they made. The search below looks at
+      // up to six frames, so it is no longer over in one detector pass.
+      var stopped = false;
+      function isStopped() { return stopped; }
+      document.addEventListener('submit', function (ev) { if (ev.target !== form) stopped = true; }, true);
+      window.addEventListener('pagehide', function () { stopped = true; });
+
+      // SEVERAL FRAMES, AND THE CLEAREST ONE. A frame the library is confident about (0.5, its default
+      // and all this page used to accept) is sent at once. Otherwise up to six frames are looked at,
+      // 250 ms apart, and the clearest face scoring at least 0.4 is sent after the last one: a single
+      // dim or blurred frame used to be enough to say "No face detected" with a face plainly in the
+      // oval. This only finds the face; whether it is the right face is still decided on the server
+      // from the descriptor, against the same threshold as before. A detection without a numeric score
+      // is sent at once, exactly as before.
+      async function findFace(el, stop) {
         var opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
+        var best = null;
+        var bestScore = 0;
         var tries = 6;
         while (tries) {
+          if (stop()) return null;
           tries -= 1;
           var d = await faceapi.detectSingleFace(el, opts).withFaceLandmarks(true).withFaceDescriptor();
-          if (d) return d;
+          if (d) {
+            var s = d.detection ? d.detection.score : undefined;
+            if (typeof s !== 'number' || Math.min(s, 0.5) === 0.5) return d;
+            if (Math.max(s, bestScore) === s && s !== bestScore) { best = d; bestScore = s; }
+          }
           if (tries) await new Promise(function (r) { setTimeout(r, 250); });
         }
-        return null;
+        return stop() ? null : best;
       }
 
       async function capture() {
@@ -349,7 +381,9 @@ const showPasswordForm = !requireSecondStep;
         verifyBtn.textContent = 'Checking...';
         setStatus('Scanning...');
         try {
-          var det = await findFace(video);
+          var det = await findFace(video, isStopped);
+          // They chose something else while the camera looked; that choice stands.
+          if (isStopped()) return;
           if (!det) {
             setStatus('No face found. Face a light, fill the oval and try again.');
             verifyBtn.disabled = false;
