@@ -3,8 +3,10 @@
 // WHY THIS EXISTS. People who work in HR asked for the HR system in their own dashboard, without being
 // handed the admin console. The console is the wrong tool for them: admin.access opens the applicant
 // pipeline, offers, refunds, payroll and every section in ROLE_SECTIONS. So the `hr_staff` role holds
-// `employee.manage` and `leave.approve` and nothing else (src/lib/auth/permissions.ts), and this module
-// is the desk those two keys open at /portal/hr:
+// `employee.manage` and `leave.approve` (src/lib/auth/permissions.ts), and this module is the desk those
+// two keys open at /portal/hr. Two later grants add one desk each, behind their own key: job postings
+// (`roles.edit`, /portal/hr/postings, 2026-12-25) and offer letters for candidates at the offer stage
+// (`offers.edit`, /portal/hr/offers, 2026-12-26; src/lib/hr/offer-desk.ts):
 //
 //   /portal/hr             the desk: what needs HR today, in counts, each a door to the page behind it
 //   /portal/hr/people      the register — find anybody, by name, code, title or department

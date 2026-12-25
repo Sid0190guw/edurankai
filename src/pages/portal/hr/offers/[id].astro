@@ -1,0 +1,413 @@
+---
+// /portal/hr/offers/[id] — ONE CANDIDATE'S OFFER LETTER, ON THE HR DESK.
+//
+// The same letter as /admin/applications/[id]/offer-letter, for people who work in HR without the admin
+// console. Both pages run src/lib/hr/offer-actions.ts, so a letter is written, issued, corrected,
+// emailed and withdrawn the same way from either, with the same messages and the same audit rows; the
+// desk's rows say they came from the desk.
+//
+// THE GATE, in this order, every request:
+//   requireHrDesk()       employee.manage, and not an internship or closed record of the viewer's own;
+//   offers.edit           through can(); hr_staff holds it since the owner's decision of 2026-12-26;
+//   deskCaseRefusal()     the application is at the offer stage and is not the viewer's own;
+//   runDeskOfferAction()  asks all of that again on a POST, then refuses extending an offer and any
+//                         address other than the candidate's own, BEFORE the shared handler runs.
+//
+// WHAT IS SHOWN is what writing the letter needs: the candidate's name, address, phone and city, the
+// role and its terms, and the pay line, which offerCompensationFor() keeps unpaid for every internship
+// and apprenticeship but the one the allowlist names. Nothing else from the application is read.
+//
+// The letter itself opens at /portal/offer/<token>, which lets the desk read it (never sign it) on the
+// same rules.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import RichMessageComposer from '@/components/admin/RichMessageComposer.astro';
+import { LETTER_TOKENS } from '@/lib/hr/letter-mail';
+import { can } from '@/lib/auth/permissions';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { loadOfferCase, offerFormModel, type OfferCase } from '@/lib/hr/offer-actions';
+import { runDeskOfferAction } from '@/lib/hr/offer-desk';
+import { deskCaseRefusal, deskLetterAddress } from '@/lib/hr/offer-desk-rule';
+
+const user = Astro.locals.user as any;
+// Lower-cased once, so the same id in either case is one page.
+const id = String(Astro.params.id || '').trim().toLowerCase();
+const PAGE = '/portal/hr/offers/' + id;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+if (gate.ok && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return Astro.redirect('/portal/hr/offers');
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const mayOffer = gate.ok && can(user, 'offers.edit');
+const actor = { id: String(user?.id || ''), name: user?.name ?? null, email: user?.email ?? null };
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/offers/[id]] compose', why(e));
+}
+
+let loadError = '';
+let loaded: OfferCase | null = null;
+if (mayOffer) {
+  try {
+    loaded = await loadOfferCase(id);
+  } catch (e: any) {
+    loadError = why(e);
+    console.error('[portal/hr/offers/[id]] load', loadError);
+  }
+}
+const caseRefusal = mayOffer && !loadError
+  ? deskCaseRefusal({ app: loaded ? loaded.app : null, offer: loaded ? loaded.existingOffer : null, actor })
+  : null;
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : !mayOffer
+    ? { title: 'Offer letters need the offer permission', reason: 'Writing and sending offer letters needs offers.edit, which your role does not hold. Ask whoever administers roles if this is part of your work.' }
+    : loadError
+      ? { title: 'This offer could not be read', reason: 'The application or its letter did not load (' + loadError + '). Nothing has changed; reload in a minute.' }
+      : caseRefusal;
+
+let errorMsg = '';
+let successMsg = '';
+let letterSendRemoved: { kind: string; name: string; reason: string }[] = [];
+let existingOffer: any = loaded ? loaded.existingOffer : null;
+
+if (!refusal && loaded && Astro.request.method === 'POST') {
+  const fd = await Astro.request.formData();
+  const out = await runDeskOfferAction({
+    fd, applicationId: id, app: loaded.app, payRole: loaded.payRole, existingOffer, actor,
+    mayIssueOffer: can(user, 'offers.edit'),
+  });
+  errorMsg = out.errorMsg;
+  successMsg = out.successMsg;
+  letterSendRemoved = out.letterSendRemoved;
+  existingOffer = out.offer;
+}
+
+// The letter is signed by the person issuing it unless they write somebody else in: their name, and
+// the title on their own employee record when they have one. Never a title nobody holds.
+const own = gate.ok ? gate.workspace : null;
+const m = !refusal && loaded
+  ? offerFormModel({
+      applicationId: id, app: loaded.app, payRole: loaded.payRole, currentOffer: existingOffer,
+      signatory: {
+        name: String((own && own.fullName) || user?.name || '').trim(),
+        title: String((own && own.designation) || '').trim(),
+      },
+    })
+  : null;
+const address = loaded ? deskLetterAddress(loaded.app, existingOffer) : '';
+const offer: any = m ? m.currentOffer : null;
+const d: any = m ? m.defaults : {};
+const clockColour = m ? m.clockTone : 'inherit';
+const letterIsDraft = !!offer && offer.status === 'draft';
+const pillTone = !m ? 'hd-pill'
+  : m.isSigned ? 'hd-pill'
+  : (m.isWithdrawn || m.isDeclined || m.clock.state === 'expired' || m.clock.state === 'overdue') ? 'hd-pill red'
+  : m.clock.state === 'due_soon' ? 'hd-pill hot'
+  : 'hd-pill';
+const EMPLOYMENT_TYPES = ['Internship', 'Apprenticeship', 'Full-Time', 'Contract', 'Part-Time'];
+---
+<HrDeskFrame title="Offer letter" active="offers" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted"><a href="/portal/hr/offers">All candidates at the offer stage</a></p>
+
+  {errorMsg && <div class="hd-flash err" role="alert" style="margin-top:12px;">{errorMsg}</div>}
+  {successMsg && <div class="hd-flash note" role="status" style="margin-top:12px;">{successMsg}</div>}
+  {letterSendRemoved.length > 0 && (
+    <div class="hd-flash note" role="status">
+      Some markup was removed from the covering message before sending, so the emailed copy is not
+      byte-identical to what you wrote: {letterSendRemoved.map((x) => x.name).join(', ')}.
+    </div>
+  )}
+
+  {m && (
+    <div class="hd-offer">
+      <p class="hd-sec">{m.shortId}</p>
+      <div class="hd-card">
+        <p style="font-size:17px;font-weight:700;margin:0;">{m.fullName || 'Unnamed candidate'}</p>
+        <p class="hd-meta" style="margin:4px 0 0;">{loaded && loaded.app.roleTitleSnapshot}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+          <span class={pillTone}>{m.letterStatusLabel}</span>
+          <span class="hd-pill">Application: {m.stageLabel}</span>
+        </div>
+        {offer ? (
+          <Fragment>
+            <p class="hd-meta" style="margin:10px 0 0;">Ref {offer.refNumber}, integrity {offer.integrityHash}</p>
+            <p
+              style={'font-size:13px;line-height:1.5;margin:8px 0 0;color:' + clockColour + ';'}
+              data-offer-clock
+              data-deadline={m.clock.responseDeadline || ''}
+              data-expiry={m.clock.expiryDate || ''}
+              data-state={m.clock.state}
+            >{m.clock.sentence}</p>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;">
+              <a class="hd-btn quiet" href={'/portal/offer/' + offer.token} target="_blank" rel="noopener">{letterIsDraft ? 'Read the draft' : 'Open and print the letter'}</a>
+              <a class="hd-btn quiet" href={'/offer/verify/' + offer.token} target="_blank" rel="noopener">Public verify</a>
+            </div>
+          </Fragment>
+        ) : (
+          <p class="hd-muted" style="margin-top:10px;">No letter yet. Fill the form below and send it, or save it as a draft first.</p>
+        )}
+      </div>
+
+      {offer && offer.status !== 'draft' && (
+        <details class="hd-card">
+          <summary style="cursor:pointer;font-weight:600;font-size:14px;">Email this offer to the candidate</summary>
+          <form method="POST" style="margin-top:10px;">
+            <input type="hidden" name="action" value="email_offer" />
+            <div class="of-f">
+              <label for="offerSendTo">Sent to the address on the letter</label>
+              <input class="hd-input" id="offerSendTo" name="recipientEmail" type="email" value={offer.candidateEmail || ''} readonly />
+            </div>
+            <div style="margin-top:10px;">
+              <RichMessageComposer
+                id="offer-note"
+                name="noteHtml"
+                label="Your message"
+                hint="Written above the link. Leave it empty and a plain covering note is used instead."
+                tokens={LETTER_TOKENS}
+                value={'<p>Dear {{name}},</p><p>We are glad to offer you the role of {{role}}. Your offer letter is linked below &mdash; please read it in full and sign it there.</p>'}
+              />
+            </div>
+            <button class="hd-btn" type="submit" style="margin-top:10px;">Send the offer by email</button>
+            <p class="hd-muted" style="margin-top:8px;">The message links to the signable copy. Nothing is attached, so there is no second version of the letter in circulation.</p>
+          </form>
+        </details>
+      )}
+
+      {offer && m.clock.canRevoke && (
+        <details class="hd-card hd-warn">
+          <summary style="cursor:pointer;font-weight:600;font-size:14px;">{m.clock.revokeIsRescission ? 'Revoke this signed offer' : 'Revoke this offer letter'}</summary>
+          <p class="hd-muted" style="margin-top:8px;">
+            {m.clock.revokeIsRescission
+              ? 'The candidate has already signed. Revoking now withdraws an offer they have accepted and may have acted on, so the reason below is the record of why.'
+              : 'The candidate is told immediately, with the reason you give. The application stage is not changed, and a corrected letter can still be issued from the form below.'}
+          </p>
+          <form method="POST" style="margin-top:8px;">
+            <input type="hidden" name="action" value="withdraw" />
+            <textarea class="hd-input" name="reason" required rows="2" maxlength="500" placeholder="Why is this being revoked? The candidate sees this." style="width:100%;"></textarea>
+            <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;font-size:13px;line-height:1.45;">
+              <input type="checkbox" name="ack" required style="margin-top:3px;" />
+              <span>{m.clock.revokeIsRescission
+                ? 'I understand this withdraws an offer the candidate has already signed, and that they are notified now with the reason above.'
+                : 'I understand the candidate is notified now, with the reason above.'}</span>
+            </label>
+            <button class="hd-btn" type="submit" style="margin-top:8px;background:#a33;border-color:#a33;">Revoke and notify the candidate</button>
+          </form>
+        </details>
+      )}
+
+      <form method="POST">
+        <input type="hidden" name="action" value="generate" />
+
+        <p class="hd-sec">Candidate</p>
+        <div class="hd-card of-grid">
+          <div class="of-f"><label for="ofName">Name *</label><input class="hd-input" id="ofName" type="text" name="candidateName" required value={d.candidateName} /></div>
+          <div class="of-f">
+            <label for="ofEmail">Email</label>
+            <input class="hd-input" id="ofEmail" type="email" name="candidateEmail" required value={address} readonly />
+            <p class="hd-meta" style="margin-top:4px;">The candidate's own address. A different one is set in the admin console.</p>
+          </div>
+          <div class="of-f"><label for="ofPhone">Phone</label><input class="hd-input" id="ofPhone" type="text" name="candidatePhone" value={d.candidatePhone} /></div>
+          <div class="of-f"><label for="ofCity">City</label><input class="hd-input" id="ofCity" type="text" name="candidateCity" value={d.candidateCity} /></div>
+        </div>
+
+        <p class="hd-sec">Role and terms</p>
+        <div class="hd-card of-grid">
+          <div class="of-f"><label for="ofRole">Role *</label><input class="hd-input" id="ofRole" type="text" name="roleTitle" required value={d.roleTitle} /></div>
+          <div class="of-f"><label for="ofDept">Department</label><input class="hd-input" id="ofDept" type="text" name="department" value={d.department} /></div>
+          <div class="of-f">
+            <label for="ofType">Employment type</label>
+            <select class="hd-select" id="ofType" name="employmentType">
+              {EMPLOYMENT_TYPES.map((t) => <option value={t} selected={d.employmentType === t}>{t}</option>)}
+            </select>
+          </div>
+          <div class="of-f">
+            <label for="ofMode">Work mode</label>
+            <select class="hd-select" id="ofMode" name="workMode">
+              {m.offerWorkModes.map((w) => <option value={w} selected={d.workMode === w}>{w}</option>)}
+            </select>
+            <p class="hd-meta" style="margin-top:4px;">{m.offerWorkModeNote}</p>
+          </div>
+          <div class="of-f">
+            <label for="ofDuration">Duration</label>
+            <input class="hd-input" id="ofDuration" type="text" name="duration" list="offerDurations" value={d.duration} />
+            <datalist id="offerDurations"><option value="3 Months"></option><option value="6 Months"></option><option value="12 Months"></option></datalist>
+          </div>
+          <div class="of-f">
+            <label for="ofHours">Hours</label>
+            <input class="hd-input" id="ofHours" type="text" name="hoursCommitment" value={d.hoursCommitment} />
+            <p class="hd-meta" style="margin-top:4px;">Internships are 6 hours a day unless you write something else, for example "4 hours a day, 5 days a week". The letter works out the programme total from this and the duration.</p>
+          </div>
+          <div class="of-f of-wide">
+            <label for="compInput">Compensation</label>
+            <input class="hd-input" type="text" id="compInput" name="compensation" value={d.compensation} />
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+              <button type="button" class="hd-pill comp-preset" data-comp="Unpaid during the internship. USD 1,000 on conversion to full-time upon successful completion of the project and meeting the eligibility criteria.">Product intern</button>
+              <button type="button" class="hd-pill comp-preset" data-comp="Unpaid during the internship. A one-time reward of USD 550 on successful completion of the internship and meeting the eligibility criteria.">Other intern (unpaid)</button>
+              <button type="button" class="hd-pill comp-preset" data-comp="Market-leading, top-competitive compensation (finalised at offer).">Full-time / contract / freelance</button>
+            </div>
+            <p class="hd-meta" style="margin-top:6px;">Quick-fill the standard compensation language, then edit if needed. Working hours are a separate field. Whatever is written here, an internship or apprenticeship letter states it as unpaid unless the role is the one paid internship.</p>
+          </div>
+          <div class="of-f"><label for="ofReports">Reporting to</label><input class="hd-input" id="ofReports" type="text" name="reportingTo" value={d.reportingTo} placeholder="Head of AI / Founder" /></div>
+        </div>
+
+        <p class="hd-sec">Dates</p>
+        <div class="hd-card of-grid">
+          <div class="of-f"><label for="ofDate">Offer date</label><input class="hd-input" id="ofDate" type="date" name="offerDate" value={d.offerDate} /></div>
+          <div class="of-f"><label for="ofJoin">Joining date</label><input class="hd-input" id="ofJoin" type="date" name="joiningDate" value={d.joiningDate} /></div>
+          <div class="of-f"><label for="ofReply">Response deadline</label><input class="hd-input" id="ofReply" type="date" name="responseDeadline" value={d.responseDeadline} /></div>
+          <div class="of-f"><label for="ofExpiry">Offer expiry</label><input class="hd-input" id="ofExpiry" type="date" name="expiryDate" value={d.expiryDate} /></div>
+        </div>
+
+        <p class="hd-sec">Signatory</p>
+        <div class="hd-card of-grid">
+          <div class="of-f"><label for="ofSigner">Name *</label><input class="hd-input" id="ofSigner" type="text" name="signatoryName" required value={d.signatoryName} /></div>
+          <div class="of-f"><label for="ofSignerTitle">Title</label><input class="hd-input" id="ofSignerTitle" type="text" name="signatoryTitle" value={d.signatoryTitle} /></div>
+          <div class="of-f"><label for="ofRef">Ref number</label><input class="hd-input" id="ofRef" type="text" name="refNumber" value={m.refNum} /></div>
+          <div class="of-f of-wide"><label for="ofNote">Custom note (optional)</label><textarea class="hd-input" id="ofNote" name="customNote" rows="3">{d.customNote || ''}</textarea></div>
+          <div class="of-f of-wide">
+            <label style="display:flex;gap:8px;align-items:flex-start;text-transform:none;letter-spacing:0;font-size:13px;font-weight:400;color:#1a1510;">
+              <input type="checkbox" name="includeFounderRemark" value="1" checked={d.includeFounderRemark === true} style="margin-top:3px;" />
+              <span>Include the Founder's wellbeing remark (the note on daily fitness, meditation and scripture). Off by default; tick only for candidates you know would welcome it.</span>
+            </label>
+          </div>
+        </div>
+
+        <details class="hd-card">
+          <summary style="cursor:pointer;font-weight:600;font-size:14px;">The message that goes with it</summary>
+          <p class="hd-muted" style="margin:8px 0 10px;">
+            Sent with the offer letter when it is issued. Nothing is emailed on a draft save, or when you update a
+            letter that has already gone out. The letter itself is not attached: the candidate opens the signable
+            copy on the site, which is the version that can be signed.
+          </p>
+          <RichMessageComposer
+            id="offer-issue-note"
+            name="noteHtml"
+            label="Covering message"
+            hint="Type it, or paste formatted text or HTML - the candidate sees normal formatted text, not tags."
+            tokens={LETTER_TOKENS}
+            value={m.offerNoteDefault}
+          />
+        </details>
+
+        {offer && offer.status !== 'draft' && (
+          <div class="hd-card hd-warn">
+            <p style="font-weight:600;margin:0 0 4px;">What changed</p>
+            <p class="hd-muted" style="margin-bottom:8px;">This offer has already been sent. Any update is kept with the letter together with this note.</p>
+            <textarea class="hd-input" name="editNote" rows="2" maxlength="1000" placeholder="e.g. Corrected the joining date to 1 December after the candidate asked." style="width:100%;"></textarea>
+            {m.onEarlierTerms && !m.isSigned && <p class="hd-meta" style="margin-top:6px;">This letter was issued on the earlier terms and hours. Saving it moves it to the current ones, and the candidate is notified.</p>}
+            {m.isSigned && (
+              <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;font-size:13px;line-height:1.45;">
+                <input type="checkbox" name="reissueSigned" value="1" style="margin-top:3px;" />
+                <span>Reissue for a new signature. The signed copy is kept, its signature is cleared, and the candidate is asked to sign the new letter.</span>
+              </label>
+            )}
+            {m.editLog.length > 0 && (
+              <details style="margin-top:8px;">
+                <summary class="hd-meta" style="cursor:pointer;">Earlier changes ({m.editLog.length})</summary>
+                {m.editLog.slice().reverse().map((e: any) => (
+                  <div class="hd-row" style="display:block;">
+                    <p class="hd-meta" style="margin:0;">{m.fmtEditWhen(e.at)}, {e.byName}</p>
+                    <p style="margin:2px 0 0;font-size:13px;">{e.note}</p>
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        )}
+
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;">
+          <button class="hd-btn" type="submit">{!offer || letterIsDraft ? 'Generate and send the offer letter' : 'Update the offer letter'}</button>
+          {(!offer || letterIsDraft) && <button class="hd-btn quiet" type="submit" name="saveDraft" value="1">Save as draft</button>}
+        </div>
+      </form>
+
+      <p class="hd-sec">How this works</p>
+      <div class="hd-card">
+        <ol class="hd-muted" style="padding-left:18px;margin:0;">
+          <li>Fill in the details. Save a draft first if you want to read the letter before it goes out.</li>
+          <li><strong>Generate and send</strong> issues it, emails the candidate their link and notifies them.</li>
+          <li>They can ask a question from the letter before signing. It arrives on their application thread.</li>
+          <li>Once signed, the letter is binding and its text is frozen. Changing it means reissuing it.</li>
+          <li>Signing moves the application to Hired and opens the employee record, and the candidate leaves this desk.</li>
+        </ol>
+      </div>
+    </div>
+  )}
+
+  <style>
+    .hd-offer{--o-mid:#5c5349;--o-low:#8a7f70;--o-hi:#1a1510;--o-panel:#faf6ef;--o-stroke:#ece4d6;--o-stroke-hi:#c9bba4;--o-brand:#1a1510;--o-accent:#1a1510;--o-warn:#8a4b12;--o-bad:#a33;--o-good:#2f6b3a;--o-font-mono:'Geist Mono',ui-monospace,monospace;}
+    .of-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 14px;}
+    .of-wide{grid-column:1 / -1;}
+    .of-f label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a7f70;margin:0 0 5px;}
+    .of-f .hd-input,.of-f .hd-select{width:100%;}
+    .of-f textarea.hd-input{min-height:72px;resize:vertical;}
+    .hd-input[readonly]{background:#faf6ef;color:#5c5349;}
+    .comp-preset{cursor:pointer;min-height:36px;padding:6px 12px;}
+    details.hd-card > summary{min-height:24px;}
+  </style>
+
+  <script is:inline>
+    document.querySelectorAll('.comp-preset').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var inp = document.getElementById('compInput');
+        if (inp) { inp.value = b.getAttribute('data-comp'); inp.focus(); }
+      });
+    });
+
+    // The clock line is rendered from today's civil date in Asia/Kolkata. A tab left open past midnight
+    // would keep showing yesterday's figure, so it is worked out again when the civil day changes,
+    // exactly as the console's offer page does. Signed, revoked and declined letters do not move.
+    (function () {
+      var el = document.querySelector('[data-offer-clock]');
+      if (!el) return;
+      var frozen = ['signed', 'withdrawn', 'declined', 'draft', 'none'];
+      if (frozen.indexOf(el.getAttribute('data-state') || '') !== -1) return;
+      function istToday() {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      }
+      function days(from, to) {
+        if (!from || !to) return null;
+        var f = from.split('-').map(Number), t = to.split('-').map(Number);
+        return Math.round((Date.UTC(t[0], t[1] - 1, t[2]) - Date.UTC(f[0], f[1] - 1, f[2])) / 86400000);
+      }
+      function phrase(n) {
+        if (n === 0) return 'today';
+        if (n === 1) return 'tomorrow';
+        if (n === -1) return 'yesterday';
+        return n > 0 ? 'in ' + n + ' days' : Math.abs(n) + ' days ago';
+      }
+      var startedOn = istToday();
+      setInterval(function () {
+        var today = istToday();
+        if (today === startedOn) return;
+        startedOn = today;
+        var deadline = el.getAttribute('data-deadline') || '';
+        var expiry = el.getAttribute('data-expiry') || '';
+        var dd = days(today, deadline);
+        var ed = days(today, expiry);
+        if (ed !== null && ed < 0) {
+          el.textContent = 'This offer expired ' + phrase(ed) + ' (' + expiry + '). The candidate can no longer sign it. Reload for the full picture.';
+          el.style.color = 'var(--o-bad)';
+          return;
+        }
+        if (dd !== null && dd < 0) {
+          el.textContent = 'The reply was due ' + phrase(dd) + ' (' + deadline + ') and none has come.';
+          el.style.color = 'var(--o-bad)';
+          return;
+        }
+        var soonest = null;
+        if (dd !== null) soonest = dd;
+        if (ed !== null && (soonest === null || ed < soonest)) soonest = ed;
+        if (soonest === null) return;
+        var isDeadline = dd !== null && dd === soonest;
+        el.textContent = (isDeadline ? 'A reply is due ' : 'It expires ') + phrase(soonest) + ' (' + (isDeadline ? deadline : expiry) + ').';
+        el.style.color = soonest <= 3 ? 'var(--o-warn)' : 'var(--o-mid)';
+      }, 60000);
+    })();
+  </script>
+</HrDeskFrame>

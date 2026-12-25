@@ -202,3 +202,25 @@ Approved by the owner on 2026-12-26 as a broadening of effective access, with th
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A real onboarding completed on the live site giving the role: that needs the owner to press Create module tables first (modules `hr-staff-role` and `hr-desk-grants`) and a People & Talent record at the Checked stage. Anonymous requests are checked live after deploy. |
+
+## Offer letters on the HR desk
+
+Adds `offers.edit` to `hr_staff`, by the owner's decision of 2026-12-26, for candidates at the offer stage only.
+
+| Check | Result |
+|---|---|
+| `src/lib/hr/offer-desk-rule.test.ts` | The offer stage is `applications.status = offer` and nothing else. A case is the viewer's own by the account on the application or the letter, or by their address on either, in any case; an actor who cannot be told counts as the owner. The desk opens somebody else's offer-stage application and refuses a missing one, the viewer's own at any stage, and every other stage including hired. It takes writing, emailing and withdrawing a letter and never extending an offer; it writes a letter only to the candidate's own address (the letter's once one exists) and emails it only to the address on the letter. |
+| `src/lib/hr/offer-actions.test.ts` | The shared handler, against a fake database that records every statement. Without `offers.edit` nothing is written, sent or recorded. Missing fields and a sent letter saved as a draft are refused before any write. A new draft is written as a draft with no account and is recorded with its id. Issuing makes an `applicant` account, moves the tracker, notifies, emails and is recorded, and the temporary password never reaches the audit row. On the desk the account is made the same way and its password is never shown. A withdrawal is recorded with its reason and tells the candidate; the console's sentence is unchanged and the desk's names no console page. A withdrawn letter is not emailed. An audit row that could not be written is reported beside the result. |
+| `src/lib/hr/offer-desk.test.ts` | Every desk refusal (no `offers.edit`, before or past the offer stage, own by account or address, extending, another address for the letter or the email) returns before the handler runs; an allowed POST runs it marked as the desk. The list shows each application once with its newest letter, marks the viewer's own, says when it is capped, and reports a failed read as unknown. Reading a letter from the desk needs `offers.edit`, an open desk, the offer stage and not one's own, and fails closed. The pages ask the desk, then `offers.edit`, then the desk rules, before any read or write; the desk form posts exactly the console form's fields and offers no extension; the letter page asks the console's section first and the desk only after it, and signs for the owner alone; no `/api` route asks for `offers.edit`. |
+| `src/lib/offer-send-guards.test.ts`, `src/lib/hr/offer-letter-doc.test.ts` | Pinned against the handler's new home. |
+| `src/lib/workforce/hr-desk.test.ts`, `src/lib/recruitment/desk-post.test.ts` | Pass with the role's new key; `hr_staff` still holds no `offers.view`, no applicant pool and no console. |
+| The new and moved offer tests | 67 tests pass across the four offer files. |
+| Admin page markup | Byte-identical to before the move; only its frontmatter changed. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 323 files, 6,974 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean: the offer pages are linked from the desk tabs, its home and the Work page. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A signed-in `hr_staff` account issuing a real letter on the live site: that needs such an account and a candidate at the offer stage. Anonymous requests are checked live after deploy. |

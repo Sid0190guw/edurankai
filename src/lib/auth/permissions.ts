@@ -1559,6 +1559,15 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   //                    history. Added by the owner's decision of 2026-12-25. It opens nothing else:
   //                    every other page that asks for roles.edit is in the admin console, which this
   //                    role never reaches (no admin.access), and no /api route asks for it.
+  //   offers.edit      offer letters on the desk (/portal/hr/offers), for candidates whose application
+  //                    is at the offer stage and never the person's own: issue, save a draft, update
+  //                    with a note, email the link to the candidate's own address, withdraw with a
+  //                    reason. Added by the owner's decision of 2026-12-26. It opens nothing else for
+  //                    this role: the other pages that ask for it (/admin/applications/[id]/offer-letter,
+  //                    /admin/offer-verifications) are in the console, the one /api route near it
+  //                    (/api/admin/hr/offer-preview) asks for the console first, and the offers section
+  //                    of the console is decided by ROLE_SECTIONS, where this role has none.
+  //                    NOT offers.view: that key reads every issued letter in the console.
   //
   // WHAT IS DELIBERATELY NOT HERE, and each is a decision for a person rather than a default:
   //   admin.access     the whole point. middleware.ts sends this role to /portal, never into the
@@ -1572,7 +1581,7 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   //   department.lead  a scope, not a rank. HR sees the company through requireHr's explicit reads.
   //
   // Nobody holds this role until the owner runs db/hr-staff-role.sql and assigns it on /admin/users.
-  hr_staff: ['employee.manage', 'leave.approve', 'roles.edit'],
+  hr_staff: ['employee.manage', 'leave.approve', 'roles.edit', 'offers.edit'],
 };
 
 export function can(user: User | null, perm: Permission): boolean {

@@ -1,13 +1,23 @@
 // The two guards added to /admin/applications/[id]/offer-letter.astro, pinned against the modules
 // that actually decide them. The page's own logic is one line each; what matters is that the line
-// asks the right question of the right module, and that the answers do not drift.
-import { describe, it, expect } from 'vitest';
+// asks the right question of the right module, and that the answers do not drift. The handler now
+// lives in src/lib/hr/offer-actions.ts (shared with the HR desk), so the list is imported from there.
+import { describe, it, expect, vi } from 'vitest';
+
+// offer-actions.ts imports the database client; nothing here touches it.
+vi.mock('@/lib/db', () => ({ db: {} }));
+
 import { can } from '@/lib/auth/permissions';
 import { offerClock } from '@/lib/offer-clock';
+import { DEAD_OFFER_STATES } from '@/lib/hr/offer-actions';
 
-// Mirrors the list in offer-letter.astro. Kept here so a change to one is a failing test, not a
-// silent divergence between the guard and its reason.
-const DEAD_OFFER_STATES = ['withdrawn', 'declined', 'expired'];
+describe('the terminal states', () => {
+  // Pinned by value, so a change to the list is a failing test, not a silent divergence between the
+  // guard and its reason.
+  it('are withdrawn, declined and expired', () => {
+    expect([...DEAD_OFFER_STATES]).toEqual(['withdrawn', 'declined', 'expired']);
+  });
+});
 
 const TODAY = '2026-08-29';
 // isActive matters: can() refuses an inactive user every permission, whatever their role.

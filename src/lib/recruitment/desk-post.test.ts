@@ -117,9 +117,10 @@ describe('the three portal pages ask both gates before anything else', () => {
 });
 
 describe('what the hr_staff role now holds', () => {
-  it('job postings, and still no offers and no console', () => {
+  it('job postings and (since 2026-12-26) offer letters, and still no offer register and no console', () => {
     expect(PERMS_BY_ROLE.hr_staff).toContain('roles.edit');
-    expect(PERMS_BY_ROLE.hr_staff).not.toContain('offers.edit');
+    expect(PERMS_BY_ROLE.hr_staff).toContain('offers.edit');
+    expect(PERMS_BY_ROLE.hr_staff).not.toContain('offers.view');
     expect(PERMS_BY_ROLE.hr_staff).not.toContain('admin.access');
     expect(PERMS_BY_ROLE.hr_staff).not.toContain('applications.view');
   });

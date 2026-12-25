@@ -154,14 +154,14 @@ describe('the coming-due list', () => {
 
 describe('the hr_staff role', () => {
   const staff = { role: 'hr_staff', isActive: true } as any;
-  it('holds exactly the abilities the desk is built on: people, leave and job postings', () => {
-    expect([...PERMS_BY_ROLE.hr_staff].sort()).toEqual(['employee.manage', 'leave.approve', 'roles.edit']);
+  it('holds exactly the abilities the desk is built on: people, leave, job postings and offer letters', () => {
+    expect([...PERMS_BY_ROLE.hr_staff].sort()).toEqual(['employee.manage', 'leave.approve', 'offers.edit', 'roles.edit']);
     expect(ROLE_LABELS.hr_staff).toMatch(/HR staff/);
   });
-  it('holds no console, no money, no payroll and no applicant data', () => {
+  it('holds no console, no money, no payroll, no applicant pool and no offer register', () => {
     for (const key of ['admin.access', 'payouts.approve', 'payouts.pay', 'payroll.manage', 'users.view', 'users.edit',
-      'applications.view', 'audit.view', 'department.lead', 'document.view_sensitive', 'analytics.view',
-      'settings.edit', 'payments.refund', 'offers.edit'] as const) {
+      'applications.view', 'applications.edit', 'audit.view', 'department.lead', 'document.view_sensitive', 'analytics.view',
+      'settings.edit', 'payments.refund', 'offers.view'] as const) {
       expect(can(staff, key), key).toBe(false);
     }
   });
