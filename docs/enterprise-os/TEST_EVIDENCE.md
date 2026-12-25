@@ -118,3 +118,19 @@ failure that is also on `main` and is not caused by the change.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A signed-in desk user on the live site with real engagements: that needs an HR staff account and records whose internships are ending. |
+
+## Search answers only what the searcher's own sidebar lists
+
+Approved by the owner on 2026-12-25 as a tightening of effective access.
+
+| Check | Result |
+|---|---|
+| `src/lib/admin-search-scope.test.ts` | 17 tests pass. `/api/search`: a signed-out caller gets 401 and an account without the console (an applicant) 403, with nothing sent; a door check that cannot answer is 503, never an empty list; super_admin gets pages and all four kinds of record, never cached; each kind of record only for a holder of its section; no page the sidebar would hide; an unreadable permission set searches no records and says so; a failing source marks the answer partial; a typed % is escaped; a one-character query sends nothing. `/api/admin/search`: super_admin searches all fifteen sources; an applications holder only applications and unpaid intents; a reviewer never employees, users, payments or the research desk; marketing no person at all; an unreadable permission set searches nothing and says partial; the door still refuses first. |
+| `src/lib/admin-nav-groups.test.ts` with the above | 52 tests pass. |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 314 files, 6,817 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A signed-in applicant and a restricted console role on the live site: those need such accounts. An anonymous request is checked live after deploy. |
