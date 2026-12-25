@@ -86,12 +86,14 @@ describe('setOnboardingStatus', () => {
 
   it('says it changed, and tells and audits nobody, when the record moved on since the page was opened', async () => {
     world.updated = [];
-    world.current = [{ is_active: true, onboarding_status: 'complete', user_id: PERSON }];
+    world.current = [{ is_active: true, onboarding_status: 'submitted', user_id: PERSON }];
     const r = await setOnboardingStatus(EMP, 'complete', ACTOR, { from: 'verified' });
     expect(r.ok).toBe(false);
     expect(r.refused).toBe('stale');
     expect(r.stale).toBe(true);
-    expect(r.error).toContain('now says Complete, not Checked');
+    expect(r.error).toContain('now says Submitted, not Checked');
+    expect(r.error).toContain('moved after the page was opened');
+    expect(r.error).not.toContain('Somebody');
     expect(r.error).not.toContain('Reload');
     expect(world.notified).toHaveLength(0);
     expect(world.audited).toHaveLength(0);
@@ -99,6 +101,17 @@ describe('setOnboardingStatus', () => {
     // One write, then one read to say why; nothing else.
     expect(world.queries).toHaveLength(2);
     expect(world.queries[1].text).toMatch(/^SELECT is_active/);
+  });
+
+  it('says a second press of the same button found the work already done, without blaming anybody', async () => {
+    world.updated = [];
+    world.current = [{ is_active: true, onboarding_status: 'complete', user_id: PERSON }];
+    const r = await setOnboardingStatus(EMP, 'complete', ACTOR, { from: 'verified' });
+    expect(r.ok).toBe(false);
+    expect(r.refused).toBe('stale');
+    expect(r.error).toBe('Nothing was changed: this record already says Complete.');
+    expect(world.notified).toHaveLength(0);
+    expect(world.audited).toHaveLength(0);
   });
 
   it('lands only on an open record when asked, and says so when the record has closed', async () => {

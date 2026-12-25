@@ -52,8 +52,12 @@ In the order it will be done. Each item names what proves it finished.
   On, every role without recorded confirmations can no longer be published, resumed or reopened.
 - Pressing **Create module tables** (it now also adds the `hr_staff` role label), then choosing who gets
   the HR staff role. Moving somebody from `hr` to `hr_staff` removes their admin console.
-- Confirming that People & Talent is the department with id `people` on the live database. The workbench
-  also recognises HR hires by the listing they were hired into, so the 17 HR internships do not depend
-  on it, but a hand-added HR record with no application does.
+- Confirming that People & Talent is the department with id `people` on the live database. This matters
+  for every HR hire, not only hand-added records: a record's own department decides first whenever it is
+  a readable department id, and a hire copies its listing's department onto the record
+  (`src/lib/hr/sync.ts`). If the live id is something else, every HR hire is refused the HR workbench
+  on the record page, the workbench itself, the track portal and the onboarding notification, until
+  `isHrDepartment()` in `src/lib/workforce/position-access.ts` names the live id. The hired listing
+  decides only for a record whose department is blank or not a readable id.
 - Whether HR interns should ever use the HR desk. Today the desk refuses an internship record, the same
   way the admin console does.

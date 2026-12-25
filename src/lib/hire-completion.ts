@@ -799,7 +799,7 @@ export async function setOnboardingStatus(
     if (!updated.length) {
       const guarded = from !== null || !!opts.requireOpen || !!opts.notSelf;
       if (!guarded) return { ok: false, refused: 'missing', error: 'No employee record was changed.' };
-      return await explainRefusal(id, actor, from, opts);
+      return await explainRefusal(id, actor, from, opts, status);
     }
     const row = updated[0] as any;
 
@@ -889,6 +889,7 @@ async function explainRefusal(
   actor: string | null,
   from: string | null,
   opts: { requireOpen?: boolean; notSelf?: boolean },
+  wanted: string,
 ): Promise<OnboardingResult> {
   try {
     const r = rows(await db.execute(sql`
@@ -904,10 +905,18 @@ async function explainRefusal(
       return { ok: false, refused: 'own', error: 'Nothing was changed: this is your own record. Somebody else on the people team finishes your onboarding.' };
     }
     const now = String(r.onboarding_status || 'pending');
+    // Already where this write was taking it: most often the same button pressed twice, the first
+    // press having done the work. Said as it is, without blaming "somebody".
+    if (now === wanted) {
+      return {
+        ok: false, refused: 'stale', stale: true,
+        error: 'Nothing was changed: this record already says ' + onboardingStatusLabel(now) + '.',
+      };
+    }
     return {
       ok: false, refused: 'stale', stale: true,
       error: 'Nothing was changed: this record now says ' + onboardingStatusLabel(now)
-        + (from ? ', not ' + onboardingStatusLabel(from) : '') + '. Somebody moved it after the page was opened.',
+        + (from ? ', not ' + onboardingStatusLabel(from) : '') + '. It was moved after the page was opened.',
     };
   } catch (e: any) {
     logFail('setOnboardingStatus.explain', e);
