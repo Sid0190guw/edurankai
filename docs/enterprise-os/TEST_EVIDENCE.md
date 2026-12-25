@@ -165,3 +165,20 @@ Approved by the owner on 2026-12-25 as a tightening of effective access.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | An HR account opening its own completion on the live site: that needs an HR account with an engagement of its own. |
+
+## Job postings on the HR desk
+
+Adds `roles.edit` to `hr_staff`, by the owner's decision of 2026-12-25.
+
+| Check | Result |
+|---|---|
+| `src/lib/recruitment/desk-post.test.ts` | 13 tests pass: the shared handler refuses every action without `roles.edit` and writes nothing, and refuses an unread vacancy; the view model offers no change without it; a desk posting is never open whatever the form posts, an internship's pay line is written unpaid, and the admin form's refusals hold; each of the three portal pages asks `requireHrDesk()` and then `roles.edit` before any read or write; the new-posting page marks the row DRAFT and never PUBLISHED; the admin and portal desks run the same handler; `hr_staff` holds `roles.edit` and still no offers, console or applicant data; no `/api` route asks for `roles.edit`. |
+| `src/lib/workforce/hr-desk.test.ts`, `src/lib/recruitment/desk.test.ts` | Pass with the role's new key (69 tests across the three files). |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 316 files, 6,843 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean: the postings pages are linked from the desk tabs, its home and the Work page. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A signed-in `hr_staff` account publishing a real posting on the live site: that needs such an account. Anonymous requests are checked live after deploy. |
