@@ -6,7 +6,10 @@ import { ensureOnce } from '@/lib/ensure-once';
 // A PROBATION START DATE IS A CIVIL DATE. `new Date()` in this process is UTC, and IST is UTC+05:30.
 import { civilToday } from '@/lib/page-safety';
 // OPENING A PERSON'S RECORD AND REWRITING IT ARE NOT THE SAME POWER. See the gate below.
-import { canAccessSection } from '@/lib/auth/permissions';
+import { canAccessSection, can } from '@/lib/auth/permissions';
+// ONBOARDING IS MOVED ON THE RECORD ITSELF, not only on the reconciliation list. See setOnboarding below.
+import { setOnboardingStatus, ONBOARDING_STATUSES, onboardingStatusLabel } from '@/lib/hire-completion';
+import { onboardingChangeSentence } from '@/lib/hr/onboarding-flash';
 // THE REPORTING LINE IS NO LONGER A COLUMN ON THIS FORM.
 //
 // This handler used to write hr_employees.reporting_manager_id and nothing else — which made this
@@ -228,6 +231,27 @@ let successMsg = '';
 // `const` is not hoisted — declared above the POST handler that reads it.
 const mayWrite = await canAccessSection(user, 'employees', 'edit');
 
+// MOVING ONBOARDING FROM THE RECORD.
+//
+// /admin/hr/reconciliation was the only screen that could move a person's onboarding on from
+// Submitted, and its list stops at fifty people, earliest joining date first. A recent joiner can be
+// past the end of it, and then nothing in the product could mark them Checked or Complete; Complete is
+// what opens a position's features (the HR workbench, for People & Talent), so they waited on a screen
+// that told them the people desk would do something the people desk could not reach.
+//
+// THE GATE IS BOTH GATES, never either: edit on the employee-records section (this page's own write
+// gate) AND `employee.manage`, the capability the reconciliation page asks for. Nobody can do here what
+// they could not already do there, so this gives nobody a permission they did not hold.
+//
+// THE WRITE IS GUARDED MORE CLOSELY THAN THE LIST'S, because a record page is opened and left open:
+//   from         lands only while the record still says what this page showed;
+//   requireOpen  lands Checked or Complete only on an open record (a departed person is not told);
+//   notSelf      lands only on somebody else's record: nobody moves their own onboarding.
+// Complete is final here, as it is everywhere else: the control is not offered once it is reached.
+//
+// `const` is not hoisted — declared above the POST handler that reads it.
+const mayMoveOnboarding = mayWrite && can(user as any, 'employee.manage');
+
 if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
   const action = fd.get('action') as string;
@@ -236,6 +260,26 @@ if (Astro.request.method === 'POST') {
     if (!mayWrite) {
       errorMsg = 'You can read this record, but changing it needs the employee-records section with '
         + 'edit rights. Nothing was changed. Ask whoever administers roles for it.';
+    } else if (action === 'set_onboarding') {
+      const newStatus = String(fd.get('status') || '');
+      const shownStatus = String(fd.get('from_status') || '');
+      if (!mayMoveOnboarding) {
+        errorMsg = 'Moving onboarding needs the people-desk permission (employee.manage) as well as edit '
+          + 'rights on employee records. Nothing was changed.';
+      } else if (newStatus === shownStatus) {
+        errorMsg = 'Onboarding already reads ' + onboardingStatusLabel(newStatus).toLowerCase() + '. Nothing was changed.';
+      } else {
+        const r = await setOnboardingStatus(String(id), newStatus, String(user.id), {
+          from: shownStatus || null,
+          surface: '/admin/hr/employees',
+          requireOpen: newStatus === 'verified' || newStatus === 'complete',
+          notSelf: true,
+        });
+        // A refusal says which guard refused (closed, your own record, moved since the page opened).
+        const sentence = onboardingChangeSentence(newStatus, onboardingStatusLabel(newStatus), r);
+        if (r.ok) successMsg = sentence;
+        else errorMsg = sentence;
+      }
     } else if (action === 'update_personal') {
       const fullName = (fd.get('fullName') as string || '').trim();
       const phone = (fd.get('phone') as string || '').trim();
@@ -836,6 +880,22 @@ const tabs = ['Personal', 'Employment', 'Banking', 'Leave', 'Attendance', 'Notes
 const offboardState = (emp.offboarding_state && typeof emp.offboarding_state === 'object') ? emp.offboarding_state as any : {};
 const onNotice = emp.employment_status === 'notice_period';
 const hasExited = !emp.is_active || emp.employment_status === 'exited';
+
+// The onboarding card. A missing status reads as Not started, as it does everywhere else, and the
+// form posts what it showed so a page left open cannot act on a record that has moved.
+const onboardingKey = String(emp.onboarding_status || 'pending');
+const onboardingBlurb = (ONBOARDING_STATUSES.find((s) => s.key === onboardingKey) || { blurb: '' }).blurb;
+const isOwnOnboarding = !!emp.user_id && String(emp.user_id).toLowerCase() === String(user.id).toLowerCase();
+const onboardingWhyNot = onboardingKey === 'complete' ? ''
+  : emp.is_active === false ? 'This record is closed, so its onboarding is not moved.'
+  : isOwnOnboarding ? 'This is your own record. Somebody else on the people team moves your onboarding.'
+  : !mayMoveOnboarding ? 'Moving onboarding needs the people-desk permission (employee.manage) as well as edit rights on employee records.'
+  : '';
+const showOnboardingForm = onboardingKey !== 'complete' && !onboardingWhyNot;
+const onboardingOptions = ONBOARDING_STATUSES.filter((s) => s.key !== onboardingKey);
+// Pre-selected: the step after the one it is on (Submitted offers Checked; Checked offers Complete).
+const _onbIndex = ONBOARDING_STATUSES.findIndex((s) => s.key === onboardingKey);
+const onboardingNext = (ONBOARDING_STATUSES[_onbIndex + 1] || ONBOARDING_STATUSES[ONBOARDING_STATUSES.length - 1]).key;
 ---
 <AdminLayout title={`${emp.full_name} — Employee`} activeNav="hr">
 <div style="padding-bottom:80px;">
@@ -887,6 +947,36 @@ const hasExited = !emp.is_active || emp.employment_status === 'exited';
       <span>{staleDepartmentLabel}. The record reads as assigned but matches no department, so it behaves exactly like an unassigned one. Pick a department that exists on the Employment tab.</span>
     </div>
   )}
+
+  {/* ONBOARDING. Moved here as well as on /admin/hr/reconciliation, whose list stops at fifty people.
+      Complete is what opens a position's features, so a joiner waits on this until somebody sets it. */}
+  <div id="onboarding" style="margin:12px 16px;background:var(--o-field);border:1px solid var(--o-stroke);border-radius:8px;padding:12px 14px;font-size:12.5px;line-height:1.55;">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--o-mid);">Onboarding</span>
+      <span style={`font-size:11px;font-weight:700;padding:2px 8px;border-radius:100px;${onboardingKey === 'complete' ? 'background:var(--o-good-soft);color:var(--o-good);' : 'background:var(--o-warn-soft);color:var(--o-warn);'}`}>{onboardingStatusLabel(onboardingKey)}</span>
+      <span style="color:var(--o-mid);">{onboardingBlurb}</span>
+    </div>
+    {onboardingKey === 'submitted' && showOnboardingForm && (
+      <p style="margin:8px 0 0;color:var(--o-mid);">Read their details on the Personal and Banking tabs. Set Checked when they are right, then Complete when nothing else is outstanding. Complete opens what their position opens: for People and Talent, the HR workbench. They are told at Checked and at Complete.</p>
+    )}
+    {onboardingKey === 'verified' && showOnboardingForm && (
+      <p style="margin:8px 0 0;color:var(--o-mid);">Set Complete when nothing else is outstanding. It opens what their position opens (for People and Talent, the HR workbench) and tells them so.</p>
+    )}
+    {onboardingWhyNot && <p style="margin:8px 0 0;color:var(--o-mid);">{onboardingWhyNot}</p>}
+    {showOnboardingForm && (
+      <form method="POST" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+        <input type="hidden" name="action" value="set_onboarding" />
+        <input type="hidden" name="from_status" value={onboardingKey} />
+        <label for="onboarding-status" style="font-size:12px;color:var(--o-mid);">Move to</label>
+        <select id="onboarding-status" name="status" style="background:var(--o-field);border:1px solid var(--o-stroke);border-radius:8px;padding:7px 10px;color:var(--o-hi);font-size:13px;">
+          {onboardingOptions.map((s) => (
+            <option value={s.key} selected={s.key === onboardingNext}>{s.label}</option>
+          ))}
+        </select>
+        <button type="submit" style="background:var(--o-brand);color:var(--o-on);border:none;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;">Set</button>
+      </form>
+    )}
+  </div>
 
   <!-- Tab Navigation -->
   <div style="overflow-x:auto;border-bottom:1px solid var(--o-stroke);padding:0 16px;">
