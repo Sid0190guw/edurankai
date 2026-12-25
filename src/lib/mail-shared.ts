@@ -26,6 +26,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { logEvent } from '@/lib/logger';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 // Declared before anything that uses them — `const` is not hoisted.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -90,7 +91,7 @@ export interface SharedNote {
 let sharedSchemaReady: Promise<void> | null = null;
 
 export function ensureSharedSchema(): Promise<void> {
-  if (!sharedSchemaReady) sharedSchemaReady = bootstrapSharedSchema();
+  if (!sharedSchemaReady || operatorRun()) sharedSchemaReady = bootstrapSharedSchema();
   return sharedSchemaReady;
 }
 

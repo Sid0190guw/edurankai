@@ -59,6 +59,7 @@
 // owner and not a tidy-up. It is recorded here, at the top of one of the two files, so that whoever
 // makes that decision finds it stated rather than discovers it from a screen that says a job has no
 // requirements when somebody spent an hour giving it some.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { logAudit } from '@/lib/audit';
@@ -96,7 +97,7 @@ export const NECESSITY_LABELS: Record<Necessity, string> = {
 let _ready: Promise<void> | null = null;
 
 export function ensureJobTwinSchema(): Promise<void> {
-  if (_ready) return _ready;
+  if (_ready && !operatorRun()) return _ready;
   _ready = (async () => {
     try {
       // hr_skills is the catalogue this table references, and performance-schema.ts owns its DDL.

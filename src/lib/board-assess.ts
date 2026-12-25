@@ -48,14 +48,19 @@ const ASSESS_SYSTEM = `You write short quiz items STRICTLY about the concepts an
 Return ONLY a JSON array. Each item: { "type": "mcq"|"numeric"|"true_false", "prompt": string, "options"?: string[], "answer": object, "points": number }.
 For mcq include >=2 "options" and an answer {"correctIndex": n}. No prose outside JSON.`;
 
+/** The link between a live session and the assessments made from it. Also what /admin/setup runs. */
+export async function ensureBoardAssessSchema(): Promise<void> {
+  const { db, sql } = await ctx();
+  await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_board_assessments (
+     session_id TEXT NOT NULL, assessment_id UUID NOT NULL, generated_from BIGINT NOT NULL DEFAULT 0,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (session_id, assessment_id))`));
+}
+
 /** Generate + persist a live AssessmentObject for a session. Returns the assessment id + item count. */
 export async function generateLiveAssessment(sessionId: string, koId: string | null, owner: string, window = 40): Promise<{ assessmentId: string; items: number; source: 'llm' | 'template' }> {
   await ctx();
   const { db, sql } = await ctx();
-  // ensure the link table exists
-  await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_board_assessments (
-     session_id TEXT NOT NULL, assessment_id UUID NOT NULL, generated_from BIGINT NOT NULL DEFAULT 0,
-     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (session_id, assessment_id))`));
+  await ensureBoardAssessSchema();
 
   let dets: DetectionLike[] = [];
   try {

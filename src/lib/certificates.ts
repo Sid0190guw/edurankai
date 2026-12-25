@@ -13,13 +13,17 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { randomBytes, createHash, generateKeyPairSync, sign as edSign, verify as edVerify, createPrivateKey, createPublicKey } from 'node:crypto';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 const GENESIS = '0'.repeat(64);
 
 let schemaReady: Promise<void> | null = null;
+/** What the button on /admin/setup runs. */
+export function ensureCertificateSchema(): Promise<void> { return ensureSchema(); }
+
 function ensureSchema(): Promise<void> {
-  if (schemaReady) return schemaReady;
+  if (schemaReady && !operatorRun()) return schemaReady;
   schemaReady = (async () => {
     const ex = async (q: any) => { try { await db.execute(q); } catch (_) {} };
     await ex(sql`CREATE TABLE IF NOT EXISTS course_certificates (

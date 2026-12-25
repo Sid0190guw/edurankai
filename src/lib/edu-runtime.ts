@@ -6,6 +6,7 @@
 // unit-tested without a DB. The DB layer REUSES the existing aq_mastery store (namespaced
 // skill_id = "ko:<id>") for the knowledge signal and adds only what is missing: edu_progress
 // (resume), edu_runtime_trace (the trace), edu_student_settings (language/accessibility).
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { getMastery } from '@/lib/aquintutor-learn';
 import { contentService, type UnitView } from '@/lib/kernel-content';
 
@@ -166,7 +167,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureRuntimeSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_student_settings (user_id UUID PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', accessibility JSONB NOT NULL DEFAULT '{}'::jsonb, learning_style TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_progress (user_id UUID NOT NULL, ko_id UUID NOT NULL, completed BOOLEAN NOT NULL DEFAULT false, last_position TEXT, seconds INTEGER NOT NULL DEFAULT 0, opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (user_id, ko_id))`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_runtime_trace (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID, ko_id UUID NOT NULL, served_unit_id UUID, language TEXT, render_tier TEXT, outcome TEXT, not_ready BOOLEAN NOT NULL DEFAULT false, steps JSONB NOT NULL DEFAULT '[]'::jsonb, context JSONB NOT NULL DEFAULT '{}'::jsonb, at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));

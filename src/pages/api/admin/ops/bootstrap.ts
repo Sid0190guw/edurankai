@@ -5,12 +5,14 @@
 // created" until a human happens to visit each surface, and an unvisited module's first real user
 // is the one who discovers the table is missing. This endpoint touches them all deliberately.
 //
-// Every ensure is idempotent (CREATE TABLE IF NOT EXISTS inside an ensureOnce guard) and additive.
-// Nothing here drops or alters existing data. Safe to run repeatedly.
+// Every ensure can be run twice with the same result, and none deletes or retypes anything (the few
+// statements that are not plain IF NOT EXISTS are listed in src/lib/bootstrap-modules.test.ts). Only
+// what the catalogue shows is missing is sent. Safe to run repeatedly.
 import type { APIRoute } from 'astro';
 import { can } from '@/lib/auth/permissions';
 import { allowingDdl } from '@/lib/schema-bootstrap';
-import { runBootstrapModules } from '@/lib/bootstrap-modules';
+import { runBootstrapModules, summariseRepair } from '@/lib/bootstrap-modules';
+import { readLiveShape, reasonOf, SchemaRepair, type LiveShape } from '@/lib/schema-repair';
 
 function j(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -27,6 +29,19 @@ export const POST: APIRoute = async ({ locals }) => {
   // the union answers false for EVERY role including super_admin, so this is checked, not assumed.
   if (!can(user as any, 'settings.edit')) return j({ ok: false, error: 'not permitted' }, 403);
 
+  // READ THE CATALOGUE FIRST, AND REFUSE IF IT CANNOT BE READ.
+  //
+  // The run compares every statement with what the database already has and sends only what is
+  // missing (src/lib/schema-repair.ts). Without that reading it would have to send all of them,
+  // several thousand, and it would have nothing to compare the result with. A database that cannot
+  // answer one catalogue query is not one to start sending DDL into.
+  let before: LiveShape;
+  try {
+    before = await readLiveShape();
+  } catch (e: any) {
+    return j({ ok: false, error: 'The database\'s list of tables could not be read, so nothing was run: ' + reasonOf(e) }, 503);
+  }
+
   // INSIDE allowingDdl(), BECAUSE THIS ENDPOINT IS THE ESCAPE HATCH.
   //
   // src/lib/db/index.ts refuses DDL at db.execute when SCHEMA_BOOTSTRAP is off, which is the
@@ -37,56 +52,41 @@ export const POST: APIRoute = async ({ locals }) => {
   // already written to catch, now arriving through a new door.
   //
   // Scoped to this handler by AsyncLocalStorage, so nothing else in the process is affected while
-  // it runs, and the permission checks above still decide who may reach it.
-  const results = await allowingDdl(() => runBootstrapModules());
+  // it runs, and the permission checks above still decide who may reach it. The SchemaRepair rides
+  // in the same scope, so only this run's statements pass through it.
+  const repair = new SchemaRepair(before);
+  const results = await allowingDdl(() => runBootstrapModules(), repair);
 
-  // VERIFY, do not trust the return. ensureOnce() ends in `p.catch(() => {})`, so a DDL statement
-  // that threw still resolves and every ensure above reports success. The first run of this endpoint
-  // answered ok:true, ran:8, failed:0 while /api/health went on reporting all ten tables missing.
-  // A green result from a call is not evidence the call did anything; the only evidence is the
-  // database itself, so ask it.
+  // VERIFY, do not trust the return. A module can resolve having created nothing — ensureOnce()
+  // swallows by design — so the only evidence is the database itself, read again after the run.
   //
-  // THE LIST IS NOT WRITTEN OUT HERE ANY MORE. It was a hand-kept copy of a fact
-  // src/lib/observability-health.ts already records, and it had already drifted: twelve names here
-  // against sixteen there, and neither of the two search tables another session added the same day.
-  // A verify step that checks a stale list is worse than none — it reports "verified" over exactly
-  // the tables nobody remembered to add.
-  //
-  // BOOTSTRAP_MODULES is what /api/health reports on, so this endpoint and that endpoint now answer
-  // the same question from the same source and cannot come to disagree. It is broader than what the
-  // modules above create — a few of its tables belong to bootstraps this endpoint does not run — and
-  // that is the right direction for a verify step: it can only over-report what is still missing,
-  // never under-report it.
+  // BOOTSTRAP_MODULES in src/lib/observability-health.ts is what /api/health reports on, so this
+  // endpoint and that endpoint answer the same question from the same source. It is broader than
+  // what the modules above create, and that is the right direction for a verify step: it can only
+  // over-report what is still missing, never under-report it.
   const { BOOTSTRAP_MODULES } = await import('@/lib/observability-health');
   const EXPECTED = BOOTSTRAP_MODULES.map((m) => m.table);
-  let present: string[] = [];
+  let after: LiveShape | null = null;
   let verifyError = '';
   try {
-    const { db } = await import('@/lib/db');
-    const { sql } = await import('drizzle-orm');
-    // = ANY(${array}) fails here with "op ANY/ALL (array) requires array on right side": the driver
-    // sends a JS array as a plain parameter, not a typed text[]. An IN list built from individual
-    // placeholders is unambiguous and needs no cast.
-    const names = sql.join(EXPECTED.map((t) => sql`${t}`), sql`, `);
-    const r: any = await db.execute(sql`
-      SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_name IN (${names})`);
-    const rows = Array.isArray(r) ? r : (r?.rows || []);
-    present = rows.map((x: any) => String(x.table_name));
+    after = await readLiveShape();
   } catch (e: any) {
-    verifyError = e?.cause?.message || e?.message || 'unknown error';
+    verifyError = reasonOf(e);
   }
   // Only meaningful when the check itself succeeded. A failed verification means we do not KNOW,
   // and saying "still missing" would be the same false certainty this endpoint exists to remove.
-  const missing = verifyError === '' ? EXPECTED.filter((t) => !present.includes(t)) : [];
+  const missing = after ? EXPECTED.filter((t) => !after!.tables.has(t)) : [];
+  const summary = after ? summariseRepair(results, before, after) : null;
 
   const failed = results.filter((r) => !r.ok);
   return j({
-    ok: failed.length === 0 && missing.length === 0 && verifyError === '',
+    ok: failed.length === 0 && missing.length === 0 && verifyError === '' && !!summary && summary.missing.length === 0,
     ran: results.length,
     failed: failed.length,
-    results,
-    verified: verifyError === '' ? { present: present.length, missing } : null,
+    results: results.map(({ wanted: _wanted, ...r }) => r),
+    statements: { sent: repair.sent, alreadyThere: repair.skipped },
+    repaired: summary ? { created: summary.created, added: summary.added, stillMissing: summary.missing } : null,
+    verified: after ? { present: EXPECTED.length - missing.length, missing } : null,
     verifyError: verifyError || undefined,
   });
 };

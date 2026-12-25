@@ -4,6 +4,7 @@
 // event log + a risk SUMMARY. Advisory only: flags never auto-penalize; a human proctor reviews and
 // decides. The sanitizer guarantees the media-free contract even if a client tries to attach bytes.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 export const EVENT_TYPES = ['face_present', 'face_absent', 'multiple_faces', 'focus_lost', 'fullscreen_exit', 'copy', 'paste', 'network_drop'] as const;
 export type ProctorEventType = (typeof EVENT_TYPES)[number];
 const WEIGHTS: Record<ProctorEventType, number> = {
@@ -48,7 +49,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureProctorSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_proctor_events (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), session_id TEXT NOT NULL, user_id UUID, type TEXT NOT NULL, at BIGINT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_proctor_events_sid ON edu_proctor_events (session_id)`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_proctor_policy (id INTEGER PRIMARY KEY DEFAULT 1, enabled_types TEXT[] NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));

@@ -2,6 +2,7 @@
 // partnerships instead of infrastructure: practical competencies are completed at accredited partners
 // and assessed jointly. Real organizations only — no seeded fake partners; an empty category shows an
 // honest "being established" state.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -30,7 +31,7 @@ export const MOU_STATUS = [
 
 let _ready: Promise<void> | null = null;
 export function ensurePartnersSchema(): Promise<void> {
-  if (_ready) return _ready;
+  if (_ready && !operatorRun()) return _ready;
   _ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aquin_partners (

@@ -3,6 +3,7 @@
 // an item bank (edu_assessment_items). TWO modes: free PRACTICE (unscored, instant feedback, never
 // affects eligibility) and OFFICIAL scored attempts (recorded, update aq_mastery, gate credential
 // eligibility). Objective items auto-grade; short-answer routes to a reviewer_examiner manual queue.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { contentService } from '@/lib/kernel-content';
 import { createPgKernel } from '@/lib/kernel';
 
@@ -42,7 +43,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureAssessmentSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_assessment_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), assessment_id UUID NOT NULL, type TEXT NOT NULL, prompt TEXT NOT NULL, options JSONB NOT NULL DEFAULT '[]'::jsonb, answer JSONB NOT NULL DEFAULT '{}'::jsonb, points INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_assess_items_idx ON edu_assessment_items (assessment_id, sort)`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_attempts (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL, assessment_id UUID NOT NULL, mode TEXT NOT NULL DEFAULT 'practice', state TEXT NOT NULL DEFAULT 'in_progress', responses JSONB NOT NULL DEFAULT '{}'::jsonb, auto_score INTEGER NOT NULL DEFAULT 0, manual_score INTEGER NOT NULL DEFAULT 0, max_score INTEGER NOT NULL DEFAULT 0, pct REAL NOT NULL DEFAULT 0, passed BOOLEAN NOT NULL DEFAULT false, pass_mark INTEGER NOT NULL DEFAULT 60, grader_id UUID, started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), submitted_at TIMESTAMPTZ, graded_at TIMESTAMPTZ)`));

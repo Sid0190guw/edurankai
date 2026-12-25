@@ -17,6 +17,7 @@ import type { CapacityReport } from './capacity';
 // Millisecond-safe date formatting. See the long note on toIso() in ./events.ts: postgres-js hands
 // back a JS Date for timestamptz, and `new Date(String(date))` silently truncates to the second.
 import { toIso } from './events';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: unknown): Record<string, unknown>[] => (Array.isArray(r) ? r : ((r as { rows?: Record<string, unknown>[] })?.rows || []));
 const reason = (e: unknown): string => {
@@ -42,9 +43,12 @@ let ready = false;
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!ready) { for (const d of DDL) await db.execute(sql.raw(d)); ready = true; }
+  if (!ready || operatorRun()) { for (const d of DDL) await db.execute(sql.raw(d)); ready = true; }
   return { db, sql };
 }
+
+/** What the button on /admin/setup runs. ctx() creates the table the first time it is allowed to. */
+export async function ensureBenchSchema(): Promise<void> { await ctx(); }
 
 export interface StoredBenchReport {
   id: number;

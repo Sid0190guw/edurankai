@@ -4,6 +4,7 @@
 // Deadline reminders fire through the notification system (Prompt 18). The ICS serializer, the feed
 // token, and the due-soon selection are pure and unit-tested.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 // CALENDAR_TOKEN_SECRET, else SESSION_SECRET. With neither set no token is issued and none verifies.
 // Used exactly as configured so existing feed links keep verifying; only the emptiness test trims.
@@ -41,7 +42,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureCalendarSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_deadlines (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), course_obj_id UUID NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'assessment', due_at TIMESTAMPTZ NOT NULL, created_by UUID, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_reminder_sent (deadline_id UUID NOT NULL, user_id UUID NOT NULL, PRIMARY KEY (deadline_id, user_id))`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_deadlines_course_idx ON edu_deadlines (course_obj_id, due_at)`));

@@ -10,12 +10,13 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { DECKS, getStats } from '@/lib/aquintutor-srs';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
 export function ensureCalendarSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_calendar_feed (

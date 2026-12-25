@@ -45,6 +45,7 @@
 // additive, never drops, and un-memoises itself on failure so it is retried; no write path swallows an
 // exception; hr_employees uses full_name; no relationship is read from users.role.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -151,7 +152,7 @@ let _schema: Promise<void> | null = null;
  * whether that is fatal) AND clears the memo, so the next call tries again.
  */
 export function ensureHireHandoffSchema(): Promise<void> {
-  if (_schema) return _schema;
+  if (_schema && !operatorRun()) return _schema;
   _schema = (async () => {
     try {
       for (const stmt of DDL) await db.execute(sql.raw(stmt));

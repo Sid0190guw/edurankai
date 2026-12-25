@@ -8,6 +8,9 @@ import { complete, type ChatMessage } from '@/lib/llm/gateway';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
+/** What the button on /admin/setup runs. */
+export async function ensureTutorConversationSchema(): Promise<void> { await ensureSchema(); }
+
 async function ensureSchema() {
   try {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS ai_conversations (

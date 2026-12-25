@@ -2,6 +2,7 @@
 // ties a plan purchase to a course; a captured payment unlocks the enrolment (Prompt 17), a refund
 // re-locks it. Additive self-bootstrapping table. Pure gating logic lives in payment-gateway.ts.
 import { planById, unlockedByPayment, type PaymentStatus } from '@/lib/payment-gateway';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const PAY_DDL = [
   `CREATE TABLE IF NOT EXISTS edu_course_payments (
@@ -16,7 +17,10 @@ const PAY_DDL = [
 ];
 let _ready = false;
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
-async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready) { for (const d of PAY_DDL) await db.execute(sql.raw(d)); _ready = true; } return { db, sql }; }
+async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready || operatorRun()) { for (const d of PAY_DDL) await db.execute(sql.raw(d)); _ready = true; } return { db, sql }; }
+
+/** What the button on /admin/setup runs. ctx() creates the table the first time it is allowed to. */
+export async function ensureCoursePaymentsSchema(): Promise<void> { await ctx(); }
 
 export async function recordOrder(userId: string, courseObjId: string | null, planId: string, orderId: string, amountPaise: number, mode: string, opts: { needsGuardian?: boolean } = {}): Promise<number> {
   const { db, sql } = await ctx();

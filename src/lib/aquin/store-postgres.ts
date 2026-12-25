@@ -14,6 +14,7 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { AQUIN_DDL, AQUIN_TABLES, AQUIN_ROLES } from './schema';
 import type { AquinStore, AquinUserRow, NewSession, NewUser, AuditEntry } from './store';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
@@ -41,7 +42,7 @@ export function postgresStore(): AquinStore {
      * caller decides what to tell the person in front of the screen.
      */
     async ensureSchema() {
-      if (ensured) return;
+      if (ensured && !operatorRun()) return;
       for (const ddl of AQUIN_DDL) await db.execute(sql.raw(ddl));
       for (const r of AQUIN_ROLES) {
         await db.execute(sql`

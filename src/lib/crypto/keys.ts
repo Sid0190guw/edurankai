@@ -2,6 +2,7 @@
 // (DATA_ENCRYPTION_KEY_<keyId>, base64 32 bytes); only lifecycle metadata lives in Postgres.
 import { CRYPTO_DDL, type CryptoKey } from './schema';
 import { CryptoKeyMaterialError } from './errors';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 /** Decode canonical standard or URL-safe Base64 while retaining Node's historical whitespace tolerance. */
 function decodeKey(raw: string, keyId: string): Buffer {
@@ -94,7 +95,7 @@ let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 export async function ensureCryptoSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   for (const ddl of CRYPTO_DDL) await db.execute(sql.raw(ddl));
   // seed the active key's metadata row (material stays in env)
   await db.execute(sql`INSERT INTO crypto_keys (key_id, purpose, state) VALUES (${activeKeyId()}, 'data-at-rest', 'active') ON CONFLICT (key_id) DO NOTHING`);

@@ -32,6 +32,7 @@ import { normalizeEmail, normalizeKey, normalizeTag } from './store';
 import type { AutomationGraph } from './graph';
 import { coerceGraph } from './graph';
 import type { IncomingEvent } from './triggers';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : r?.rows || []);
 const reason = (e: any): string => String(e?.cause?.message || e?.message || e);
@@ -116,7 +117,7 @@ let ready: Promise<void> | null = null;
  * "relation does not exist" and no line anywhere saying why.
  */
 export function ensureAutomationSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       // The tables this engine EXTENDS must exist before it can alter them, and mail-product owns

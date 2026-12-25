@@ -3,7 +3,7 @@
 // admissions, enrolment, settings, tutor, …), real system health, and feature flags that safely
 // disable a subsystem's routes. Strictly superadmin-gated at the call sites. The flag logic is pure.
 
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 
 export interface Flag { key: string; enabled: boolean }
 /** Resolve a feature flag; unknown flags default ON so nothing breaks until explicitly disabled. Pure. */
@@ -57,7 +57,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureFlagSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_feature_flags (key TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT true, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   // NOT `= true`. A suppressed DDL run must not latch as a completed one.
   //

@@ -17,13 +17,14 @@ import {
   detectLoginBursts, detectPrivilegeEscalation, detectSessionFanout, detectImpossibleTravel,
   type AuditRow, type RbacAuditRow, type SessionRow, type DetectedSignal,
 } from './detectors';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 export async function ensureSecuritySchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   for (const ddl of SECURITY_DDL) await db.execute(sql.raw(ddl));
   booted = true;
 }

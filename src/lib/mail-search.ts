@@ -39,6 +39,7 @@
 // scope: every statement is narrowed to `b.user_id = <caller>` before any operator is applied. A
 // search is a read of one person's mailbox and there is no parameter here that can make it anything
 // else.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { uuidIn } from '@/lib/pg-array';
 import { sql, type SQL } from 'drizzle-orm';
@@ -472,7 +473,7 @@ export function decodeCursor(c: string | null | undefined): { t: string; id: str
 let searchSchemaReady: Promise<{ fts: boolean }> | null = null;
 
 export function ensureSearchSchema(): Promise<{ fts: boolean }> {
-  if (!searchSchemaReady) searchSchemaReady = bootstrapSearchSchema();
+  if (!searchSchemaReady || operatorRun()) searchSchemaReady = bootstrapSearchSchema();
   return searchSchemaReady;
 }
 

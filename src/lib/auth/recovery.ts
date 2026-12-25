@@ -29,7 +29,7 @@
 import { db } from '@/lib/db';
 import { publicOrigin } from '@/lib/public-origin';
 import { sql } from 'drizzle-orm';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import { createHash, randomBytes } from 'node:crypto';
 import { countAttempt, peekAttempts, clearAttempts } from '@/lib/auth/two-factor';
 
@@ -132,7 +132,7 @@ export async function recoveryAttemptsUsed(identityKey: string, purpose: Recover
 // hatch with allowingDdl(), the next call does the real work.
 let ensured = false;
 export async function ensureRecoverySchema(): Promise<void> {
-  if (ensured) return;
+  if (ensured && !operatorRun()) return;
   await db.execute(sql`CREATE TABLE IF NOT EXISTS auth_recovery_token (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     token_hash text NOT NULL UNIQUE,

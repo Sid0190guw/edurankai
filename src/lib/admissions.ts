@@ -5,6 +5,7 @@
 // interview when configured, but scoring is a documented, deterministic v1 heuristic (pure, tested).
 // Honest: this is a screening AID, not accreditation.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 export const INTERVIEW_QUESTIONS = [
   'Why do you want to join this programme, and what do you hope to achieve?',
   'Describe relevant experience, projects, or study that prepared you for it.',
@@ -44,7 +45,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureAdmissionsSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_applications (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL, program TEXT NOT NULL, profile JSONB NOT NULL DEFAULT '{}'::jsonb, status TEXT NOT NULL DEFAULT 'submitted', transcript JSONB NOT NULL DEFAULT '[]'::jsonb, score INT, rubric JSONB NOT NULL DEFAULT '[]'::jsonb, decision_by UUID, decision_reason TEXT, decided_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_apps_user_idx ON edu_applications (user_id)`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_apps_status_idx ON edu_applications (status)`));

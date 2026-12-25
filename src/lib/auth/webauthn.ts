@@ -8,7 +8,7 @@
 // 'none' attestation (the standard choice for passkeys — trust on first use).
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import { createHash, createPublicKey, verify as cryptoVerify, randomBytes } from 'node:crypto';
 import { publicOrigin } from '@/lib/public-url';
 
@@ -179,7 +179,7 @@ function verifySig(jwk: any, alg: number, data: Buffer, sig: Buffer): boolean {
 // hatch with allowingDdl(), the next call does the real work.
 let ensured = false;
 export async function ensurePasskeySchema(): Promise<void> {
-  if (ensured) return;
+  if (ensured && !operatorRun()) return;
   await db.execute(sql`CREATE TABLE IF NOT EXISTS user_passkeys (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL,

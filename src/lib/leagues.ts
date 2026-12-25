@@ -17,6 +17,9 @@ export const COHORT_SIZE = 30;
 export const PROMOTE_TOP = 5;
 export const DEMOTE_BOTTOM = 5;
 
+/** What the button on /admin/setup runs. */
+export function ensureLeagueSchema(): Promise<void> { return ensureSchema(); }
+
 function ensureSchema(): Promise<void> {
   return ensureOnce('leagues', async () => {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS leagues (

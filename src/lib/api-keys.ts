@@ -1,6 +1,7 @@
 // Partner / university integration API keys + signed lab-embed tokens.
 // Universities issue an API key (admin), then call the read-only /api/v1/* REST
 // endpoints and embed our labs in their own LMS via a signed embed URL.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import crypto from 'node:crypto';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
@@ -9,7 +10,7 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready: Promise<void> | null = null;
 export function ensureApiKeysSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS api_keys (

@@ -4,6 +4,7 @@
 // `payouts.approve` — or by that employee's own reporting manager — before being
 // released by someone who holds `payouts.pay` via Razorpay (RazorpayX Payouts).
 // Self-bootstrapping schema — consistent with the rest of the app.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { holdsCapability, decidesEveryRequest, type ApprovalCapability } from '@/lib/auth/capability';
@@ -106,7 +107,7 @@ export { holdsCapability, holdsCapability as holdsHrCapability, type ApprovalCap
 
 let ready: Promise<void> | null = null;
 export function ensureWalletSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS hr_wallet_txn (

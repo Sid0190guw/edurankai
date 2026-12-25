@@ -6,6 +6,7 @@
 //
 // The actual 360°/multi-angle capture rigs and VR headsets are partner/hardware concerns; this module
 // is the software seam — the session catalog, playback surface and AI-overlay configuration.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -50,7 +51,7 @@ export const PSYCHOMOTOR_NOTE = 'Immersive observation cannot replace psychomoto
 
 let _ready: Promise<void> | null = null;
 export function ensureImmersiveSchema(): Promise<void> {
-  if (_ready) return _ready;
+  if (_ready && !operatorRun()) return _ready;
   _ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aquin_immersive_sessions (

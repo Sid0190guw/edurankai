@@ -399,6 +399,17 @@ export function toIso(value: unknown): string {
   return Number.isNaN(d.getTime()) ? String(value) : d.toISOString();
 }
 
+/** The event table and the partitions for this month and the next. */
+export async function ensureEventStreamSchema(now: Date = new Date()): Promise<void> {
+  const { db } = await import('@/lib/db');
+  const { sql } = await import('drizzle-orm');
+  for (const ddl of EVENT_DDL) await db.execute(sql.raw(ddl));
+  await db.execute(sql.raw(partitionSql(now.getUTCFullYear(), now.getUTCMonth() + 1)));
+  // Next month too, so a flush at 23:59 on the last day of the month does not land in DEFAULT.
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  await db.execute(sql.raw(partitionSql(next.getUTCFullYear(), next.getUTCMonth() + 1)));
+}
+
 /**
  * The Postgres sink: ONE multi-row INSERT per batch.
  *
@@ -414,12 +425,7 @@ export function postgresSink(): EventSink {
       const { db } = await import('@/lib/db');
       const { sql } = await import('drizzle-orm');
       if (!ready) {
-        for (const ddl of EVENT_DDL) await db.execute(sql.raw(ddl));
-        const now = new Date();
-        await db.execute(sql.raw(partitionSql(now.getUTCFullYear(), now.getUTCMonth() + 1)));
-        // Next month too, so a flush at 23:59 on the last day of the month does not land in DEFAULT.
-        const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-        await db.execute(sql.raw(partitionSql(next.getUTCFullYear(), next.getUTCMonth() + 1)));
+        await ensureEventStreamSchema();
         ready = true;
       }
       const values = rows.map((r) => sql`(${r.event_id}::uuid, ${r.event_type}, ${r.occurred_at}::timestamptz, ${r.tenant_id}::uuid, ${r.message_id}, ${r.contact_id}::uuid, ${r.campaign_id}::uuid, ${r.workflow_id}::uuid, ${r.source}, ${r.source_id}, ${r.metadata}::jsonb)`);

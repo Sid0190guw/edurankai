@@ -57,6 +57,7 @@
 // punish somebody for the size of the help they were given. A balance below the floor is treated as
 // fully covered and recorded as such — see netAfterWaiver().
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { convertToInrPaise } from '@/lib/fx';
@@ -177,7 +178,7 @@ let pricingSchema: Promise<boolean> | null = null;
  * carrying a permanent false.
  */
 export function ensureCoursePricingSchema(): Promise<boolean> {
-  if (pricingSchema) return pricingSchema;
+  if (pricingSchema && !operatorRun()) return pricingSchema;
   pricingSchema = (async () => {
     try {
       await db.execute(sql`ALTER TABLE training_courses ADD COLUMN IF NOT EXISTS price_minor INTEGER NOT NULL DEFAULT 0`);

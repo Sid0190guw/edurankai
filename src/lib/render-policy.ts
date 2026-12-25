@@ -4,6 +4,7 @@
 // decides the TIER (lite|standard|rich); this module turns "same content, different pipeline"
 // into real behaviour the views honour. Per-object overrides persist in edu_render_overrides.
 import type { RenderTier } from '@/lib/edu-runtime';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export interface RenderDirective {
   hydrate: string[];                                   // named client enhancements to load (lite = [])
@@ -79,7 +80,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureRenderSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_render_overrides (object_id UUID PRIMARY KEY, directives JSONB NOT NULL DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   booted = true;
 }

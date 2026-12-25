@@ -6,6 +6,7 @@
 import type { DeviceSignals, RenderTier } from '@/lib/edu-runtime';
 import { estimateDevice, estimateNetwork, combinePlan } from '@/lib/edu-runtime';
 import { resolveDirective, type RenderDirective } from '@/lib/render-policy';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export interface BoardEvent { seq: number; sessionId: string; templateId: string; params: any; playState: string; timelinePos: number; actor: string | null; at: string }
 export interface Participant { userId: string; tier: string; lastSeen: string; online: boolean }
@@ -86,9 +87,11 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const ddl of BOARD_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const ddl of BOARD_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
   return { db, sql };
 }
+/** What the button on /admin/setup runs. */
+export async function ensureBoardSessionSchema(): Promise<void> { await ctx(); }
 
 /** Persist a fire as a broadcast event; returns its monotonic seq (also the SSE event id). */
 export async function fireBoardEvent(sessionId: string, ev: { templateId: string; params: any; playState?: string; timelinePos?: number }, actor: string | null): Promise<number> {

@@ -3,6 +3,7 @@
 // facilities/institutional info. NO fake 3D/XR — this is a navigational/dashboard surface only. The
 // section-visibility logic is pure and unit-tested.
 import { ADMIN_ROLE_KEYS } from '@/lib/rbac/roles';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export const ALL_SECTIONS = ['continue', 'deadlines', 'notifications', 'progress', 'credentials', 'community', 'guardian', 'admin'] as const;
 export type Section = (typeof ALL_SECTIONS)[number];
@@ -22,7 +23,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureHubSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_facilities (key TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', sort INT NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   booted = true;
 }

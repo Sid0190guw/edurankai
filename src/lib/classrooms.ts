@@ -4,6 +4,9 @@ import { randomBytes } from 'node:crypto';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
+/** What the button on /admin/setup runs. */
+export async function ensureClassroomSchema(): Promise<void> { await ensureSchema(); }
+
 async function ensureSchema() {
   try {
     await db.execute(sql`CREATE TABLE IF NOT EXISTS classrooms (

@@ -5,12 +5,13 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import type { Institution, Credential, Recognition, GradeSystem, CreditSystem } from '@/lib/credit-transfer';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
 let ready = false;
 export async function ensure() {
-  if (ready) return;
+  if (ready && !operatorRun()) return;
   await db.execute(sql`CREATE TABLE IF NOT EXISTS cr_institutions (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, country TEXT,
     grade_system TEXT NOT NULL DEFAULT 'gpa4', credit_system TEXT NOT NULL DEFAULT 'us',

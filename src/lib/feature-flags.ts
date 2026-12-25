@@ -4,6 +4,7 @@
 //   1. DB override (admin toggle)  ->  2. env var FEATURE_<ENV>  ->  3. default
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export interface FlagDef { key: string; env: string; label: string; desc: string; def: boolean; group: string; }
 
@@ -43,8 +44,11 @@ function envOverride(envName: string): boolean | null {
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
+/** What the button on /admin/setup runs. */
+export function ensureFeatureFlagSchema(): Promise<void> { return ensureSchema(); }
+
 function ensureSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS feature_flags (

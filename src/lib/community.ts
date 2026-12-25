@@ -1,5 +1,6 @@
 // Community surfaces: study groups, clubs, hackathons, collaboration boards.
 // All self-bootstrapping. Keeps schema in one file so cross-page features stay coherent.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -7,7 +8,7 @@ function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 let ready: Promise<void> | null = null;
 
 export function ensureCommunitySchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       // Study groups — small peer cohorts around a specific course/topic

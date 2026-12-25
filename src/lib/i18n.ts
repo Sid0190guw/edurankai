@@ -3,6 +3,8 @@
 // MARKS anything still missing (never a blank) so coverage is honest. dir()/isRTL() drive right-to-
 // left layout. Real translations are provided for what we actually have; everything else is clearly
 // untranslated, not invented. Per-user locale persists in edu_student_settings (reused).
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 export const BASE_LOCALE = 'en';
 export interface LocaleInfo { code: string; name: string; native: string; dir: 'ltr' | 'rtl' }
 export const LOCALES: LocaleInfo[] = [
@@ -77,7 +79,9 @@ export function coverageMerged(locale: string, overrides: Record<string, string>
 const I18N_DDL = `CREATE TABLE IF NOT EXISTS edu_i18n_strings (locale text NOT NULL, key text NOT NULL, value text NOT NULL, updated_by text, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (locale, key))`;
 let _ready = false;
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
-async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready) { await db.execute(sql.raw(I18N_DDL)); _ready = true; } return { db, sql }; }
+async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); if (!_ready || operatorRun()) { await db.execute(sql.raw(I18N_DDL)); _ready = true; } return { db, sql }; }
+/** What the button on /admin/setup runs. */
+export async function ensureI18nSchema(): Promise<void> { await ctx(); }
 export async function getStringOverrides(locale: string): Promise<Record<string, string>> {
   const { db, sql } = await ctx();
   const out: Record<string, string> = {};

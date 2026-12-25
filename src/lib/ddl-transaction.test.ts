@@ -134,13 +134,14 @@ describe('nothing sends DDL through the simple protocol on its own any more', ()
   // THIS IS THE TEST THAT WOULD HAVE CAUGHT IT. Seven files each wrote
   // `sqlClient().unsafe(guardedDdl(ddl)).simple()`, every one of them with a careful comment
   // explaining why the batch was correct — and every one of them left a poisoned connection behind
-  // the moment a statement failed. The rule is now structural: one sender, and it is runGuardedDdl.
+  // the moment a statement failed. The rule is now structural: one file sends, and it is ensure-once.
   const ALLOWED: Record<string, string> = {
-    'lib/ensure-once.ts': 'runGuardedDdl — the one sender, inside a driver-owned transaction',
+    'lib/ensure-once.ts': 'runGuardedDdl, inside a transaction the driver opens, and sendBoundedDdl, one message with '
+      + 'no BEGIN in its text, which Postgres runs as one implicit transaction and leaves the connection idle',
     'lib/db/index.ts': 'healAbortedTransactions — sends ROLLBACK, which is the cure, not the cause',
   };
 
-  it('has exactly one sender, and it opens its transaction through the driver', () => {
+  it('sends DDL through .simple() from one file only', () => {
     const offenders: string[] = [];
     for (const { rel, raw } of sourceFiles()) {
       if (!/\.simple\(\)/.test(raw)) continue;          // cheap: raw cannot hide what stripping removes

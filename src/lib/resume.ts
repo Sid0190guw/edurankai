@@ -3,6 +3,7 @@
 // The /resume tool is public (no login), so we capture each generated resume —
 // attaching the user id when present — for quality and security review. The data
 // is fully editable and managed ONLY by a super admin via /admin/resumes.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { textIn } from '@/lib/pg-array';
@@ -11,7 +12,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
 export function ensureResumeSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS resume_submissions (

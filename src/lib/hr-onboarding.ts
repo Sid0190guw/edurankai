@@ -4,6 +4,8 @@
 // open them without the file ever passing through our servers. Hard cap: MAX_DOCS per hire.
 // Feeds the BGV education check (hr-bgv.ts) rather than duplicating it.
 
+import { operatorRun } from '@/lib/schema-bootstrap';
+
 export const MAX_DOCS = 5;
 
 // WHAT MAY BE ASKED FOR. This list is engagement-BLIND on purpose -- it says what a document IS,
@@ -74,9 +76,11 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const d of DDL) await db.execute(sql.raw(d)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const d of DDL) await db.execute(sql.raw(d)); _ready = true; }
   return { db, sql };
 }
+/** What the button on /admin/setup runs. */
+export async function ensureOnboardingDocsSchema(): Promise<void> { await ctx(); }
 
 export interface OnboardingDoc {
   id: number; userId: string; docType: string; title: string; driveUrl: string;

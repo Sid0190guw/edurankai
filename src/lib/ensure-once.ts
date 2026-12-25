@@ -71,7 +71,7 @@ const cache = new Map<string, Promise<void>>();
 // go green while the verification step underneath kept reporting the same tables missing -- which is
 // verbatim the "ok: true, ran: 8, failed: 0 while ten tables were missing" failure this file's own
 // header cites as the reason the swallow below is never silent.
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlApplier, ddlPermitted, operatorRunOnce } from '@/lib/schema-bootstrap';
 
 function bootstrapDisabled(): boolean {
   return !ddlPermitted();
@@ -122,13 +122,19 @@ export function forgetEnsureFailures(): void {
 
 export function ensureOnce(key: string, fn: () => Promise<void>): Promise<void> {
   if (bootstrapDisabled()) return Promise.resolve();
-  let p = cache.get(key);
+  // AN OPERATOR RUN ASKS AGAIN. The process-wide memo answers "done" for a key that finished once in
+  // this instance's life, and a press of the button on /admin/setup has to look for itself: a table
+  // can have gone missing since, and a module whose statements catch their own errors finishes
+  // "done" having created nothing. So inside a run the memo is the run's own, and a key that several
+  // modules share still runs once per press. Outside a run nothing here changes.
+  const memo = operatorRunOnce() || cache;
+  let p = memo.get(key);
   if (!p) {
     p = fn().catch((e) => {
-      cache.delete(key); // don't cache failures — retry on the next call
+      memo.delete(key); // don't cache failures — retry on the next call
       throw e;
     });
-    cache.set(key, p);
+    memo.set(key, p);
   }
   // Swallow here so callers keep their existing "tolerate missing schema"
   // behaviour; the retry-on-failure is handled by the cache.delete above.
@@ -236,8 +242,9 @@ export function ensureBatch(key: string, ddl: string): Promise<void> {
 /**
  * Send a block of idempotent DDL as one round trip, inside a transaction the DRIVER owns.
  *
- * The only sender in this repository. Nothing else may call `.simple()` on DDL: see the reckoning
- * above, and src/lib/ddl-transaction.test.ts, which fails the build if a second one appears.
+ * One of the two senders in this repository, both in this file; sendBoundedDdl below is the other.
+ * Nothing else may call `.simple()` on DDL: see the reckoning above, and
+ * src/lib/ddl-transaction.test.ts, which fails the build if another file does.
  *
  * WHY THE TRANSACTION AT ALL — the lock argument, which has not changed. Every statement here is
  * idempotent and nearly all are no-ops in production, but ALTER TABLE takes its ACCESS EXCLUSIVE
@@ -252,6 +259,8 @@ export function ensureBatch(key: string, ddl: string): Promise<void> {
  * that a failure cannot be left behind on the connection.
  */
 export async function runGuardedDdl(ddl: string): Promise<void> {
+  const applier = ddlApplier();
+  if (applier) return applier.apply(ddl);
   const { sqlClient, healAbortedTransactions } = await import('@/lib/db');
   try {
     await sqlClient().begin(async (tx: any) => {
@@ -267,10 +276,30 @@ export async function runGuardedDdl(ddl: string): Promise<void> {
 }
 
 /**
+ * Send idempotent DDL as one message with no transaction around it: one round trip instead of three.
+ *
+ * FOR THE SETUP BUTTON (src/lib/schema-repair.ts), which can have several hundred of these to send.
+ * Postgres runs a message that holds more than one statement as one implicit transaction, and this
+ * message always holds at least three (the two limits and the DDL). So the two SET LOCAL limits apply
+ * to the statements after them, a failure undoes the whole message, and because the text carries no
+ * BEGIN the connection goes back to the pool idle, not inside an aborted transaction. That last part
+ * is the 2026-08-24 fault src/lib/ddl-transaction.test.ts is about: it was BEGIN written into the
+ * text that left connections poisoned, never the batching itself.
+ *
+ * Like runGuardedDdl it rejects with the real Postgres error.
+ */
+export async function sendBoundedDdl(ddl: string): Promise<void> {
+  const { sqlClient } = await import('@/lib/db');
+  await sqlClient().unsafe(guardedDdlBody(ddl)).simple();
+}
+
+/**
  * The guarded DDL body: bounded locks, no transaction control.
  *
- * NO BEGIN AND NO COMMIT, and that absence is the fix. Whoever sends this must open the transaction
- * through the driver so that a failure is rolled back rather than left on the connection.
+ * NO BEGIN AND NO COMMIT, and that absence is the fix. Whoever sends this must either open the
+ * transaction through the driver (runGuardedDdl) or send it as one message with no transaction
+ * control in it at all (sendBoundedDdl), which Postgres runs as one implicit transaction. Either way
+ * a failure is rolled back rather than left on the connection.
  */
 export function guardedDdlBody(ddl: string): string {
   const body = ddl.trim().replace(/;[ \t\r\n]*$/, '');

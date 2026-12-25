@@ -17,6 +17,7 @@
 // is the SQL that failed and e.cause.message is the actual Postgres complaint.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -38,7 +39,7 @@ export type CrmStage = typeof CRM_STAGES[number];
 let ready: Promise<{ ok: boolean; error?: string }> | null = null;
 
 export function ensureCrmSchema(): Promise<{ ok: boolean; error?: string }> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS crm_contacts (

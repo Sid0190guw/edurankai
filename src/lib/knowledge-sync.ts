@@ -3,7 +3,7 @@
 // chain along relationships (equation/formula -> animation -> assessment -> voice -> translations),
 // push local dirty up + pull server changes down, and set synchronizationState=conflict when BOTH
 // sides changed (never a silent overwrite). Reconciles the objects Prompt 6 enqueues on reconnect.
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import type { RelationshipType } from '@/lib/kernel';
 import type { ProgressEntry } from '@/lib/offline/manifest-schema';
 import { uuidIn } from '@/lib/pg-array';
@@ -88,7 +88,7 @@ let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 export async function ensureSyncSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   // edu_sync_queue exists (Prompt 6); add base_version for conflict detection (additive).
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_sync_queue (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), object_id UUID NOT NULL, state TEXT NOT NULL DEFAULT 'dirty', source TEXT, user_id UUID, resolved BOOLEAN NOT NULL DEFAULT false, enqueued_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`ALTER TABLE edu_sync_queue ADD COLUMN IF NOT EXISTS base_version INTEGER`));

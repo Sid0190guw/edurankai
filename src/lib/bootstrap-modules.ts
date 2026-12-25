@@ -16,9 +16,15 @@
 // So the list lives here and both import it. A module added in one place is added in both, and
 // neither surface can quietly fall behind again.
 //
-// EVERY ENTRY IS IDEMPOTENT AND ADDITIVE. CREATE TABLE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS
-// inside an ensureOnce guard. Nothing here drops or alters existing data, and running it twice does
-// nothing the second time.
+// EVERY ENTRY CAN BE RUN TWICE WITH THE SAME RESULT, AND NONE OF THEM DELETES OR RETYPES ANYTHING.
+// Almost every statement is CREATE ... IF NOT EXISTS or ADD COLUMN IF NOT EXISTS. The few that are
+// not are each listed with its reason in src/lib/bootstrap-modules.test.ts, which fails the moment a
+// new one appears: a NOT NULL relaxed, a column default, an index replaced by a wider one only after
+// the wider one exists, a guard trigger re-created, and the seed rows and the order backfill some
+// modules write the first time they run.
+
+import { compareWithLive, SchemaRepair, type LiveShape } from '@/lib/schema-repair';
+
 export interface BootstrapModule {
   /** What the operator sees when this one fails. */
   name: string;
@@ -143,6 +149,243 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // These two have no exported ensure; a harmless READ triggers the same internal bootstrap.
   { name: 'error-log', run: async () => (await import('@/lib/logger')).recentErrors(1) },
   { name: 'job-queue', run: async () => (await import('@/lib/job-queue')).claimBatch(0) },
+  // ===============================================================================================
+  // EVERYTHING ELSE A PAGE NEEDS, REGISTERED 2026-12-25
+  // ===============================================================================================
+  //
+  // Request-path DDL has been off in production since 2026-08-23, and each module below creates its
+  // tables "the first time somebody opens it". On the live site that first time creates nothing, so
+  // any table that only its own module creates is absent there until something else makes it. The
+  // health check was already reporting two (aq_calendar_feed and aq_study_plan, behind the learning
+  // calendar feed) as refused statements. This list is what lets one press create all of them.
+  //
+  // REGISTERING A MODULE WHOSE TABLES ALREADY EXIST COSTS NOTHING. The button reads the catalogue
+  // first and sends only what is missing (src/lib/schema-repair.ts), so a complete module is a few
+  // planned statements and no round trip.
+  //
+  // THE ORDER IS BY DEPENDENCY: a module that REFERENCES or alters another module's table comes after
+  // the module that creates it. src/lib/bootstrap-modules.test.ts runs every entry against a
+  // recording stand-in and fails if a table is referenced before it is created.
+  //
+  // --- Mail ---
+  // The product schema owns mail_automations and mail_automation_runs, which the automation entry
+  // below alters, so it runs first.
+  { name: 'mail-product', run: async () => (await import('@/lib/mail-product/schema')).ensureMailProductSchema() },
+  { name: 'mail-drafts', run: async () => (await import('@/lib/mail-drafts')).ensureDraftSchema() },
+  { name: 'mail-shared-mailboxes', run: async () => (await import('@/lib/mail-shared')).ensureSharedSchema() },
+  // The mail platform adds columns to api_keys and mailapi_messages, so both owners run before it.
+  { name: 'api-keys', run: async () => (await import('@/lib/api-keys')).ensureApiKeysSchema() },
+  // Runs ensureMailApiSchema() first, because the daily counter references mailapi_orgs.
+  { name: 'mail-developer-api', run: async () => (await import('@/lib/mailapi/send')).ensureDailySendsSchema() },
+  // The mail platform: 47 mp_* tables. Domains, workspaces and automation all reference them.
+  { name: 'mail-platform', run: async () => (await import('@/lib/mailplatform/schema')).ensureMailPlatformSchema() },
+  { name: 'mail-domains', run: async () => (await import('@/lib/mailplatform/domains/store')).ensureDomainSchema() },
+  { name: 'mail-workspaces', run: async () => (await import('@/lib/mailplatform/saas/pg-store')).ensureSaasSchema() },
+  { name: 'mail-automation', run: async () => (await import('@/lib/mailplatform/pg-store')).ensureAutomationSchema() },
+  { name: 'mail-event-stream', run: async () => (await import('@/lib/mailplatform/events')).ensureEventStreamSchema() },
+  { name: 'mail-benchmarks', run: async () => (await import('@/lib/mailplatform/bench-store')).ensureBenchSchema() },
+  { name: 'mail-continuity', run: async () => (await import('@/lib/mailops/continuity-store')).ensureContinuitySchema() },
+  // --- People and HR ---
+  { name: 'announcements', run: async () => (await import('@/lib/announcements')).ensureAnnouncementSchema() },
+  { name: 'recognition', run: async () => (await import('@/lib/recognition')).ensureRecognitionSchema() },
+  { name: 'hr-events', run: async () => (await import('@/lib/hr-events')).ensureHrEventsSchema() },
+  { name: 'ai-boundary', run: async () => (await import('@/lib/ai-boundary')).ensureBoundarySchema() },
+  { name: 'provenance', run: async () => (await import('@/lib/provenance')).ensureProvenanceSchema() },
+  { name: 'evidence-graph', run: async () => (await import('@/lib/evidence-graph')).ensureEvidenceGraphSchema() },
+  { name: 'skill-ontology', run: async () => (await import('@/lib/skill-ontology')).ensureSkillOntologySchema() },
+  { name: 'job-twin', run: async () => (await import('@/lib/job-twin')).ensureJobTwinSchema() },
+  { name: 'benefits', run: async () => (await import('@/lib/benefits')).ensureBenefitsSchema() },
+  // Exit records alter hr_separations, and settlement reads both.
+  { name: 'hr-separations', run: async () => (await import('@/lib/hr-separation')).ensureSeparationSchema() },
+  { name: 'hr-exits', run: async () => (await import('@/lib/hr-separation')).ensureExitSchema() },
+  { name: 'hr-settlement', run: async () => (await import('@/lib/settlement')).ensureSettlementSchema() },
+  { name: 'hr-moves', run: async () => (await import('@/lib/hr-lifecycle')).ensureMoveSchema() },
+  { name: 'hr-probation-decisions', run: async () => (await import('@/lib/hr-lifecycle')).ensureProbationDecisionSchema() },
+  { name: 'internship-credit', run: async () => (await import('@/lib/eims-credit')).ensureCreditSchema() },
+  { name: 'internship-outcomes', run: async () => (await import('@/lib/eims-outcomes')).ensureOutcomeSchema() },
+  { name: 'manager-intelligence', run: async () => (await import('@/lib/manager-intelligence/schema')).ensureManagerIntelligenceSchema() },
+  { name: 'intelligence', run: async () => (await import('@/lib/intelligence/schema')).ensureIntelligenceSchema() },
+  { name: 'interview-intelligence', run: async () => (await import('@/lib/interview-intelligence')).ensureInterviewIntelSchema() },
+  { name: 'fusion', run: async () => (await import('@/lib/fusion/schema')).ensureFusionSchema() },
+  { name: 'foundational-record', run: async () => (await import('@/lib/foundational/schema')).ensureFoundationalSchema() },
+  // HORIZON. Its core schema holds the consent record the application form writes on every
+  // application, and the four after it reference the core.
+  { name: 'horizon', run: async () => (await import('@/lib/horizon/schema')).ensureHorizonSchema() },
+  { name: 'horizon-intake', run: async () => (await import('@/lib/horizon/intake/schema')).ensureHorizonIntakeSchema() },
+  { name: 'horizon-interpretation', run: async () => (await import('@/lib/horizon/interpretation/store')).ensureHorizonInterpretationSchema() },
+  { name: 'horizon-feedback', run: async () => (await import('@/lib/horizon/feedback/schema')).ensureHorizonFeedbackSchema() },
+  { name: 'horizon-signals', run: async () => (await import('@/lib/horizon/signal-engine')).ensureSignalEngineSchema() },
+  // --- Learning ---
+  { name: 'programmes', run: async () => (await import('@/lib/aquin-programs')).ensureProgramsSchema() },
+  { name: 'competencies', run: async () => (await import('@/lib/aquin-competencies')).ensureCompetencySchema() },
+  { name: 'enrolment-events', run: async () => (await import('@/lib/enrolment')).ensureEnrolmentSchema() },
+  { name: 'credentials', run: async () => (await import('@/lib/credential')).ensureCredentialSchema() },
+  { name: 'credential-store', run: async () => (await import('@/lib/credential-store')).ensure() },
+  { name: 'calendar', run: async () => (await import('@/lib/calendar')).ensureCalendarSchema() },
+  { name: 'learning-calendar', run: async () => (await import('@/lib/aquintutor-calendar')).ensureCalendarSchema() },
+  { name: 'course-community', run: async () => (await import('@/lib/edu-community')).ensureCommunitySchema() },
+  { name: 'learning-notices', run: async () => (await import('@/lib/edu-notify')).ensureNotifySchema() },
+  { name: 'render-policy', run: async () => (await import('@/lib/render-policy')).ensureRenderSchema() },
+  { name: 'render-profile', run: async () => (await import('@/lib/render-profile')).ensureProfileSchema() },
+  { name: 'offline-packages', run: async () => (await import('@/lib/offline-package')).ensureOfflineSchema() },
+  // proctoring adds a column to edu_attempts, which assessment creates.
+  { name: 'assessment', run: async () => (await import('@/lib/assessment')).ensureAssessmentSchema() },
+  { name: 'proctoring', run: async () => (await import('@/lib/proctor')).ensureProctorSchema() },
+  { name: 'class-moderation', run: async () => (await import('@/lib/moderation')).ensureModerationSchema() },
+  { name: 'learning-hub', run: async () => (await import('@/lib/hub')).ensureHubSchema() },
+  { name: 'admissions', run: async () => (await import('@/lib/admissions')).ensureAdmissionsSchema() },
+  { name: 'course-payments', run: async () => (await import('@/lib/course-payments')).ensureCoursePaymentsSchema() },
+  { name: 'learning-admin', run: async () => (await import('@/lib/learning-admin')).ensureLearningAdminSchema() },
+  // gamification and leagues add columns to xp_events and user_xp, which xp creates.
+  { name: 'xp', run: async () => (await import('@/lib/xp')).ensureXpSchema() },
+  { name: 'gamification', run: async () => (await import('@/lib/gamification')).ensureGamificationSchema() },
+  { name: 'atelier', run: async () => (await import('@/lib/aquintutor-atelier')).ensureAtelierSchema() },
+  { name: 'tutor-questions', run: async () => (await import('@/lib/ask-aquin')).ensureTutorSchema() },
+  { name: 'board-assessments', run: async () => (await import('@/lib/board-assess')).ensureBoardAssessSchema() },
+  { name: 'learner-accounts', run: async () => (await (await import('@/lib/aquin/store')).aquinStore()).ensureSchema() },
+  // --- Platform ---
+  { name: 'invoices', run: async () => (await import('@/lib/invoices')).ensureInvoiceSchema() },
+  { name: 'crm', run: async () => (await import('@/lib/crm')).ensureCrmSchema() },
+  { name: 'mentors', run: async () => (await import('@/lib/mentors')).ensureMentorSchema() },
+  { name: 'community-feed', run: async () => (await import('@/lib/feed')).ensureFeedSchema() },
+  { name: 'safety', run: async () => (await import('@/lib/safety')).ensureSafetySchema() },
+  { name: 'plugins', run: async () => (await import('@/lib/plugins/store')).ensurePluginSchema() },
+  { name: 'key-register', run: async () => (await import('@/lib/crypto/keys')).ensureCryptoSchema() },
+  { name: 'security-signals', run: async () => (await import('@/lib/security/signals')).ensureSecuritySchema() },
+  // --- The rest ---
+  //
+  // Most of these are expected to exist already, from before request-path DDL was switched off.
+  // Expected is not the same as checked, and an entry costs nothing when its tables are there.
+  { name: 'account-credit', run: async () => (await import('@/lib/account-credit')).ensureCreditSchema() },
+  { name: 'activity-feed', run: async () => (await import('@/lib/activity-feed')).ensureActivitySchema() },
+  { name: 'activity-log', run: async () => (await import('@/lib/activity-log')).ensureActivityLogSchema() },
+  { name: 'ai-tutor', run: async () => (await import('@/lib/ai-tutor')).ensureTutorConversationSchema() },
+  { name: 'app-settings', run: async () => (await import('@/lib/app-settings')).ensureAppSettingsSchema() },
+  { name: 'applicant-location', run: async () => (await import('@/lib/applicant-location')).ensureLocationSchema() },
+  { name: 'applicant-profile', run: async () => (await import('@/lib/applicant-profile')).ensureApplicantProfileSchema() },
+  { name: 'application-appeals', run: async () => (await import('@/lib/application-appeals')).ensureAppealsSchema() },
+  { name: 'application-intent', run: async () => (await import('@/lib/application-intent')).ensureApplicationIntentsSchema() },
+  { name: 'application-sources', run: async () => (await import('@/lib/application-sources')).ensureSourceSchema() },
+  { name: 'application-stages', run: async () => (await import('@/lib/application-stages')).ensureStageSchema() },
+  { name: 'aquin-immersive', run: async () => (await import('@/lib/aquin-immersive')).ensureImmersiveSchema() },
+  { name: 'aquin-partners', run: async () => (await import('@/lib/aquin-partners')).ensurePartnersSchema() },
+  { name: 'aquintutor-authoring', run: async () => (await import('@/lib/aquintutor-authoring')).ensureAquintutorAuthoringSchema() },
+  { name: 'aquintutor-learn', run: async () => (await import('@/lib/aquintutor-learn')).ensureLearnSchema() },
+  { name: 'aquintutor-research', run: async () => (await import('@/lib/aquintutor-research')).ensureResearchSchema() },
+  { name: 'aquintutor-share', run: async () => (await import('@/lib/aquintutor-share')).ensureShareSchema() },
+  { name: 'aquintutor-srs', run: async () => (await import('@/lib/aquintutor-srs')).ensureSrsSchema() },
+  { name: 'assets', run: async () => (await import('@/lib/assets')).ensureAssetSchema() },
+  { name: 'attendance', run: async () => (await import('@/lib/attendance-schema')).ensureAttendanceSchema() },
+  { name: 'attendance-verify', run: async () => (await import('@/lib/attendance-verify')).ensureFaceVerifySchema() },
+  { name: 'attendance-working-time', run: async () => (await import('@/lib/attendance-schema')).ensureWorkingTimeSchema() },
+  { name: 'board-session', run: async () => (await import('@/lib/board-session')).ensureBoardSessionSchema() },
+  { name: 'breakout', run: async () => (await import('@/lib/breakout')).ensureBreakoutSchema() },
+  { name: 'broadcast', run: async () => (await import('@/lib/broadcast')).ensureBroadcastSchema() },
+  { name: 'campus-ambassadors', run: async () => (await import('@/lib/campus-ambassadors')).ensureCaSchema() },
+  { name: 'career-intel', run: async () => (await import('@/lib/career-intel/store')).ensureCareerIntelSchema() },
+  { name: 'certificates', run: async () => (await import('@/lib/certificates')).ensureCertificateSchema() },
+  { name: 'chat', run: async () => (await import('@/lib/chat-schema')).ensureChatSchema() },
+  { name: 'classrooms', run: async () => (await import('@/lib/classrooms')).ensureClassroomSchema() },
+  { name: 'community', run: async () => (await import('@/lib/community')).ensureCommunitySchema() },
+  { name: 'content-crud', run: async () => (await import('@/lib/content-crud')).ensureContentCrudSchema() },
+  { name: 'contracts', run: async () => (await import('@/lib/contracts')).ensureContractSchema() },
+  { name: 'course-pricing', run: async () => (await import('@/lib/course-pricing')).ensureCoursePricingSchema() },
+  { name: 'course-sessions', run: async () => (await import('@/lib/course-sessions')).ensureCourseSessionSchema() },
+  { name: 'course-waiver', run: async () => (await import('@/lib/course-waiver')).ensureCourseWaiverSchema() },
+  { name: 'credit-ledger', run: async () => (await import('@/lib/credit-ledger')).ensureTermColumns() },
+  { name: 'credit-week-ledger', run: async () => (await import('@/lib/credit-week-ledger')).ensureCreditWeekSchema() },
+  { name: 'documents', run: async () => (await import('@/lib/documents')).ensureDocumentSchema() },
+  { name: 'edu-runtime', run: async () => (await import('@/lib/edu-runtime')).ensureRuntimeSchema() },
+  { name: 'eims-activity', run: async () => (await import('@/lib/eims-activity')).ensureActivitySchema() },
+  { name: 'eims-evidence', run: async () => (await import('@/lib/eims-evidence')).ensureEvidenceSchema() },
+  { name: 'eims-programme', run: async () => (await import('@/lib/eims-programme')).ensureProgrammeSchema() },
+  { name: 'eims-schedule', run: async () => (await import('@/lib/eims-schedule')).ensureScheduleSchema() },
+  { name: 'eims-workload', run: async () => (await import('@/lib/eims-workload')).ensureWorkloadSchema() },
+  { name: 'employee-tasks', run: async () => (await import('@/lib/employee-tasks')).ensureTaskSchema() },
+  { name: 'expenses', run: async () => (await import('@/lib/expenses')).ensureExpenseSchema() },
+  { name: 'fee-waiver', run: async () => (await import('@/lib/fee-waiver')).ensureFeeWaiverSchema() },
+  { name: 'fee-waiver-coupons', run: async () => (await import('@/lib/fee-waiver-coupons')).ensureCouponSchema() },
+  { name: 'founder', run: async () => (await import('@/lib/founder')).ensureFounderSchema() },
+  { name: 'friends', run: async () => (await import('@/lib/friends')).ensureFriendSchema() },
+  { name: 'hei-editorial', run: async () => (await import('@/lib/hei-editorial')).ensureHeiEditorialSchema() },
+  { name: 'helpdesk', run: async () => (await import('@/lib/helpdesk')).ensureHelpdeskSchema() },
+  { name: 'hire-completion', run: async () => (await import('@/lib/hire-completion')).ensureHireHandoffSchema() },
+  { name: 'hiring-invitations', run: async () => (await import('@/lib/hiring/invitations')).ensureInvitationSchema() },
+  { name: 'hr-bgv', run: async () => (await import('@/lib/hr-bgv')).ensureBgvSchema() },
+  { name: 'hr-classification', run: async () => (await import('@/lib/hr-classification')).ensureClassificationSchema() },
+  { name: 'hr-flags', run: async () => (await import('@/lib/hr-flags')).ensureFlagsSchema() },
+  { name: 'hr-leave', run: async () => (await import('@/lib/hr-leave')).ensureLeaveSchema() },
+  { name: 'hr-onboarding', run: async () => (await import('@/lib/hr-onboarding')).ensureOnboardingDocsSchema() },
+  { name: 'hr-requisition', run: async () => (await import('@/lib/hr-requisition')).ensureRequisitionSchema() },
+  { name: 'hr-support', run: async () => (await import('@/lib/hr-support')).ensureHrSupportSchema() },
+  { name: 'hr-wallet', run: async () => (await import('@/lib/hr-wallet')).ensureWalletSchema() },
+  { name: 'huddle-session', run: async () => (await import('@/lib/huddle-session')).ensureHuddleSchema() },
+  { name: 'i18n', run: async () => (await import('@/lib/i18n')).ensureI18nSchema() },
+  { name: 'interview-feedback', run: async () => (await import('@/lib/interview-feedback')).ensurePanelSchema() },
+  { name: 'kernel', run: async () => (await import('@/lib/kernel/schema')).ensureKernelSchema() },
+  { name: 'knowledge-base', run: async () => (await import('@/lib/knowledge-base')).ensureKnowledgeSchema() },
+  { name: 'leagues', run: async () => (await import('@/lib/leagues')).ensureLeagueSchema() },
+  { name: 'lesson-video', run: async () => (await import('@/lib/lesson-video')).ensureLessonVideoColumns() },
+  { name: 'llm', run: async () => (await import('@/lib/llm/gateway')).ensureLlmSchema() },
+  { name: 'loans', run: async () => (await import('@/lib/loans')).ensureLoanSchema() },
+  { name: 'lti', run: async () => (await import('@/lib/lti')).ensureLtiSchema() },
+  { name: 'mail-advanced', run: async () => (await import('@/lib/mail-advanced')).ensureMailAdvancedSchema() },
+  { name: 'mail-campaigns', run: async () => (await import('@/lib/mail-campaigns')).ensureCampaignSchema() },
+  { name: 'mail-contacts', run: async () => (await import('@/lib/mail-contacts')).ensureContactSchema() },
+  { name: 'mail-groups', run: async () => (await import('@/lib/mail-groups')).ensureMailGroupsSchema() },
+  { name: 'mail-imap', run: async () => (await import('@/lib/mail-imap')).ensureImapSchema() },
+  { name: 'mail-search', run: async () => (await import('@/lib/mail-search')).ensureSearchSchema() },
+  { name: 'mail-threading', run: async () => (await import('@/lib/mail-threading')).ensureThreadingSchema() },
+  { name: 'mailgov', run: async () => (await import('@/lib/mailgov/schema')).ensureGovernanceSchema() },
+  { name: 'mailint', run: async () => (await import('@/lib/mailint/schema')).ensureMailIntSchema() },
+  { name: 'meet', run: async () => (await import('@/lib/meet-schema')).ensureMeetSchema() },
+  { name: 'mind', run: async () => (await import('@/lib/mind/store')).ensureMindSchema() },
+  { name: 'network', run: async () => (await import('@/lib/network')).ensureNetworkSchema() },
+  { name: 'notifications', run: async () => (await import('@/lib/notifications-schema')).ensureNotificationsSchema() },
+  { name: 'offer-verification', run: async () => (await import('@/lib/offer-verification')).ensureVerificationSchema() },
+  { name: 'onboarding-journey', run: async () => (await import('@/lib/onboarding-journey')).ensureJourneySchema() },
+  { name: 'onboarding-journey-engagement', run: async () => (await import('@/lib/onboarding-journey')).ensureJourneyEngagementSchema() },
+  { name: 'org-assignment', run: async () => (await import('@/lib/org-assignment')).ensureManagerColumn() },
+  { name: 'partner-payouts', run: async () => (await import('@/lib/partner-payouts')).ensurePayoutSchema() },
+  { name: 'payment-effects', run: async () => (await import('@/lib/payment-effects')).ensurePaymentEffectColumns() },
+  { name: 'payroll', run: async () => (await import('@/lib/payroll')).ensurePayrollSchema() },
+  { name: 'payroll-bonuses', run: async () => (await import('@/lib/payroll-bonuses')).ensureBonusSchema() },
+  { name: 'procurement', run: async () => (await import('@/lib/procurement')).ensureProcurementSchema() },
+  { name: 'profile', run: async () => (await import('@/lib/profile')).ensureProfileSchema() },
+  { name: 'projects', run: async () => (await import('@/lib/projects')).ensureProjectSchema() },
+  { name: 'referrals', run: async () => (await import('@/lib/referrals')).ensureReferralSchema() },
+  // request-threads adds columns to visvambhara_access_requests.
+  { name: 'visvambhara-access', run: async () => (await import('@/lib/visvambhara-access')).ensureVisvambharaAccessSchema() },
+  { name: 'request-threads', run: async () => (await import('@/lib/request-threads')).ensureRequestThreadSchema() },
+  { name: 'resume', run: async () => (await import('@/lib/resume')).ensureResumeSchema() },
+  { name: 'role-aicte', run: async () => (await import('@/lib/role-aicte')).ensureRoleAicteColumns() },
+  { name: 'role-products', run: async () => (await import('@/lib/role-products')).ensureRoleProductColumn() },
+  { name: 'role-security', run: async () => (await import('@/lib/role-security')).ensureRoleSecurityColumn() },
+  { name: 'site-switches', run: async () => (await import('@/lib/feature-flags')).ensureFeatureFlagSchema() },
+  { name: 'student-settings', run: async () => (await import('@/lib/student-settings')).ensureSettingsSchema() },
+  { name: 'study-abroad', run: async () => (await import('@/lib/study-abroad')).ensureStudyAbroadSchema() },
+  { name: 'submissions', run: async () => (await import('@/lib/submissions')).ensureSubmissionsSchema() },
+  { name: 'talent-pool', run: async () => (await import('@/lib/talent-pool')).ensureTalentPoolSchema() },
+  { name: 'tool-pass', run: async () => (await import('@/lib/tool-pass')).ensureToolPassSchema() },
+  { name: 'universal-certificates', run: async () => (await import('@/lib/universal-certificates')).ensureUniversalCertSchema() },
+  { name: 'wellness', run: async () => (await import('@/lib/wellness')).ensureWellnessSchema() },
+  { name: 'work-groups', run: async () => (await import('@/lib/work-groups')).ensureWorkGroupSchema() },
+  { name: 'workflow', run: async () => (await import('@/lib/workflow-schema')).ensureWorkflowSchema() },
+  { name: 'xscale', run: async () => (await import('@/lib/xscale/schema')).ensureXscaleSchema() },
+  // --- Tables only a page creates ---
+  //
+  // Some tables and columns are defined nowhere but inline in the page or API route that uses them,
+  // with no function to call. db/page-owned-tables.sql holds a copy of each, and it is bundled as
+  // text so this button can send it. src/lib/page-owned-tables.test.ts fails if a copy stops
+  // matching the file it names.
+  {
+    name: 'page-owned-tables',
+    run: async () => {
+      const { runGuardedDdl } = await import('@/lib/ensure-once');
+      const text = (await import('../../db/page-owned-tables.sql?raw')).default;
+      await runGuardedDdl(text);
+    },
+  },
 ];
 
 /** One module's outcome, in the shape both surfaces report. */
@@ -153,7 +396,14 @@ export interface BootstrapOutcome {
   error?: string;
   /** True when this module was refused by a connection an EARLIER module poisoned, then retried. */
   retriedAfterSweep?: boolean;
+  /**
+   * The tables (and their columns) this module asked for, when the run had a SchemaRepair in scope.
+   * summariseRepair() compares them with the database after the run.
+   */
+  wanted?: Record<string, string[]>;
 }
+
+const reason = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
 
 /**
  * Run every module bootstrap, in order, and report honestly what each one did.
@@ -167,40 +417,105 @@ export interface BootstrapOutcome {
  * poisoned connection made every module after it look broken and left the real cause off the screen
  * entirely. Such a module is swept and retried once, and counted as failed only if it fails again on
  * a clean connection.
+ *
+ * WITH A SchemaRepair IN SCOPE (the button on /admin/setup), each module's held-back statements are
+ * sent before the next module starts, so a failure is reported against the module whose statement
+ * it was. A statement that failed counts against its module even when the module caught the error
+ * and carried on: the operator is owed the reason, and the module's own tolerance is for visitors.
  */
 export async function runBootstrapModules(
   modules: BootstrapModule[] = BOOTSTRAP_MODULE_LIST,
 ): Promise<BootstrapOutcome[]> {
   const { healAbortedTransactions, isAbortedTransaction } = await import('@/lib/db');
+  const { ddlApplier } = await import('@/lib/schema-bootstrap');
+  const applier = ddlApplier();
+  const repair = applier instanceof SchemaRepair ? applier : null;
   const results: BootstrapOutcome[] = [];
   for (const m of modules) {
+    // The database stopped answering earlier in this run. Saying these ran would be untrue, and
+    // trying each one would only wait out the same failure two hundred times.
+    if (repair?.broken) {
+      results.push({ module: m.name, ok: false, error: 'not run, because the database could not be read: ' + repair.broken });
+      continue;
+    }
+    let outcome: BootstrapOutcome;
     try {
       await m.run();
-      results.push({ module: m.name, ok: true });
-      continue;
+      outcome = { module: m.name, ok: true };
     } catch (e: any) {
       // The real Postgres reason is on e.cause; e.message is only the failed SQL. Never swallowed —
       // one module failing must not hide behind the ones that worked.
-      const why = e?.cause?.message || e?.message || 'unknown error';
+      const why = reason(e);
       console.error('[bootstrap] ' + m.name + ' failed:', why);
       if (!isAbortedTransaction(e)) {
-        results.push({ module: m.name, ok: false, error: why });
-        continue;
-      }
-      // Not this module's fault. Clear the pool and give it the fair attempt it never had.
-      await healAbortedTransactions().catch(() => {});
-      try {
-        await m.run();
-        results.push({ module: m.name, ok: true, retriedAfterSweep: true });
-      } catch (e2: any) {
-        const why2 = e2?.cause?.message || e2?.message || 'unknown error';
-        console.error('[bootstrap] ' + m.name + ' failed after sweep:', why2);
-        results.push({ module: m.name, ok: false, error: why2, retriedAfterSweep: true });
+        outcome = { module: m.name, ok: false, error: why };
+      } else {
+        // Not this module's fault. Clear the pool and give it the fair attempt it never had.
+        await healAbortedTransactions().catch(() => {});
+        try {
+          await m.run();
+          outcome = { module: m.name, ok: true, retriedAfterSweep: true };
+        } catch (e2: any) {
+          const why2 = reason(e2);
+          console.error('[bootstrap] ' + m.name + ' failed after sweep:', why2);
+          outcome = { module: m.name, ok: false, error: why2, retriedAfterSweep: true };
+        }
       }
     }
+    // What this module left held back is its own and goes now, before the next one starts.
+    if (applier) {
+      try {
+        await applier.flush();
+      } catch (e: any) {
+        if (outcome.ok) outcome = { ...outcome, ok: false, error: reason(e) };
+      }
+    }
+    if (repair) {
+      const failures = repair.takeFailures();
+      if (outcome.ok && failures.length) outcome = { ...outcome, ok: false, error: failures.join('; ').slice(0, 400) };
+      if (!outcome.ok) console.error('[bootstrap] ' + m.name + ' failed:', outcome.error);
+      const wanted = repair.takeWanted();
+      if (wanted.size) outcome.wanted = Object.fromEntries(Array.from(wanted, ([t, c]) => [t, Array.from(c)]));
+    }
+    results.push(outcome);
   }
   // Before the caller's verification query and anything else it renders. Nothing should have
   // poisoned anything; this costs one round trip on the runs where something did.
   await healAbortedTransactions().catch(() => {});
   return results;
+}
+
+/** A run of the button, compared with the database as it was before and as it is after. */
+export interface RepairSummary {
+  /** Tables that did not exist before the run and do now. */
+  created: string[];
+  /** `table.column` that did not exist before the run and does now. */
+  added: string[];
+  /** Per module, what it asked for that still does not exist. Only modules with something listed. */
+  missing: { module: string; items: string[] }[];
+  /** Every table any module asked for. A table in here that is still missing is in `missing`. */
+  attempted: Set<string>;
+}
+
+/**
+ * What the run actually did, read from the database rather than from the modules' own answers.
+ *
+ * A table two modules both describe is counted once. A table that is missing after the run is listed
+ * under every module that asked for it, because each of those modules is incomplete without it.
+ */
+export function summariseRepair(results: BootstrapOutcome[], before: LiveShape, after: LiveShape): RepairSummary {
+  const created = new Set<string>();
+  const added = new Set<string>();
+  const missing: { module: string; items: string[] }[] = [];
+  const attempted = new Set<string>();
+  for (const r of results) {
+    if (!r.wanted) continue;
+    const wanted = new Map(Object.entries(r.wanted).map(([t, c]) => [t, new Set(c)] as [string, Set<string>]));
+    for (const t of wanted.keys()) attempted.add(t);
+    const c = compareWithLive(wanted, before, after);
+    for (const t of c.created) created.add(t);
+    for (const t of c.added) added.add(t);
+    if (c.missing.length) missing.push({ module: r.module, items: c.missing });
+  }
+  return { created: Array.from(created), added: Array.from(added), missing, attempted };
 }

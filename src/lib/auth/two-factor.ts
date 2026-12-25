@@ -22,7 +22,7 @@
 //      already shipped on this project.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   ensureTwoFactorSchema, isTotpEnabled, verifyLoginCode, checkLoginCode, SPENT_CODE_MESSAGE,
@@ -60,7 +60,7 @@ export type SignInSurface = 'admin' | 'portal' | 'aquintutor' | 'hei';
 // hatch with allowingDdl(), the next call does the real work.
 let ensured = false;
 export async function ensureSecondStepSchema(): Promise<void> {
-  if (ensured) return;
+  if (ensured && !operatorRun()) return;
   await ensureTwoFactorSchema();
   // Per-account opt-in. Absent row = not enforced, which keeps every existing
   // account on the unchanged any-one-method model.

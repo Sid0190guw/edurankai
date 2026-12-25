@@ -3,6 +3,7 @@
 // its URL only until the founder decides to surface it. The "direct connect"
 // deep-links to the founder's personal messaging number; the UI never names
 // the messaging service.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -10,7 +11,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
 export function ensureFounderSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS founder_settings (

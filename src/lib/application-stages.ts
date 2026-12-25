@@ -1,6 +1,7 @@
 // "Six steps. No surprises." — the policy commitment from /policy/recruitment.
 // This is the canonical 6-step recruitment funnel surfaced to candidates in
 // their portal and managed by admins on the application detail page.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -19,7 +20,7 @@ let ready: Promise<void> | null = null;
  * error is re-thrown for the caller to decide about.
  */
 export function ensureStageSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       // Stage as a separate column on applications. Idempotent ALTER.

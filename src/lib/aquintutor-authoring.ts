@@ -2,6 +2,7 @@
 // Implements: modules → lessons → blocks (block-based content), authoring
 // versions, per-lesson progress, per-lesson discussions, quiz attempts.
 // Self-bootstrapping schema — first call to any helper installs the tables.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -20,7 +21,7 @@ async function ex(q: any): Promise<void> {
   }
 }
 export function ensureAquintutorAuthoringSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     {
       // Modules — sections inside a course.

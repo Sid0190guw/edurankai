@@ -2,6 +2,7 @@
 // an external tool with a signed OAuth 1.0 request, and receive a grade back via
 // LTI Basic Outcomes. Consumer key/secret pairs are managed by a super-admin.
 // Hand-written OAuth 1.0 HMAC-SHA1 (no libraries).
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { createHmac, createHash, randomBytes } from 'node:crypto';
@@ -10,7 +11,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 let ready: Promise<void> | null = null;
 export function ensureLtiSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS lti_consumers (

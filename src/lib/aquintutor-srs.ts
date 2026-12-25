@@ -4,6 +4,7 @@
 // so the schedule follows the learner across devices. Authored decks, no LLM.
 // Self-bootstrapping schema (CREATE IF NOT EXISTS at runtime), consistent with
 // the rest of aquintutor-learn.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -42,7 +43,7 @@ export const DECK_BY_ID: Record<string, Deck> = Object.fromEntries(DECKS.map((d)
 
 let ready: Promise<void> | null = null;
 export function ensureSrsSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_srs_card (

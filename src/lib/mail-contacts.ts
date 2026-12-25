@@ -24,6 +24,7 @@
 //      who unsubscribed must NOT make them mailable again; the suppression row is keyed by address
 //      and survives the delete. This is the single most common way a mail system re-mails somebody
 //      who asked it to stop.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { textIn, uuidIn, textArray } from '@/lib/pg-array';
@@ -49,7 +50,7 @@ let ready: Promise<void> | null = null;
  * for its lifetime, which is the fault ensureOnce() and application-stages.ts were both repaired for.
  */
 export function ensureContactSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       // The shared tables come from here. Never redefined below.

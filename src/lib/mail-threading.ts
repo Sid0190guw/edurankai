@@ -29,6 +29,7 @@
 // original, reply, reply-all, forward, nested replies — and splitQuoted() finds the part of a
 // message that is a repetition of what is already on screen. Both are PURE, so they are tested
 // against fixtures rather than against a database.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { textIn } from '@/lib/pg-array';
@@ -155,7 +156,7 @@ export function buildReferences(parentReferences: string | null | undefined, par
 let threadSchemaReady: Promise<void> | null = null;
 
 export function ensureThreadingSchema(): Promise<void> {
-  if (!threadSchemaReady) threadSchemaReady = bootstrapThreadingSchema();
+  if (!threadSchemaReady || operatorRun()) threadSchemaReady = bootstrapThreadingSchema();
   return threadSchemaReady;
 }
 

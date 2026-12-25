@@ -2,6 +2,7 @@
 // workspace. Manage references (add / tag / status / notes), export clean
 // citations (APA, IEEE, BibTeX) computed from structured fields, and track
 // thesis milestones. Server-persisted, self-bootstrapping schema, no LLM.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 
@@ -33,7 +34,7 @@ export interface Reference {
 
 let ready: Promise<void> | null = null;
 export function ensureResearchSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_ref (

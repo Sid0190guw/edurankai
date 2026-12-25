@@ -8,6 +8,7 @@ import { mdLite, latexToHtml } from '@/lib/content-render';
 import { resolveDirective, rewriteMedia } from '@/lib/render-policy';
 import type { RenderTier } from '@/lib/edu-runtime';
 import { uuidIn } from '@/lib/pg-array';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export function byteLen(s: string): number { return new TextEncoder().encode(s).length; }
 
@@ -73,7 +74,7 @@ async function ctx() { const { db } = await import('@/lib/db'); const { sql } = 
 export const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;   // 8 MB default offline budget (low-end friendly)
 
 export async function ensureOfflineSchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_offline_packages (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID, tier TEXT NOT NULL DEFAULT 'lite', unit_count INTEGER NOT NULL DEFAULT 0, bytes BIGINT NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0, manifest JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_offline_pkg_user_idx ON edu_offline_packages (user_id, created_at DESC)`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_sync_queue (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), object_id UUID NOT NULL, state TEXT NOT NULL DEFAULT 'dirty', source TEXT, user_id UUID, resolved BOOLEAN NOT NULL DEFAULT false, enqueued_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));

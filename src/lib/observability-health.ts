@@ -27,7 +27,7 @@
 // PURE — no database, no environment beyond an injectable bag. Tested.
 // ============================================================================================
 
-import { ddlPermitted } from '@/lib/schema-bootstrap';
+import { ddlPermitted, operatorRun } from '@/lib/schema-bootstrap';
 
 export type Health = 'ok' | 'degraded' | 'down';
 export interface Check { name: string; ok: boolean; critical?: boolean; detail?: string }
@@ -439,9 +439,10 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // somebody navigating the site reaches them, and every one renders today as an empty list or a
   // failed save rather than an error. db/reachable-surfaces-schema.sql creates them.
   //
-  // NONE OF THEM CAN BE FIXED BY THE REPAIR BUTTON. That registry calls exported ensure functions;
-  // page-owned DDL is inline in a page's frontmatter with no function to call. The hand-run file is
-  // the only path, which is exactly why they need to be visible here.
+  // THE REPAIR BUTTON CREATES ONLY THE ONE OF THESE THAT db/page-owned-tables.sql ALSO CARRIES
+  // (task_reminder_log). Page-owned DDL is inline in a page's frontmatter with no function to call,
+  // so the button can send only a copy kept in that file. For the rest the hand-run file is the only
+  // path, which is exactly why they need to be visible here.
   { module: 'Ask a doubt', table: 'doubts', owner: 'src/pages/portal/doubts/index.astro' },
   { module: 'Library catalogue', table: 'library_resources', owner: 'src/pages/portal/library.astro' },
   { module: 'Flashcards', table: 'flashcard_decks', owner: 'src/pages/portal/flashcards.astro' },
@@ -582,6 +583,13 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // makes both (bootstrap-modules.ts, 'legal-hold').
   { module: 'Legal hold matters', table: 'legal_matters', owner: 'src/lib/legal-hold.ts' },
   { module: 'Legal hold access log', table: 'legal_access_log', owner: 'src/lib/legal-hold.ts' },
+
+  // THE LEARNING CALENDAR FEED. /api/health was already listing both CREATEs among the refused
+  // statements while saying nothing about the tables: a learner's private calendar link is looked up
+  // in aq_calendar_feed, and the feed answers with an error while the table is absent. The "Create
+  // module tables" button makes both (bootstrap-modules.ts, 'learning-calendar').
+  { module: 'Learning calendar links', table: 'aq_calendar_feed', owner: 'src/lib/aquintutor-calendar.ts' },
+  { module: 'Learning study plan', table: 'aq_study_plan', owner: 'src/lib/aquintutor-calendar.ts' },
 ];
 
 /**
@@ -714,7 +722,7 @@ let _obsReady = false;
 
 /** Self-bootstrap this module's own two tables. Never called from the pollable /api/health. */
 export async function ensureObservabilitySchema(): Promise<void> {
-  if (_obsReady) return;
+  if (_obsReady && !operatorRun()) return;
   const { db, sql } = await ctx();
   for (const d of OBS_DDL) await db.execute(sql.raw(d));
   // NOT `= true`. A suppressed DDL run must not latch as a completed one.

@@ -17,6 +17,7 @@
 // so the surface can tell "nothing here" apart from "the query did not run".
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 export function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -33,7 +34,7 @@ let schemaBoot: Promise<{ ok: true } | { ok: false; error: string }> | null = nu
  * ONCE PER PROCESS, ADDITIVE ONLY, NEVER A DROP. Repeated calls return the first answer.
  */
 export function ensureFeedSchema(): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (schemaBoot) return schemaBoot;
+  if (schemaBoot && !operatorRun()) return schemaBoot;
   schemaBoot = (async () => {
     try {
       await db.execute(sql`

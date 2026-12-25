@@ -4,6 +4,7 @@
 // provisioning follow-up (docs/huddle-sfu-followup.md) — the low-bitrate default (audio+slides+specs)
 // is the mass-scale path. Additive self-bootstrapping table; viewer count reuses board participants.
 import { sessionInspector } from '@/lib/board-session';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const BCAST_DDL = [
   `CREATE TABLE IF NOT EXISTS edu_broadcasts (
@@ -25,9 +26,11 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 async function ctx() {
   const { db } = await import('@/lib/db');
   const { sql } = await import('drizzle-orm');
-  if (!_ready) { for (const ddl of BCAST_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
+  if (!_ready || operatorRun()) { for (const ddl of BCAST_DDL) await db.execute(sql.raw(ddl)); _ready = true; }
   return { db, sql };
 }
+/** What the button on /admin/setup runs. */
+export async function ensureBroadcastSchema(): Promise<void> { await ctx(); }
 function newId(): string { try { return (globalThis as any).crypto.randomUUID().slice(0, 8); } catch { return Math.random().toString(36).slice(2, 10); } }
 
 export interface Broadcast { id: string; host: string | null; title: string; lowBitrate: boolean; live: boolean }

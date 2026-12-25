@@ -15,6 +15,7 @@
 //
 // EVERY STATUS WRITE GOES THROUGH campaignTransition(). No function in this file writes a status it
 // invented; a campaign that could go from `completed` back to `sending` would send twice.
+import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { uuidIn } from '@/lib/pg-array';
@@ -68,7 +69,7 @@ export const ENGINE = 'p5';
  * adds to it.
  */
 export function ensureCampaignSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await ensureContactSchema();   // which calls ensureMailProductSchema() first

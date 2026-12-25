@@ -5,6 +5,7 @@
 // community consent). The participation + visibility logic is pure and unit-tested. Distinct from the
 // existing generic community (kernel-scoped edu_* tables).
 
+import { operatorRun } from '@/lib/schema-bootstrap';
 export type Scope = 'general' | 'course' | 'ko';
 /** A minor may participate only with community consent (guardian-managed, Prompt 14). Pure. */
 export function canParticipate(isMinor: boolean, communityConsent: boolean): boolean { return !isMinor || communityConsent; }
@@ -18,7 +19,7 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 let booted = false;
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 export async function ensureCommunitySchema(): Promise<void> {
-  if (booted) return; const { db, sql } = await ctx();
+  if (booted && !operatorRun()) return; const { db, sql } = await ctx();
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_threads (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), scope TEXT NOT NULL DEFAULT 'general', scope_id TEXT, title TEXT NOT NULL, created_by UUID, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS edu_posts (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), thread_id UUID NOT NULL, user_id UUID NOT NULL, body TEXT NOT NULL, parent_id UUID, removed BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`));
   await db.execute(sql.raw(`CREATE INDEX IF NOT EXISTS edu_posts_thread_idx ON edu_posts (thread_id, created_at)`));

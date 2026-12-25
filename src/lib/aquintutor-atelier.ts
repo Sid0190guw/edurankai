@@ -6,6 +6,7 @@
 // passive video.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { operatorRun } from '@/lib/schema-bootstrap';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
@@ -70,7 +71,7 @@ export const TRACK_BY_ID: Record<string, Track> = Object.fromEntries(TRACKS.map(
 
 let ready: Promise<void> | null = null;
 export function ensureAtelierSchema(): Promise<void> {
-  if (ready) return ready;
+  if (ready && !operatorRun()) return ready;
   ready = (async () => {
     try {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS aq_atelier_evidence (

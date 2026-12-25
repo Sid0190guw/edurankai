@@ -69,10 +69,10 @@ let bootstrapHidden: string[] = [];
 /** Tables no button here can create: their only definition is a db/*.sql file a human applies. */
 let bootstrapHandRun: string[] = [];
 /**
- * Tables whose creator is a PAGE or an API ROUTE, which builds them the first time somebody opens
- * the feature. No button makes them and no file is run for them, so they belong in neither list
- * above — and reporting them as a failure of this button, which is what happened before this
- * existed, is the same overclaim the split below was written to end.
+ * Monitored tables whose definition lives in a PAGE or an API ROUTE and that no module this button
+ * runs describes. On the live site a page cannot create a table (request-path DDL is off), so these
+ * need their SQL file run by hand. Kept apart from the hand-run list so neither reads as a failure
+ * of the button, which is the overclaim the split below was written to end.
  */
 let bootstrapOnFirstUse: string[] = [];
 
@@ -83,118 +83,93 @@ if (Astro.request.method === 'POST') {
     if (!can(user as any, 'settings.edit')) {
       bootstrapFailed = ['You do not have permission to change platform configuration.'];
     } else {
-      // INSIDE allowingDdl(), BECAUSE CREATING THESE TABLES IS THE BUTTON'S ONLY PURPOSE.
+      // READ THE CATALOGUE FIRST, AND STOP IF IT CANNOT BE READ.
       //
-      // db.execute refuses DDL when SCHEMA_BOOTSTRAP is off, which is the production default and is
-      // right for every request-time bootstrap that fires because somebody opened a page. This is
-      // the opposite case: a named operator pressed a button whose entire contract is "create the
-      // module tables". Without this the loop below runs, every module reports success, and nothing
-      // is created — the exact silent failure the verification step under it already exists to
-      // catch, arriving through a new door.
-      //
-      // Scoped by AsyncLocalStorage to this handler only, and the settings.edit check above is still
-      // what decides who gets here.
-      const { allowingDdl } = await import('@/lib/schema-bootstrap');
-      // A FAILURE ON ONE CONNECTION USED TO BE REPORTED AGAINST EVERY MODULE AFTER IT.
-      //
-      // On 2026-08-24 this panel listed `capability-readings`, `error-log`, `job-queue` and the
-      // verification step as having failed with "current transaction is aborted, commands ignored
-      // until end of transaction block" — and NONE of them had anything wrong. An earlier module's
-      // DDL batch had left its connection inside an aborted transaction (the mechanism, and the
-      // fix, are in src/lib/ensure-once.ts), so everything that drew that connection afterwards was
-      // refused by Postgres before it ran. The module that actually broke reported success, because
-      // ensureOnce swallows.
-      //
-      // So this loop now separates the three things that were being printed as one:
-      //   - a module that failed for its OWN reason                    -> bootstrapFailed
-      //   - a module refused by a connection somebody else poisoned    -> swept, retried once, and
-      //     only counted as failed if it fails again on a clean connection
-      //   - a reason ensureOnce swallowed                              -> bootstrapHidden
-      const { runBootstrapModules } = await import('@/lib/bootstrap-modules');
-      const { forgetEnsureFailures } = await import('@/lib/ensure-once');
-      // Failures from earlier in this instance's life are not this press's answer.
-      forgetEnsureFailures();
-      const results = await allowingDdl(() => runBootstrapModules());
-      for (const r of results) {
-        if (!r.ok) bootstrapFailed.push(r.module + ': ' + (r.error || 'unknown error'));
-      }
-      // WHAT ensureOnce SWALLOWED. Every ensureXSchema() above resolves whether or not its DDL
-      // ran, by design — callers tolerate a missing table, which is why the swallow exists. The cost
-      // is that on 2026-08-24 the module that actually failed was the one module this panel did not
-      // name, while three innocent ones were listed as broken. src/lib/ensure-once.ts now keeps the
-      // reason as well as logging it.
-      const { recentEnsureFailures } = await import('@/lib/ensure-once');
-      for (const f of recentEnsureFailures()) {
-        // 25P02 is not a module's own fault and runBootstrapModules() has already swept and retried
-        // anything that hit it; printing it here would put the cascade back on the screen.
-        if (f.code === '25P02') continue;
-        bootstrapHidden.push(f.key + ': ' + f.message);
-      }
-      // VERIFY, do not count. ensureOnce() ends in a catch that swallows, so every ensure above can
-      // return cleanly having created nothing — which is exactly what happened: this reported eight
-      // modules ready while /api/health went on finding all ten tables missing. Ask the database.
-      // THE EXPECTED LIST IS NOT HAND-KEPT HERE EITHER. It was a third copy — nineteen names,
-      // against the sixteen the endpoint checked and whatever /api/health reports — and a verify step
-      // reading a stale list reports "verified" over exactly the tables nobody remembered to add.
-      // BOOTSTRAP_MODULES in src/lib/observability-health.ts is what /api/health answers from, so all
-      // three surfaces now agree by construction.
-      const { BOOTSTRAP_MODULES } = await import('@/lib/observability-health');
-      const EXPECTED = BOOTSTRAP_MODULES.map((m) => m.table);
-      let present: string[] = [];
-      let verified = false;
+      // Every module's statements are compared with what the database already has and only the
+      // missing part is sent (src/lib/schema-repair.ts). Without that reading the run would send
+      // every statement, several thousand, and would have nothing to compare the result with.
+      const { readLiveShape, reasonOf, SchemaRepair } = await import('@/lib/schema-repair');
+      let before: Awaited<ReturnType<typeof readLiveShape>> | null = null;
       try {
-        const { db } = await import('@/lib/db');
-        const { sql } = await import('drizzle-orm');
-        // = ANY(${array}) fails with "op ANY/ALL (array) requires array on right side": the driver
-        // sends a JS array as a plain parameter, not a typed text[]. An IN list of individual
-        // placeholders is unambiguous and needs no cast.
-        const names = sql.join(EXPECTED.map((t) => sql`${t}`), sql`, `);
-        const r: any = await db.execute(sql`
-          SELECT table_name FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name IN (${names})`);
-        const rows = Array.isArray(r) ? r : (r?.rows || []);
-        present = rows.map((x: any) => String(x.table_name));
-        verified = true;
+        before = await readLiveShape();
       } catch (e: any) {
-        bootstrapFailed.push('could not verify: ' + (e?.cause?.message || e?.message || 'unknown'));
+        bootstrapFailed.push('Nothing was run, because the database\'s list of tables could not be read: ' + reasonOf(e));
       }
-      // A failed check means we do not KNOW. Reporting the tables as missing on the strength of a
-      // query that never ran is the same false certainty this whole panel exists to remove — it is
-      // what made the first run say eight modules were ready when nothing had been created.
-      if (verified) {
-        bootstrapOk = present.length + ' of ' + EXPECTED.length + ' tables exist.';
-        // TWO KINDS OF MISSING, AND TELLING SOMEBODY TO PRESS THE BUTTON AGAIN FOR THE SECOND KIND
-        // IS A LIE THIS PANEL WOULD BE TELLING ITSELF.
+      if (before) {
+        // INSIDE allowingDdl(), BECAUSE CREATING THESE TABLES IS THE BUTTON'S ONLY PURPOSE.
         //
-        // BOOTSTRAP_MODULES is broader than what this button runs, deliberately — a verify step that
-        // over-reports what is missing is safe and one that under-reports is not. But some of those
-        // tables are owned by a db/*.sql file that a human applies with psql, and no button on this
-        // deployment can create them. Listed together they read as "this failed twenty times";
-        // listed apart they read as one thing to press and another thing to run.
-        // A THIRD CATEGORY, BECAUSE TWO WAS ONE SHORT AND THE MISSING ONE FAILED LOUDLY.
+        // db.execute refuses DDL when SCHEMA_BOOTSTRAP is off, which is the production default and
+        // is right for every request-time bootstrap that fires because somebody opened a page. This
+        // is the opposite case: a named operator pressed a button whose entire contract is "create
+        // the module tables". Scoped by AsyncLocalStorage to this handler only, and the settings.edit
+        // check above is still what decides who gets here. The SchemaRepair rides in the same scope.
+        const { allowingDdl } = await import('@/lib/schema-bootstrap');
+        // A FAILURE ON ONE CONNECTION USED TO BE REPORTED AGAINST EVERY MODULE AFTER IT.
         //
-        // The split above was `db/*.sql` versus everything-else, and everything-else was reported as
-        // "still missing after this run" — a failure of the button. But nine of the tables this
-        // panel verifies are owned by a PAGE or an API ROUTE (src/pages/portal/library.astro,
-        // .../flashcards.astro, .../notes.astro, .../parent.astro, .../doubts, .../resume-builder,
-        // src/pages/api/auth/verify-by-questions.ts, src/pages/api/hiring/task-reminders.ts). Each
-        // creates its own table the first time somebody opens that feature. No button here runs
-        // them, no file is applied for them, and nothing is wrong when they are absent on a
-        // deployment where nobody has opened those screens yet.
-        //
-        // Reported as button failures they said the opposite: that pressing this had failed nine
-        // times. That is the precise defect the paragraph above objects to, one category further in.
-        const missingRows = BOOTSTRAP_MODULES.filter((m) => !present.includes(m.table));
-        const byHand = missingRows.filter((m) => m.owner.startsWith('db/'));
-        const byFirstUse = missingRows.filter((m) => m.owner.startsWith('src/pages/'));
-        const byButton = missingRows.filter((m) => !m.owner.startsWith('db/') && !m.owner.startsWith('src/pages/'));
-        if (byButton.length > 0) {
-          bootstrapFailed.push('still missing after this run: ' + byButton.map((m) => m.table).join(', '));
+        // On 2026-08-24 this panel listed `capability-readings`, `error-log`, `job-queue` and the
+        // verification step as having failed with "current transaction is aborted" — and NONE of them
+        // had anything wrong: an earlier module's batch had left its connection inside an aborted
+        // transaction (the mechanism, and the fix, are in src/lib/ensure-once.ts). The loop now
+        // separates a module that failed for its own reason from one refused by a connection somebody
+        // else poisoned (swept, retried once), and keeps what ensureOnce swallowed (below).
+        const { runBootstrapModules, summariseRepair } = await import('@/lib/bootstrap-modules');
+        const { forgetEnsureFailures } = await import('@/lib/ensure-once');
+        // Failures from earlier in this instance's life are not this press's answer.
+        forgetEnsureFailures();
+        const repair = new SchemaRepair(before);
+        const results = await allowingDdl(() => runBootstrapModules(), repair);
+        for (const r of results) {
+          if (!r.ok) bootstrapFailed.push(r.module + ': ' + (r.error || 'unknown error'));
         }
-        for (const m of byHand) bootstrapHandRun.push(m.table + ' — ' + m.owner);
-        for (const m of byFirstUse) bootstrapOnFirstUse.push(m.table + ' — ' + m.owner);
-      } else {
-        bootstrapOk = 'The modules ran. Whether the tables now exist could not be checked.';
+        // WHAT ensureOnce SWALLOWED. Every ensure resolves whether or not its DDL ran, by design —
+        // callers tolerate a missing table — so the reason is kept as well as logged.
+        const { recentEnsureFailures } = await import('@/lib/ensure-once');
+        for (const f of recentEnsureFailures()) {
+          // 25P02 is not a module's own fault and runBootstrapModules() has already swept and retried
+          // anything that hit it; printing it here would put the cascade back on the screen.
+          if (f.code === '25P02') continue;
+          bootstrapHidden.push(f.key + ': ' + f.message);
+        }
+        // VERIFY, do not count: read the catalogue again. What each module asked for is compared
+        // with it, and so is BOOTSTRAP_MODULES in src/lib/observability-health.ts, which is what
+        // /api/health answers from, so the two surfaces agree by construction.
+        let after: Awaited<ReturnType<typeof readLiveShape>> | null = null;
+        try {
+          after = await readLiveShape();
+        } catch (e: any) {
+          bootstrapFailed.push('could not verify: ' + reasonOf(e));
+        }
+        // A failed check means we do not KNOW. Reporting the tables as missing on the strength of a
+        // reading that never happened is the false certainty this whole panel exists to remove.
+        if (after) {
+          const summary = summariseRepair(results, before, after);
+          for (const m of summary.missing) {
+            bootstrapFailed.push('still missing after this run, from ' + m.module + ': ' + m.items.join(', '));
+          }
+          const { BOOTSTRAP_MODULES } = await import('@/lib/observability-health');
+          const presentCount = BOOTSTRAP_MODULES.filter((m) => after!.tables.has(m.table)).length;
+          bootstrapOk = summary.created.length + ' tables created and ' + summary.added.length
+            + ' columns added (' + repair.sent + ' statements sent, ' + repair.skipped + ' already in place). '
+            + presentCount + ' of ' + BOOTSTRAP_MODULES.length + ' monitored tables exist.';
+          // THE MONITORED TABLES THIS RUN DID NOT TRY TO MAKE, IN THE BUCKET THAT SAYS WHAT WILL.
+          //
+          // A table a module asked for and did not get is listed above, against that module. The
+          // ones below are monitored but no module in this run describes them: some belong to a
+          // db/*.sql file a human applies, some to a page that builds its own table, and anything
+          // else is a gap in the list itself. Telling somebody to press the button again for the
+          // first two kinds would be a lie this panel was telling itself.
+          const unattempted = BOOTSTRAP_MODULES.filter((m) => !after!.tables.has(m.table) && !summary.attempted.has(m.table));
+          const byHand = unattempted.filter((m) => m.owner.startsWith('db/'));
+          const byFirstUse = unattempted.filter((m) => m.owner.startsWith('src/pages/'));
+          const byButton = unattempted.filter((m) => !m.owner.startsWith('db/') && !m.owner.startsWith('src/pages/'));
+          if (byButton.length > 0) {
+            bootstrapFailed.push('still missing after this run: ' + byButton.map((m) => m.table).join(', '));
+          }
+          for (const m of byHand) bootstrapHandRun.push(m.table + ' — ' + m.owner);
+          for (const m of byFirstUse) bootstrapOnFirstUse.push(m.table + ' — ' + m.owner);
+        } else {
+          bootstrapOk = 'The modules ran. Whether the tables now exist could not be checked.';
+        }
       }
     }
   }
@@ -292,9 +267,11 @@ function stepCountWords(s: SetupStatus): string {
       <div>
         <p class="setup-boot-h">Module tables</p>
         <p class="setup-boot-p">
-          Each module creates its own tables the first time it is opened, so an untouched module has
-          none and its first real user is the one who finds that out. This creates them all now.
-          Nothing is deleted or changed, and pressing it twice does nothing the second time.
+          Each module creates its own tables the first time it is opened, but on the live site that
+          first time creates nothing. This compares every module with the database and adds the
+          tables, columns and indexes that are missing. No table, column or row is deleted and no
+          column changes type, though a few modules also rerun their own upkeep, such as replacing a
+          trigger they own. Pressing it again adds only what is still missing.
         </p>
       </div>
       <button type="submit">Create module tables</button>
@@ -317,9 +294,10 @@ function stepCountWords(s: SetupStatus): string {
     {bootstrapOnFirstUse.length > 0 && (
       <div class="setup-alert setup-alert-todo">
         <p>
-          These are counted above and nothing here is expected to create them. Each is built by the
-          screen that uses it, the first time somebody opens that screen — so an absence below is
-          not a fault, it means the feature has not been used on this deployment yet:
+          These are counted above and no module this button runs describes them. Each is defined
+          inside the screen that uses it, and on the live site a screen cannot create a table,
+          because schema changes from page views are switched off there. The SQL file in the
+          repository that carries it has to be run by hand, the same way as the list above:
         </p>
         <ul>{bootstrapOnFirstUse.map((t) => (<li>{clip(t, 200)}</li>))}</ul>
       </div>
