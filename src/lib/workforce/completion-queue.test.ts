@@ -2,12 +2,13 @@
 // stands on the HR desk, and who may decide it.
 import { describe, expect, it } from 'vitest';
 import {
-  completionQueue, completionState, completionStateText, completionReviewHref, endsText,
+  completionQueue, completionState, completionStateText, completionReviewAccess, completionReviewHref, endsText,
   COMPLETION_HORIZON_DAYS, type CompletionState,
 } from './completion-queue';
 import type { Engagement } from '@/lib/hr/completion-engine';
 
 const EMP = '0b0f7c1e-3d2a-4c5b-9e8f-1a2b3c4d5e6f';
+const OTHER = '7d1e2f3a-4b5c-4d6e-8f70-112233445566';
 
 const eng = (over: Partial<Engagement> = {}): Engagement => ({
   employeeId: EMP, fullName: 'A Person', email: 'a@example.test', designation: 'Talent Acquisition Intern',
@@ -100,3 +101,30 @@ describe('the words for an end date', () => {
   });
 });
 
+describe('who may review a completion', () => {
+  it('lets the lead or the people desk review somebody else\'s', () => {
+    for (const [hr, lead] of [[true, false], [false, true], [true, true]] as const) {
+      const a = completionReviewAccess({ holdsEmployeeManage: hr, isLead: lead, targetEmployeeId: EMP, self: { kind: 'record', employeeId: OTHER } });
+      expect(a).toEqual({ view: true, decide: true, refusal: null });
+    }
+    const none = completionReviewAccess({ holdsEmployeeManage: true, isLead: false, targetEmployeeId: EMP, self: { kind: 'none' } });
+    expect(none.decide).toBe(true);
+  });
+  it('refuses anybody else', () => {
+    const a = completionReviewAccess({ holdsEmployeeManage: false, isLead: false, targetEmployeeId: EMP, self: { kind: 'record', employeeId: OTHER } });
+    expect(a.view).toBe(false);
+    expect(a.decide).toBe(false);
+  });
+  it('never lets anybody review their own completion, whatever the case of the id', () => {
+    const a = completionReviewAccess({ holdsEmployeeManage: true, isLead: false, targetEmployeeId: EMP.toUpperCase(), self: { kind: 'record', employeeId: EMP } });
+    expect(a.view).toBe(false);
+    expect(a.decide).toBe(false);
+    expect(a.refusal).toContain('your own record');
+  });
+  it('lets an unconfirmed viewer read but not decide', () => {
+    const a = completionReviewAccess({ holdsEmployeeManage: true, isLead: false, targetEmployeeId: EMP, self: { kind: 'unknown' } });
+    expect(a.view).toBe(true);
+    expect(a.decide).toBe(false);
+    expect(a.refusal).toContain('could not be confirmed');
+  });
+});
