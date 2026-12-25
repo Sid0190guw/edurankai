@@ -1,0 +1,156 @@
+---
+// /portal/hr/postings — JOB POSTINGS ON THE HR DESK.
+//
+// Every role, with what it is doing on the site today, for people who work in HR without the admin
+// console. Each line opens the posting's own desk (/portal/hr/postings/[id]), where it is published,
+// paused, closed or resized, each change with the person's name and reason. New postings are written
+// on /portal/hr/postings/new and start as drafts.
+//
+// THE GATE IS TWO GATES: requireHrDesk() (employee.manage, no internship record) and roles.edit, the
+// permission the admin role editor and the admin recruitment desk ask for. Nothing here is shown
+// without both. hr_staff holds roles.edit since the owner's decision of 2026-12-25.
+//
+// NO CANDIDATE IS SHOWN. Seat counts come from offers and the register as counts only.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { STATUS_LABEL } from '@/lib/recruitment/seats';
+import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
+import { readRoleRegister, readSeatHolders, readLinkedRequisitions, assessVacancy, byRole, type VacancyAssessment } from '@/lib/recruitment/vacancy-register';
+import { readConfirmations } from '@/lib/recruitment/store';
+
+const PAGE = '/portal/hr/postings';
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const mayPost = gate.ok && can(user, 'roles.edit');
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : !mayPost
+    ? { title: 'Job postings need the posting permission', reason: 'Writing and publishing job postings needs roles.edit, which your role does not hold. Ask whoever administers roles if this is part of your work.' }
+    : null;
+
+const SHOWS = [
+  { key: 'live', label: 'Live today' },
+  { key: 'draft', label: 'Drafts' },
+  { key: 'attention', label: 'Needs a person' },
+  { key: 'all', label: 'Every role' },
+];
+const url = Astro.url;
+const showParam = String(url.searchParams.get('show') || 'live');
+const show = SHOWS.some((s) => s.key === showParam) ? showParam : 'live';
+const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+const PER_PAGE = 50;
+const pageParam = Number.parseInt(String(url.searchParams.get('page') || '1'), 10);
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/postings] compose', why(e));
+}
+
+let readError = '';
+let partial = '';
+let all: VacancyAssessment[] = [];
+if (mayPost) {
+  // Sequential: one desk page, one connection at a time.
+  const roles = await readRoleRegister();
+  if (!roles.readable) {
+    readError = roles.reason || 'the role register could not be read';
+  } else {
+    const holders = await readSeatHolders();
+    const reqs = await readLinkedRequisitions();
+    const confirmations = await readConfirmations();
+    const missing = [
+      holders.readable ? '' : 'offers and joiners',
+      reqs.readable ? '' : 'requisitions',
+      confirmations.readable ? '' : 'confirmations',
+    ].filter(Boolean);
+    if (missing.length) partial = 'Not read just now: ' + missing.join(', ') + '. Counts and blockers that depend on them may be wrong until the page is reloaded.';
+    const h = byRole(holders.rows);
+    const r = byRole(reqs.rows);
+    const c = byRole(confirmations.rows);
+    const ctx = { todayIso: civilToday(), hoursRequired: SPEC_HOURS_PER_WEEK };
+    all = roles.rows.map((x) => assessVacancy(x, h.get(x.id) || [], r.get(x.id) || [], ctx, { confirmations: c.get(x.id) || [] }));
+  }
+}
+
+const needle = q.toLowerCase();
+const filtered = all.filter((v) => {
+  if (needle && !(v.role.title.toLowerCase().includes(needle) || v.role.slug.includes(needle))) return false;
+  if (show === 'live') return v.liveToday;
+  if (show === 'draft') return v.status === 'draft';
+  if (show === 'attention') return v.distribution.attention.length > 0 || v.disagreements.length > 0;
+  return true;
+});
+const counts = {
+  live: all.filter((v) => v.liveToday).length,
+  draft: all.filter((v) => v.status === 'draft').length,
+  attention: all.filter((v) => v.distribution.attention.length > 0 || v.disagreements.length > 0).length,
+  all: all.length,
+};
+const pages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+const page = Number.isFinite(pageParam) && pageParam >= 1 ? Math.min(pageParam, pages) : 1;
+const shown = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((v) => ({
+  id: v.role.id,
+  title: v.role.title,
+  meta: [v.role.department || v.role.departmentId, v.role.level, v.role.engagementType].filter(Boolean).join(' · '),
+  status: STATUS_LABEL[v.status],
+  live: v.liveToday,
+  seats: v.counts.total == null ? 'No seats approved' : v.counts.toFill == null ? v.counts.total + ' seats' : v.counts.toFill + ' of ' + v.counts.total + ' seats to fill',
+  blockers: v.gate.blockers.length,
+}));
+const hrefFor = (key: string, p = 1) => PAGE + '?show=' + key + (q ? '&q=' + encodeURIComponent(q) : '') + (p > 1 ? '&page=' + p : '');
+const countFor = (key: string) => (key === 'live' ? counts.live : key === 'draft' ? counts.draft : key === 'attention' ? counts.attention : counts.all);
+const hasPrev = page > 1;
+const hasNext = page < pages;
+---
+<HrDeskFrame title="Job postings" active="postings" postings={mayPost} decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted" style="margin-top:4px;">
+    Every role and what it is doing on the careers site today. Open one to publish, pause, close or change its seats;
+    each change is kept with your name and reason. A new posting starts as a draft and goes live only through Publish,
+    which checks it first.
+  </p>
+  <p style="margin:12px 0;"><a class="hd-btn" href="/portal/hr/postings/new">Write a new posting</a></p>
+
+  {readError && <div class="hd-flash err" role="alert">The roles could not be read just now, so nothing below is real: {readError}</div>}
+  {partial && <div class="hd-flash note" role="status">{partial}</div>}
+
+  <div class="hd-tabs" style="padding:0;margin:0 0 10px;" role="navigation" aria-label="Which postings">
+    {SHOWS.map((s) => (
+      <a class="hd-tab" href={hrefFor(s.key)} aria-current={s.key === show ? 'page' : undefined}>{s.label} <span class="tnum" style="margin-left:6px;">{countFor(s.key)}</span></a>
+    ))}
+  </div>
+  <form method="GET" class="hd-form" style="margin-bottom:10px;">
+    <input type="hidden" name="show" value={show} />
+    <input class="hd-input" type="search" name="q" value={q} placeholder="Find a role by title" aria-label="Find a role by title" />
+    <button class="hd-btn quiet" type="submit">Find</button>
+  </form>
+
+  <div class="hd-card">
+    {!readError && shown.length === 0 && <p class="hd-muted">No role matches.</p>}
+    {shown.map((r) => (
+      <div class="hd-row">
+        <span>
+          <a href={'/portal/hr/postings/' + r.id}>{r.title}</a><br />
+          <span class="hd-meta">{r.meta}</span><br />
+          <span class="hd-meta">{r.seats}{r.blockers > 0 ? ' · ' + r.blockers + ' publication blocker(s)' : ''}</span>
+        </span>
+        <span class={r.live ? 'hd-pill' : 'hd-pill hot'}>{r.live ? 'Live' : r.status}</span>
+      </div>
+    ))}
+  </div>
+  {(hasPrev || hasNext) && (
+    <p class="hd-muted" style="display:flex;gap:12px;align-items:center;">
+      {hasPrev && <a href={hrefFor(show, page - 1)}>Previous</a>}
+      <span class="tnum">Page {page} of {pages}</span>
+      {hasNext && <a href={hrefFor(show, page + 1)}>Next</a>}
+    </p>
+  )}
+</HrDeskFrame>

@@ -175,6 +175,7 @@ export function eventLabel(kind: string): string {
   if (k.startsWith('confirmed:')) return 'Confirmed: ' + (CONFIRM_LABEL[k.slice(10)] || k.slice(10));
   if (k.startsWith('revoked:')) return 'Withdrew the confirmation: ' + (CONFIRM_LABEL[k.slice(8)] || k.slice(8));
   if (k === 'editor-status') return 'Status set on the role editor';
+  if (k === 'created') return 'Written as a draft';
   if (k === 'auto-filled') return 'Filled on its own: every seat joined';
   if (k === 'auto-reopened') return 'Reopened on its own: an approved seat is empty again';
   if (isDeskIntent(k)) return INTENT_LABEL[k];

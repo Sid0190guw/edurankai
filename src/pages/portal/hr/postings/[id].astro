@@ -1,0 +1,214 @@
+---
+// /portal/hr/postings/[id] — ONE JOB POSTING, ON THE HR DESK.
+//
+// The same desk as /admin/recruitment/seats/[id], for people who work in HR without the admin console.
+// Both pages run src/lib/recruitment/desk-post.ts, so they refuse, record and word every action the same:
+//
+//   CONFIRM what the publication gate asks for (the work exists, a supervisor is assigned, the budget is
+//   approved, the terms comply, and for an unpaid internship why that is lawful here), each with what it
+//   rests on, kept with the person's name; withdrawn with a reason, never edited.
+//
+//   CHANGE THE POSTING through the lifecycle: publish, pause, resume, close, reopen, compliance hold and
+//   its release, the approved seats, a new cohort. Stopping or narrowing needs a reason. The change and
+//   its history line commit together, and a change made after the page was opened is refused.
+//
+// THE GATE: requireHrDesk() and roles.edit, both on every request, the second asked again inside the
+// handler. Whether a blocked posting can still go live is the site switch recruitmentPublicationGate.
+//
+// NO CANDIDATE IS SHOWN. Seat counts come from offers and the register as counts only.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
+import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
+import { readVacancyEvents, type Actor } from '@/lib/recruitment/store';
+import { runVacancyDeskPost, vacancyDeskView } from '@/lib/recruitment/desk-post';
+
+const user = Astro.locals.user as any;
+// Lower-cased once, so the same id in either case is one page.
+const id = String(Astro.params.id || '').trim().toLowerCase();
+const PAGE = '/portal/hr/postings/' + id;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+if (gate.ok && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return Astro.redirect('/portal/hr/postings');
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const canEdit = gate.ok && can(user, 'roles.edit');
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : !canEdit
+    ? { title: 'Job postings need the posting permission', reason: 'Writing and publishing job postings needs roles.edit, which your role does not hold. Ask whoever administers roles if this is part of your work.' }
+    : null;
+// Internship terms are checked against the specification's week, never a figure a URL could loosen.
+const ctx = { todayIso: civilToday(), hoursRequired: SPEC_HOURS_PER_WEEK };
+const actor: Actor = { userId: String(user?.id || ''), name: String(user?.name || '').trim() || 'HR desk user' };
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/postings/[id]] compose', why(e));
+}
+
+let okMsg = '';
+let errorMsg = '';
+let gateEnforced = false;
+let v = canEdit ? await readOneVacancy(id, ctx) : null;
+let events = canEdit ? await readVacancyEvents(id, 100) : null;
+if (canEdit) gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
+
+if (Astro.request.method === 'POST' && canEdit && v && events) {
+  const r = await runVacancyDeskPost({
+    roleId: id, fd: await Astro.request.formData(), vacancy: v, events, actor, canEdit, gateEnforced,
+    auditUserId: String(user.id), ipAddress: Astro.clientAddress, surface: 'portal/hr/postings/[id]',
+  });
+  okMsg = r.okMsg;
+  errorMsg = r.errorMsg;
+  // Show what is stored now, not what was asked for.
+  v = await readOneVacancy(id, ctx);
+  events = await readVacancyEvents(id, 100);
+}
+
+const emptyVacancy = { readable: false, reason: null, assessment: null, holders: { readable: false, joinersReadable: false }, requisitionsReadable: false, confirmations: { readable: false, tableMissing: false, rows: [], reason: null } };
+const emptyEvents = { readable: false, tableMissing: false, rows: [], reason: null };
+const view = vacancyDeskView(v || emptyVacancy, events || emptyEvents, canEdit);
+const a = view.a;
+const unreadable = canEdit && !!v && !v.readable;
+const holdersUnread = !!a && !!v && !v.holders.readable;
+const joinersUnread = !!a && !!v && v.holders.readable && !v.holders.joinersReadable;
+const historyUnread = !!events && !events.readable && !events.tableMissing;
+const historyEmpty = !!events && events.readable && !view.hasHistory;
+const metaLine = a ? [a.role.department || a.role.departmentId, a.role.level, a.role.engagementType].filter(Boolean).join(' · ') : '';
+// After a new posting is written (/portal/hr/postings/new), said once, from what that page did.
+const savedParam = String(Astro.url.searchParams.get('saved') || '');
+const savedNote = Astro.request.method === 'POST' ? ''
+  : savedParam === 'draft' ? 'Saved as a draft. It is not on the careers site; confirm what the gate asks for, approve its seats, then Publish.'
+  : savedParam === 'closed' ? 'Saved, but it could not be marked as a draft, so it reads as closed. It is not on the careers site; Reopen publishes it once the gate passes.'
+  : '';
+const gateNote = gateEnforced
+  ? 'The gate is switched on. A posting that does not pass it cannot be published, resumed or reopened.'
+  : 'The gate is switched off. A posting that does not pass it can still be made live; the blockers are shown and written into its history. The owner switches it on in the admin console.';
+---
+<HrDeskFrame title={view.title} active="postings" postings={canEdit} decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted" style="margin-top:4px;"><a href="/portal/hr/postings">All job postings</a></p>
+  {a && (
+    <p class="hd-muted" style="margin-top:4px;">
+      {metaLine} · <a href={'/careers/' + a.role.slug}>Its page on the careers site</a>
+    </p>
+  )}
+
+  {errorMsg && <div class="hd-flash err" role="alert">{errorMsg}</div>}
+  {okMsg && <div class="hd-flash note" role="status">{okMsg}</div>}
+  {savedNote && <div class="hd-flash note" role="status">{savedNote}</div>}
+  {unreadable && <div class="hd-flash err" role="alert">This posting could not be read, so nothing on this page is real. Reload in a minute.</div>}
+  {view.notFound && <div class="hd-flash err" role="alert">No role has this id. It may have been deleted.</div>}
+  {holdersUnread && <div class="hd-flash err" role="alert">Offers and joiners could not be read. Joined and reserved show as zero because they are unknown, not because nobody holds a seat.</div>}
+  {joinersUnread && <div class="hd-flash note" role="status">The employee register could not be read, so nobody shows as joined.</div>}
+  {a && view.confirmTableMissing && <div class="hd-flash note" role="status">Confirmations and the posting history are not set up on this database yet; an administrator sets them up from the admin console. Until then nothing here can be changed, because no change is made without its logged reason.</div>}
+  {view.confirmUnreadable && <div class="hd-flash err" role="alert">The confirmations could not be read, so the gate below counts none of them.</div>}
+
+  {a && (
+    <Fragment>
+      <p class="hd-sec">Today</p>
+      <div class="hd-card">
+        <p style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px;">
+          <span class={a.liveToday ? 'hd-pill' : 'hd-pill hot'}>{a.liveToday ? 'Live on the site today' : 'Not live today'}</span>
+          <span class="hd-pill">{view.statusText}</span>
+          <span class={view.passes ? 'hd-pill' : 'hd-pill hot'}>{view.passes ? 'Passes the publication gate' : view.blockers.length + ' publication blocker(s)'}</span>
+        </p>
+        <dl class="hd-dl">
+          {view.nums.map((n) => (
+            <Fragment><dt>{n.k}</dt><dd class="tnum">{n.v}{n.src ? ' (' + n.src + ')' : ''}</dd></Fragment>
+          ))}
+        </dl>
+        {view.noOfInternsNote && <p class="hd-muted" style="margin-top:8px;">{view.noOfInternsNote}</p>}
+        <p class="hd-muted" style="margin-top:8px;">{a.distribution.reason} {view.wouldMoveText}</p>
+        {view.hasAttention && <ul class="hd-muted" style="margin:6px 0 0;padding-left:18px;">{view.attention.map((t) => <li>{t}</li>)}</ul>}
+      </div>
+
+      <p class="hd-sec">Publication gate</p>
+      <div class="hd-card">
+        <p class="hd-muted">{gateNote} Internship terms are checked against {SPEC_HOURS_PER_WEEK} hours a week, the specification's week.</p>
+        {view.passes && <p class="hd-muted" style="margin-top:6px;">Every confirmation is recorded, the seats are approved, and the terms pass.</p>}
+        {view.hasBlockers && <ul class="hd-muted" style="margin:6px 0 0;padding-left:18px;">{view.blockers.map((b) => <li>{b}</li>)}</ul>}
+      </div>
+
+      <p class="hd-sec">Confirmations</p>
+      <div class="hd-card">
+        <p class="hd-muted" style="margin-bottom:6px;">Each is somebody accountable saying a thing is true, with what it rests on. It is kept with their name and withdrawn with a reason, never edited.</p>
+        {view.confirmRows.map((c) => (
+          <div class="hd-row" style="display:block;">
+            <p style="margin:0;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;">
+              <strong style="font-size:14px;">{c.label}</strong>
+              <span class={c.has ? 'hd-pill' : 'hd-pill hot'}>{c.has ? 'Confirmed' : 'Not confirmed'}</span>
+            </p>
+            {c.has && <p class="hd-meta" style="margin:4px 0 0;">{c.by} · {c.at} · {c.sourceLabel}{c.olderNote}</p>}
+            <p class="hd-muted" style="margin:4px 0 0;white-space:pre-wrap;">{c.has ? c.note : c.asks}</p>
+            {!view.confirmTableMissing && (
+              <details style="margin-top:6px;">
+                <summary class="hd-meta" style="cursor:pointer;">{c.has ? 'Record a newer confirmation' : 'Confirm'}</summary>
+                <form method="POST" style="display:grid;gap:8px;margin-top:8px;">
+                  <input type="hidden" name="_intent" value="confirm" />
+                  <input type="hidden" name="kind" value={c.kind} />
+                  <label class="hd-meta">What it rests on
+                    <textarea class="hd-input" name="note" required minlength="10" maxlength="2000" rows="3" placeholder={c.asks} style="width:100%;"></textarea>
+                  </label>
+                  <button class="hd-btn" type="submit" style="justify-self:start;">Confirm with my name</button>
+                </form>
+              </details>
+            )}
+            {c.storedId && (
+              <details style="margin-top:6px;">
+                <summary class="hd-meta" style="cursor:pointer;">Withdraw this confirmation</summary>
+                <form method="POST" style="display:grid;gap:8px;margin-top:8px;">
+                  <input type="hidden" name="_intent" value="revoke" />
+                  <input type="hidden" name="confirmation" value={c.storedId} />
+                  <label class="hd-meta">Why it no longer holds
+                    <input class="hd-input" type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" style="width:100%;" />
+                  </label>
+                  <button class="hd-btn quiet" type="submit" style="justify-self:start;">Withdraw</button>
+                </form>
+              </details>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p class="hd-sec">Change this posting</p>
+      <div class="hd-card">
+        {view.archived && <p class="hd-muted">This role is archived. An administrator restores it on the role editor in the admin console first; then it can be published from here.</p>}
+        {view.fromRequisition && <p class="hd-muted">These seats come from an approved requisition, so they are changed on the requisition, not here.</p>}
+        {!view.confirmTableMissing && !view.hasIntents && !view.archived && <p class="hd-muted">Nothing can be changed on a posting in this state.</p>}
+        {!view.confirmTableMissing && view.intents.map((i) => (
+          <form method="POST" class="hd-row" style="display:grid;gap:8px;">
+            <input type="hidden" name="_intent" value={i.intent} />
+            <strong style="font-size:14px;">{i.label}</strong>
+            {i.makesLive && !view.passes && <span class="hd-meta">{gateEnforced ? 'The gate is on and this posting is blocked, so this will be refused.' : 'Blocked by the gate, which is off: this goes live with its blockers written into the history.'}</span>}
+            {i.seats && <label class="hd-meta">{i.intent === 'resize' ? 'Approved seats' : 'Seats in the new cohort'}<input class="hd-input" type="number" name="seats" min="1" step="1" required style="width:100%;" /></label>}
+            {i.startsOn && <label class="hd-meta">Cohort starts on<input class="hd-input" type="date" name="startsOn" required style="width:100%;" /></label>}
+            {i.approvedBy && <label class="hd-meta">Approved by (name)<input class="hd-input" type="text" name="approvedBy" required maxlength="200" autocomplete="off" style="width:100%;" /></label>}
+            {i.reason && <label class="hd-meta">Reason (kept with your name)<input class="hd-input" type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" style="width:100%;" /></label>}
+            <button class={i.stops ? 'hd-btn quiet' : 'hd-btn'} type="submit" style="justify-self:start;">{i.label}</button>
+          </form>
+        ))}
+      </div>
+
+      <p class="hd-sec">History</p>
+      <div class="hd-card">
+        {view.confirmTableMissing && <p class="hd-muted">The posting history is not set up on this database yet.</p>}
+        {historyUnread && <p class="hd-muted">The history could not be read. That is not the same as there being none.</p>}
+        {historyEmpty && <p class="hd-muted">Nothing has been recorded for this posting on a desk yet. Changes made before the desk existed are in the audit log only.</p>}
+        {view.history.map((h) => (
+          <div class="hd-row" style="display:block;">
+            <p style="margin:0;font-size:13.5px;"><strong>{h.what}</strong>{h.change ? ', ' + h.change : ''}{h.seats ? ', ' + h.seats : ''}</p>
+            <p class="hd-meta" style="margin:2px 0 0;"><span class="tnum">{h.at} UTC</span> · {h.by}{h.reason ? ' · ' + h.reason : ''}</p>
+          </div>
+        ))}
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>
