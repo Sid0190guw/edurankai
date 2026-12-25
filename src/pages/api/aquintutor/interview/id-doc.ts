@@ -20,6 +20,20 @@ const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
 const MAX_BYTES = 12 * 1024 * 1024;
 
+/**
+ * The AquinTutor roles that may open a candidate's ID image: the same three the moderation console,
+ * which links here, is limited to. Teacher and partner also open the AquinTutor admin surface, but
+ * they have no part in reviewing an interview and no reason to see a stranger's government ID.
+ */
+const ID_DOC_AQUIN_ROLES: readonly string[] = Object.freeze(['super_admin', 'admin', 'moderator']);
+
+/**
+ * The EduRankAI section the reviewer page sits behind (middleware.ts maps /admin/interviews/ai to it).
+ * Opening the console is not enough: an editor or a marketing account opens it too, and the page that
+ * links here refuses them, so this URL must refuse them as well.
+ */
+const ID_DOC_SECTION = 'interviews_ai';
+
 // SESSION OWNERSHIP IS THE TEST — see src/lib/aquin/interview-session.ts. Neither the upload nor the
 // UPDATE can be reached without the cookie /start minted for this session.
 //
@@ -76,8 +90,16 @@ export const GET: APIRoute = async ({ url, locals }) => {
   const sessionId = String(url.searchParams.get('session') || '').trim();
   if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return new Response('Not found', { status: 404 });
   const p = (locals as any).aquin;
-  const aquinOk = !!p && mayOpenAquinAdmin(p);
-  const eduOk = aquinOk ? true : (await canOpenAdmin((locals as any).user)).allowed;
+  const aquinOk = !!p && mayOpenAquinAdmin(p) && p.roles.some((r: string) => ID_DOC_AQUIN_ROLES.includes(r));
+  let eduOk = false;
+  if (!aquinOk) {
+    // canOpenAdmin first, for its deactivated-account and internship refusals; then the section.
+    const user = (locals as any).user;
+    if ((await canOpenAdmin(user)).allowed) {
+      const { canAccessSection } = await import('@/lib/auth/permissions');
+      eduOk = await canAccessSection(user, ID_DOC_SECTION, 'view').catch(() => false);
+    }
+  }
   if (!aquinOk && !eduOk) return new Response('Not authorised', { status: 403 });
   let stored = '';
   try {
