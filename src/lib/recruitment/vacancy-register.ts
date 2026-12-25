@@ -34,6 +34,7 @@ import { seatCounts, statusFromRole, distribution, canReserve, autoStatus, type 
 import { checkInternshipTerms, publicationGate, type InternshipListing, type TermsCheck, type Confirmation } from './internship-terms';
 import { disclosureBeforeApply } from './compensation';
 import type { RoleForCoverage } from './coverage';
+import { confirmationsForGate, readConfirmations, type StoredConfirmation, type StoreRead } from './store';
 
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
@@ -317,13 +318,28 @@ export interface VacancyAssessment {
   gate: { publishable: boolean; blockers: string[] };
   /** The confirmations the gate found, for display. */
   confirmations: { work: Confirmation | null; supervision: Confirmation | null; budget: Confirmation | null; compliance: Confirmation | null };
+  /** Where each confirmation came from: recorded on the desk, a requisition approval, or nothing. */
+  confirmationSource: { work: ConfirmationSource; supervision: ConfirmationSource; budget: ConfirmationSource; compliance: ConfirmationSource };
+  /** The recorded reason an unpaid placement is lawful here. Only an unpaid internship needs one. */
+  lawfulBasis: Confirmation | null;
+  /** This role needs a lawful basis recorded: an internship that is not paid. */
+  needsLawfulBasis: boolean;
 }
 
+export type ConfirmationSource = 'recorded' | 'requisition' | 'none';
+
+/**
+ * One vacancy, measured. `stored` is what people recorded on the recruitment desk
+ * (src/lib/recruitment/store.ts): a recorded confirmation outranks one inferred from a requisition,
+ * because it is the newer, explicit statement, and the lawful basis it records is what the internship
+ * terms check reads. Without `stored` the gate sees requisition approvals only.
+ */
 export function assessVacancy(
   role: RegisterRole,
   holders: HolderRow[],
   reqs: LinkedRequisition[],
   ctx: { todayIso: string; hoursRequired: number },
+  stored: { confirmations?: StoredConfirmation[] } = {},
 ): VacancyAssessment {
   const approved = approvedRequisitions(reqs);
   const reqHeadcount = approved.reduce((a, q) => a + (q.headcount || 0), 0);
@@ -344,20 +360,31 @@ export function assessVacancy(
   if (liveToday && auto.status === 'filled') disagreements.push('Listed on the site today although every approved seat has joined. Under the specification it is filled and leaves active distribution.');
   const reserve = canReserve(status, counts);
   const week = internshipWeek(role);
-  const terms = week.internship ? checkInternshipTerms(internshipListing(role, week.hoursPerWeek, null), ctx.hoursRequired) : null;
+  const paid = isPaidRole(role);
+  const recorded = confirmationsForGate((stored.confirmations || []).filter((c) => c.roleId === role.id));
+  const plain = (c: (Confirmation & { id: string }) | undefined): Confirmation | null => (c ? { by: c.by, at: c.at, note: c.note } : null);
+  const lawfulBasis = plain(recorded['lawful-basis']);
+  const needsLawfulBasis = week.internship && !paid;
+  const terms = week.internship ? checkInternshipTerms(internshipListing(role, week.hoursPerWeek, lawfulBasis ? lawfulBasis.note : null), ctx.hoursRequired) : null;
   const latestApproved = approved[approved.length - 1] || null;
-  const confirmations = {
-    // A requisition's leadership approval is somebody accountable confirming the work is needed; its
-    // finance approval confirms the budget. Supervision and compliance have no confirmation record yet.
+  // A requisition's leadership approval is somebody accountable confirming the work is needed; its
+  // finance approval confirms the budget. Supervision and compliance come only from the desk.
+  const fromReq = {
     work: latestApproved && latestApproved.leadershipApprovedOn ? { by: String(latestApproved.leadershipApprover), at: latestApproved.leadershipApprovedOn, note: 'Leadership approval of requisition ' + latestApproved.id } : null,
-    supervision: null,
     budget: latestApproved && latestApproved.financeApprovedOn ? { by: String(latestApproved.financeApprover), at: latestApproved.financeApprovedOn, note: 'Finance approval of requisition ' + latestApproved.id } : null,
-    compliance: null,
   };
+  const pick = (k: 'work' | 'supervision' | 'budget' | 'compliance'): { c: Confirmation | null; src: ConfirmationSource } => {
+    const r = plain(recorded[k]);
+    if (r) return { c: r, src: 'recorded' };
+    const q = k === 'work' ? fromReq.work : k === 'budget' ? fromReq.budget : null;
+    return q ? { c: q, src: 'requisition' } : { c: null, src: 'none' };
+  };
+  const w = pick('work'), sv = pick('supervision'), b = pick('budget'), cm = pick('compliance');
+  const confirmations = { work: w.c, supervision: sv.c, budget: b.c, compliance: cm.c };
+  const confirmationSource = { work: w.src, supervision: sv.src, budget: b.src, compliance: cm.src };
   // Before Apply: responsibilities, the schedule (the engagement week the careers page states), how the
   // work is judged, and for a paid role an approved pay range. No role stores a structured, approved
   // range yet, so every paid role lacks one until the pay sources are stored (Recruitment C).
-  const paid = isPaidRole(role);
   const disclosure = disclosureBeforeApply({
     responsibilities: role.responsibilities, schedule: week.schedule, acceptanceCriteria: role.evaluationCriteria, paid, pay: null,
   }, ctx.todayIso);
@@ -368,6 +395,7 @@ export function assessVacancy(
     wouldMove: auto.event ? auto.status : null,
     offer: reserve.ok ? { ok: true, reason: null, waitlist: false } : { ok: false, reason: reserve.reason, waitlist: reserve.waitlist },
     internship: week.internship, hoursPerWeek: week.hoursPerWeek, terms, paid, disclosure, gate, confirmations,
+    confirmationSource, lawfulBasis, needsLawfulBasis,
   };
 }
 
@@ -416,8 +444,13 @@ export function summarise(list: VacancyAssessment[]): RegisterSummary {
 
 export interface Read<T> { readable: boolean; rows: T[]; reason: string | null }
 
-/** Every role, with the optional columns through to_jsonb. Departments are certain to exist. */
-export async function readRoleRegister(): Promise<Read<RegisterRole>> {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A role filter that is either absent or a valid id. A malformed id reads nothing rather than failing. */
+const badRoleId = (roleId?: string) => roleId != null && !UUID.test(roleId);
+
+/** Every role (or one), with the optional columns through to_jsonb. Departments are certain to exist. */
+export async function readRoleRegister(roleId?: string): Promise<Read<RegisterRole>> {
+  if (badRoleId(roleId)) return { readable: true, rows: [], reason: null };
   try {
     const r = await db.execute(sql`
       SELECT r.id::text AS id, r.slug, r.title, r.level::text AS level, r.engagement_type::text AS engagement_type,
@@ -444,6 +477,7 @@ export async function readRoleRegister(): Promise<Read<RegisterRole>> {
         FROM roles r
         LEFT JOIN departments d ON d.id = r.department_id
         CROSS JOIN LATERAL (SELECT to_jsonb(r) AS x) j
+       ${roleId != null ? sql`WHERE r.id = ${roleId}::uuid` : sql``}
        ORDER BY d.sort_order NULLS LAST, d.name NULLS LAST, r.sort_order, r.title`);
     return { readable: true, rows: rowsOf(r).map(roleFromRow), reason: null };
   } catch (e: any) {
@@ -457,8 +491,11 @@ export async function readRoleRegister(): Promise<Read<RegisterRole>> {
  * cannot be read, the offers are read alone and `joinersReadable` says so: reservations without
  * joiners undercount joined seats, and the screen must not present that as a fact.
  */
-export async function readSeatHolders(): Promise<Read<HolderRow> & { joinersReadable: boolean }> {
-  const offerCte = sql`
+export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> & { joinersReadable: boolean }> {
+  if (badRoleId(roleId)) return { readable: true, joinersReadable: true, rows: [], reason: null };
+  // Fresh fragments for each statement: one fragment shared between two statements can mis-bind.
+  const forRole = () => (roleId != null ? sql`AND a.role_id = ${roleId}::uuid` : sql``);
+  const offerCte = () => sql`
     latest_offer AS (
       SELECT DISTINCT ON (ol.application_id) ol.application_id, ol.id, ol.status, ol.expiry_date,
              to_char(ol.signed_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS signed_on,
@@ -469,7 +506,7 @@ export async function readSeatHolders(): Promise<Read<HolderRow> & { joinersRead
     )`;
   try {
     const r = await db.execute(sql`
-      WITH ${offerCte},
+      WITH ${offerCte()},
       emp AS (
         SELECT DISTINCT ON (he.application_id) he.application_id, he.joining_date::text AS joining_date,
                he.employment_status, he.exit_date::text AS exit_date
@@ -485,19 +522,19 @@ export async function readSeatHolders(): Promise<Read<HolderRow> & { joinersRead
         JOIN applications a ON a.id = ids.application_id
         LEFT JOIN latest_offer lo ON lo.application_id = ids.application_id
         LEFT JOIN emp ON emp.application_id = ids.application_id
-       WHERE a.role_id IS NOT NULL`);
+       WHERE a.role_id IS NOT NULL ${forRole()}`);
     return { readable: true, joinersReadable: true, rows: rowsOf(r).map(holderFromRow), reason: null };
   } catch (e: any) {
     console.error('[recruitment/vacancy-register] holders', reasonOf(e));
     try {
       const r = await db.execute(sql`
-        WITH ${offerCte}
+        WITH ${offerCte()}
         SELECT a.role_id::text AS role_id, a.id::text AS application_id,
                lo.id::text AS offer_id, lo.status AS offer_status, lo.expiry_date, lo.signed_on, lo.withdrawn_on, lo.declined_on,
                NULL AS joining_date, NULL AS employment_status, NULL AS exit_date, FALSE AS employed
           FROM latest_offer lo
           JOIN applications a ON a.id = lo.application_id
-         WHERE a.role_id IS NOT NULL`);
+         WHERE a.role_id IS NOT NULL ${forRole()}`);
       return { readable: true, joinersReadable: false, rows: rowsOf(r).map(holderFromRow), reason: reasonOf(e) };
     } catch (e2: any) {
       console.error('[recruitment/vacancy-register] offers', reasonOf(e2));
@@ -506,15 +543,16 @@ export async function readSeatHolders(): Promise<Read<HolderRow> & { joinersRead
   }
 }
 
-/** Requisitions linked to a role. The table exists only once the bootstrap has created it. */
-export async function readLinkedRequisitions(): Promise<Read<LinkedRequisition>> {
+/** Requisitions linked to a role (or to the one named). The table exists only once the bootstrap has created it. */
+export async function readLinkedRequisitions(roleId?: string): Promise<Read<LinkedRequisition>> {
+  if (badRoleId(roleId)) return { readable: true, rows: [], reason: null };
   try {
     const r = await db.execute(sql`
       SELECT id::text AS id, opened_role_id::text AS opened_role_id, status, headcount,
              to_char(finance_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS finance_on, finance_approved_by::text AS finance_by,
              to_char(leadership_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS leadership_on, leadership_approved_by::text AS leadership_by
         FROM hiring_requisitions
-       WHERE opened_role_id IS NOT NULL
+       WHERE opened_role_id IS NOT NULL ${roleId != null ? sql`AND opened_role_id = ${roleId}::uuid` : sql``}
        ORDER BY created_at`);
     return { readable: true, rows: rowsOf(r).map(requisitionFromRow), reason: null };
   } catch (e: any) {
@@ -528,4 +566,37 @@ export function byRole<T extends { roleId: string }>(rows: T[]): Map<string, T[]
   const m = new Map<string, T[]>();
   for (const r of rows) m.set(r.roleId, [...(m.get(r.roleId) || []), r]);
   return m;
+}
+
+/**
+ * One vacancy with everything its desk shows, read one statement after another. `role` is null when
+ * no role has that id. Each part says whether it was read, so a screen never shows an unread count
+ * as a real one; the gate fails closed on its own when confirmations cannot be read, because a
+ * missing confirmation is a blocker.
+ */
+export interface OneVacancy {
+  readable: boolean;
+  reason: string | null;
+  assessment: VacancyAssessment | null;
+  holders: { readable: boolean; joinersReadable: boolean };
+  requisitionsReadable: boolean;
+  confirmations: StoreRead<StoredConfirmation>;
+}
+
+export async function readOneVacancy(roleId: string, ctx: { todayIso: string; hoursRequired: number }): Promise<OneVacancy> {
+  const none: StoreRead<StoredConfirmation> = { readable: false, tableMissing: false, rows: [], reason: null };
+  const role = await readRoleRegister(roleId);
+  if (!role.readable) return { readable: false, reason: role.reason, assessment: null, holders: { readable: false, joinersReadable: false }, requisitionsReadable: false, confirmations: none };
+  const r = role.rows[0];
+  if (!r) return { readable: true, reason: null, assessment: null, holders: { readable: true, joinersReadable: true }, requisitionsReadable: true, confirmations: { ...none, readable: true } };
+  const holders = await readSeatHolders(roleId);
+  const reqs = await readLinkedRequisitions(roleId);
+  const confirmations = await readConfirmations(roleId);
+  return {
+    readable: true, reason: null,
+    assessment: assessVacancy(r, holders.rows, reqs.rows, ctx, { confirmations: confirmations.rows }),
+    holders: { readable: holders.readable, joinersReadable: holders.joinersReadable },
+    requisitionsReadable: reqs.readable,
+    confirmations,
+  };
 }

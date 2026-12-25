@@ -20,6 +20,8 @@ copied here.
 |---|---|---|
 | `/admin/hr/operating-model` | Sign-in, then view of `hr` | Reads only the catalogue in the repository; no person, no write. |
 | `/admin/hr/operating-tools` | Sign-in, then view of `hr` | Computes on what is typed and stores nothing, so there is no write to guard. Forms POST to keep typed figures out of URLs and logs. |
+| `/admin/recruitment/seats/[id]` | Sign-in, then `applications.view` to see; `roles.edit` for every write, both through `can()` | The recruitment desk for one vacancy. Records confirmations and changes the vacancy; each change commits with its event in one transaction, and a stale page is refused. No candidate is shown. |
+| `/admin/roles/[id]` status control | `roles.edit` (unchanged) | A status that stops recruiting (PAUSED, CLOSED, ARCHIVED) now needs a reason, written to the audit entry and the vacancy history. With the site switch `recruitmentPublicationGate` on, Publish is refused for a role that does not pass the gate. |
 | `/portal/hr`, `/portal/hr/people`, `/portal/hr/people/[id]`, `/portal/hr/today`, `/portal/hr/ending` | `requireHrDesk()` | The HR desk for people who work in HR, without the admin console. Reads work facts only, never pay, identity numbers, bank details, leave reasons, the punch log or wellness data. Opening a record writes an audit row (`hr_desk.record_view`). |
 
 ## The `hr_staff` role

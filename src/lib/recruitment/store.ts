@@ -196,18 +196,86 @@ export interface EventInput {
   headcountTo: number | null;
 }
 
+/** The INSERT for one event. A fresh fragment per call: a fragment shared between statements can mis-bind. */
+function eventInsert(ev: EventInput) {
+  return sql`
+    INSERT INTO recruit_vacancy_events (role_id, kind, reason, actor_user_id, actor_name, from_status, to_status, headcount_from, headcount_to)
+    VALUES (${ev.roleId}::uuid, ${String(ev.kind).slice(0, 30)}, ${ev.reason}, ${ev.actor && UUID.test(ev.actor.userId) ? ev.actor.userId : null}::uuid,
+            ${ev.actor ? ev.actor.name || null : null}, ${ev.from}, ${ev.to}, ${ev.headcountFrom}, ${ev.headcountTo})`;
+}
+
 /** Append one event. Never throws: the caller decides what a failed write means for its action. */
 export async function recordVacancyEvent(ev: EventInput): Promise<{ ok: boolean; error?: string; tableMissing?: boolean }> {
   if (!UUID.test(String(ev.roleId || ''))) return { ok: false, error: 'No role was named.' };
   try {
-    await db.execute(sql`
-      INSERT INTO recruit_vacancy_events (role_id, kind, reason, actor_user_id, actor_name, from_status, to_status, headcount_from, headcount_to)
-      VALUES (${ev.roleId}::uuid, ${ev.kind}, ${ev.reason}, ${ev.actor && UUID.test(ev.actor.userId) ? ev.actor.userId : null}::uuid,
-              ${ev.actor ? ev.actor.name || null : null}, ${ev.from}, ${ev.to}, ${ev.headcountFrom}, ${ev.headcountTo})`);
+    await db.execute(eventInsert(ev));
     return { ok: true };
   } catch (e: any) {
     console.error('[recruitment/store] record event', reasonOf(e));
     return { ok: false, error: reasonOf(e), tableMissing: missingTable(e) };
+  }
+}
+
+/**
+ * One change to a vacancy made on the recruitment desk, and the event that records it, together.
+ *
+ * ONE TRANSACTION. The UPDATE to roles and the INSERT of its event commit or fail as one, so the desk
+ * can never make a change without its logged reason, and never logs a change that did not happen.
+ * When the event table is missing, nothing changes and the caller is told to create it.
+ *
+ * GUARDED AGAINST A STALE PAGE. The UPDATE matches only while the role still has the status (and, for
+ * a headcount change, the headcount) the person was looking at. If somebody else changed it in the
+ * meantime, no row matches, the transaction is rolled back, and the person is asked to reload rather
+ * than having their change applied on top of one they never saw.
+ *
+ * is_open IS WRITTEN WITH job_status, as setJobStatus() does: every public surface filters on is_open.
+ */
+export interface VacancyChange {
+  roleId: string;
+  /** What the page read. */
+  expect: { jobStatus: string | null; isOpen: boolean; openings: number | null };
+  set: { jobStatus?: string; openings?: number | null };
+  event: EventInput;
+}
+
+export type ChangeResult = { ok: true } | { ok: false; error: string; stale?: boolean; tableMissing?: boolean };
+
+const STALE = 'recruit-vacancy-stale';
+
+export async function applyVacancyChange(c: VacancyChange): Promise<ChangeResult> {
+  if (!UUID.test(String(c.roleId || ''))) return { ok: false, error: 'No role was named.' };
+  if (c.event.roleId !== c.roleId) return { ok: false, error: 'The event names a different role.' };
+  const settingStatus = c.set.jobStatus !== undefined;
+  const settingOpenings = c.set.openings !== undefined;
+  if (!settingStatus && !settingOpenings) return { ok: false, error: 'Nothing to change.' };
+  const openings = settingOpenings && c.set.openings != null && Number.isInteger(c.set.openings) && c.set.openings > 0 ? c.set.openings : null;
+  const sets = [
+    ...(settingStatus ? [sql`job_status = ${c.set.jobStatus}`, sql`is_open = ${c.set.jobStatus === 'PUBLISHED'}`] : []),
+    ...(settingOpenings ? [sql`openings = ${openings}`] : []),
+    sql`updated_at = NOW()`,
+  ];
+  try {
+    await db.transaction(async (tx: any) => {
+      const r = rowsOf(await tx.execute(sql`
+        UPDATE roles SET ${sql.join(sets, sql`, `)}
+         WHERE id = ${c.roleId}::uuid
+           AND is_open = ${c.expect.isOpen}
+           ${settingStatus ? sql`AND job_status IS NOT DISTINCT FROM ${c.expect.jobStatus}` : sql``}
+           ${settingOpenings ? sql`AND (CASE WHEN openings > 0 THEN openings END) IS NOT DISTINCT FROM ${c.expect.openings}::int` : sql``}
+        RETURNING id`));
+      if (!r.length) throw new Error(STALE);
+      await tx.execute(eventInsert(c.event));
+    });
+    return { ok: true };
+  } catch (e: any) {
+    if (String(e?.message) === STALE) {
+      return { ok: false, stale: true, error: 'This vacancy changed after you opened the page, so nothing was changed. Reload it, check what is there now, and try again.' };
+    }
+    console.error('[recruitment/store] vacancy change', reasonOf(e));
+    if (missingTable(e)) {
+      return { ok: false, tableMissing: true, error: 'The vacancy history is not set up yet, so nothing was changed: a change is never made without its logged reason. Press Create module tables on /admin/setup, then try again.' };
+    }
+    return { ok: false, error: 'Nothing was changed: ' + reasonOf(e).slice(0, 200) };
   }
 }
 

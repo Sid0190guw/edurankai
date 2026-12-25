@@ -45,3 +45,18 @@ failure that is also on `main` and is not caused by the change.
 | Wiring | Clean. |
 | Mail checks | Clean. |
 | Build | Complete. |
+
+## Recruitment C1: the desk for one vacancy
+
+| Check | Result |
+|---|---|
+| `src/lib/recruitment/desk.test.ts` | 23 tests pass. A reason is required wherever the lifecycle logs one; seats are whole numbers and a cohort start is a date; a blocked draft is published with its blockers written into the event when the gate is off, and refused when it is on; with every confirmation and the lawful basis recorded it passes; pause, hold and release (an open vacancy goes back to draft); seats set on the role change, seats from a requisition do not, and never to zero; a resize that reopens a filled vacancy meets the gate; an archived role and an unauthorised person are refused; recorded confirmations outrank none, another role's are ignored, the newest is in force; the change and its event are one transaction guarded by what the page read, a stale page writes nothing, and a missing history table refuses the change. |
+| The desk SQL against a real Postgres | Run once in an in-memory PGlite (not committed): `db/recruitment-schema.sql` applied twice with its postcondition true; one role, its holders and requisitions read by id; a confirmation recorded, read and withdrawn once only; events appended; a change committed with its event, then refused as stale on resubmission; a NULL job status matched; a seat change guarded; without the history table nothing changed; `readOneVacancy()` counted a recorded confirmation. All 6 passed. |
+| Astro check of the changed pages | No errors in `/admin/recruitment/seats`, `/admin/recruitment/seats/[id]` or `/admin/roles/[id]` (79 errors elsewhere, all in files this change does not touch). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 300 files, 6,452 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | The desk signed in on the live site: that needs an admin session, and the two tables exist only after the owner runs `db/recruitment-schema.sql` or presses Create module tables. |

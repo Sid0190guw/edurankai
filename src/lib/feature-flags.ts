@@ -30,6 +30,13 @@ export const FLAG_CATALOG: FlagDef[] = [
   // needs Razorpay keys on the deployment and an approved fee; without them the workspace offers
   // payment against an invoice only. Switch either off here to fall back to invoices.
   { key: 'samarthFeeCheckout', env: 'SAMARTH_FEE_CHECKOUT', label: 'SAMARTH booking-fee checkout', desc: 'Online payment of the SAMARTH consultation booking fee (/samarth/r/<ref>). Off: payment against an invoice only.', def: true, group: 'SAMARTH' },
+  // Read by the recruitment desk (/admin/recruitment/seats/[id]), which hands it to planDeskChange() in
+  // src/lib/recruitment/desk.ts, and by the role editor's Publish button (/admin/roles/[id]). On: a vacancy that does not pass the
+  // publication gate (work, supervisor, budget and compliance confirmed, seats approved, compliant
+  // internship terms) cannot be published, resumed or reopened. Off, the default: the blockers are shown
+  // and written into the event, and nothing is refused. Off until the owner decides, because turning it
+  // on blocks every role that has no recorded confirmations yet.
+  { key: 'recruitmentPublicationGate', env: 'RECRUITMENT_PUBLICATION_GATE', label: 'Recruitment publication gate', desc: 'Refuse to publish, resume or reopen a vacancy until the work, supervisor, budget and compliance are confirmed and its seats approved (/admin/recruitment/seats). Off: blockers are shown and nothing is refused.', def: false, group: 'Recruitment' },
   { key: 'samarthEngagementCheckout', env: 'SAMARTH_ENGAGEMENT_CHECKOUT', label: 'SAMARTH engagement checkout', desc: 'Online payment of accepted SAMARTH quotations whose payment method is online. Off: engagements are invoiced.', def: true, group: 'SAMARTH' },
 ];
 

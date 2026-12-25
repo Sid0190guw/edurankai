@@ -353,6 +353,7 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'procurement', run: async () => (await import('@/lib/procurement')).ensureProcurementSchema() },
   { name: 'profile', run: async () => (await import('@/lib/profile')).ensureProfileSchema() },
   { name: 'projects', run: async () => (await import('@/lib/projects')).ensureProjectSchema() },
+  { name: 'recruitment-store', run: async () => (await import('@/lib/recruitment/store')).ensureRecruitmentSchema() },
   { name: 'referrals', run: async () => (await import('@/lib/referrals')).ensureReferralSchema() },
   // request-threads adds columns to visvambhara_access_requests.
   { name: 'visvambhara-access', run: async () => (await import('@/lib/visvambhara-access')).ensureVisvambharaAccessSchema() },

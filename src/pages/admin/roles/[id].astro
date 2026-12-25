@@ -15,6 +15,12 @@ import {
   JOB_STATUSES, RESEARCH_CLASSIFICATIONS, CAREER_LADDER, SCALE_BANDS,
   allowedTransitions, classificationEvidence, clampExp, scaleRangeText,
 } from '@/lib/xscale/taxonomy';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { civilToday } from '@/lib/page-safety';
+import { STOPPING_JOB_STATUSES, statusFromRole } from '@/lib/recruitment/seats';
+import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
+import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
+import { recordVacancyEvent } from '@/lib/recruitment/store';
 
 const user = Astro.locals.user!;
 const canEdit = can(user, 'roles.edit');
@@ -38,6 +44,11 @@ const divisionOptions = (await listDivisions({ includeHidden: true })).rows;
 
 let errorMsg = '';
 let okMsg = '';
+// The publication gate (src/lib/recruitment/internship-terms.ts, recorded on the recruitment desk).
+// Switched on, a role that does not pass it is not published from here either: a second door that
+// skipped the gate would make it decoration.
+const gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
+const vacancyCtx = { todayIso: civilToday(), hoursRequired: SPEC_HOURS_PER_WEEK };
 
 const existing = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
 if (existing.length === 0) {
@@ -56,24 +67,50 @@ if (Astro.request.method === 'POST' && canEdit) {
   // `is_open` in the same statement: nine existing surfaces filter on that column and know nothing
   // about job_status, so writing only the new one would produce a Close that closed the posting on
   // this page and nowhere else.
+  //
+  // A STATUS THAT STOPS RECRUITING NEEDS A REASON (the recruitment specification: hiring closes only
+  // when the seats have joined or an authorised admin closes it with a logged reason). The reason goes
+  // into the audit entry and the vacancy history. PUBLISHED passes the publication gate when the site
+  // switch recruitmentPublicationGate is on.
   if (intent === 'set_status') {
     const next = String(fd.get('job_status') || '').toUpperCase();
-    const permitted = allowedTransitions(currentExt.jobStatus || (current.isOpen ? 'PUBLISHED' : 'CLOSED'));
+    const reason = String(fd.get('reason') || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+    const fromStatus = currentExt.jobStatus || (current.isOpen ? 'PUBLISHED' : 'CLOSED');
+    const permitted = allowedTransitions(fromStatus);
+    let gateRefusal = '';
+    if (permitted.includes(next as any) && next === 'PUBLISHED' && gateEnforced) {
+      const one = await readOneVacancy(id, vacancyCtx);
+      if (!one.readable || !one.assessment) gateRefusal = 'The publication gate is on and could not be checked just now, so the role was NOT published. Reload and try again.';
+      else if (!one.assessment.gate.publishable) gateRefusal = 'The publication gate is on, and this role does not pass it, so it was NOT published. ' + one.assessment.gate.blockers.join(' ') + ' Record the confirmations on the recruitment desk.';
+    }
     if (!permitted.includes(next as any)) {
       errorMsg = 'That transition is not allowed from the current status. Permitted: ' + permitted.join(', ') + '.';
+    } else if (STOPPING_JOB_STATUSES.includes(next) && reason.length < 5) {
+      errorMsg = 'Give the reason for setting ' + next + ', in a sentence. It is kept with your name. The status was NOT changed.';
+    } else if (gateRefusal) {
+      errorMsg = gateRefusal;
     } else {
       try {
         await setJobStatus(id, next as any);
         await logAudit({
           userId: user.id, action: 'role.status', entity: 'role', entityId: id,
-          diff: { from: currentExt.jobStatus, to: next }, ipAddress: Astro.clientAddress,
+          diff: { from: currentExt.jobStatus, to: next, reason: reason || null }, ipAddress: Astro.clientAddress,
+        });
+        const history = await recordVacancyEvent({
+          roleId: id, kind: 'editor-status',
+          reason: 'Set to ' + next + ' on the role editor' + (reason ? ': ' + reason : ''),
+          actor: { userId: String(user.id), name: String(user.name || '').trim() || 'Admin user' },
+          from: statusFromRole({ isOpen: current.isOpen, jobStatus: fromStatus }),
+          to: statusFromRole({ isOpen: next === 'PUBLISHED', jobStatus: next }),
+          headcountFrom: null, headcountTo: null,
         });
         currentExt = await getRoleExtension(id);
         const refreshed = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
         current = refreshed[0];
-        okMsg = next === 'PUBLISHED'
+        okMsg = (next === 'PUBLISHED'
           ? 'Published. This posting is now live on the careers site and accepting applications.'
-          : 'Status set to ' + next + '. It is no longer accepting applications, and the submission path refuses it server-side.';
+          : 'Status set to ' + next + '. It is no longer accepting applications, and the submission path refuses it server-side.')
+          + (history.ok ? '' : ' The change is in the audit log, but its line in the vacancy history was not written' + (history.tableMissing ? ' (the history is not set up yet: Create module tables on /admin/setup).' : '.'));
       } catch (e: any) {
         console.error('[admin/roles/[id]] status change failed:', e?.cause?.message || e?.message);
         errorMsg = 'The status was NOT changed: ' + (e?.cause?.message || e?.message || 'unknown database error');
@@ -248,6 +285,11 @@ const effective = statusOf({
 });
 const declaredStatus = currentExt.jobStatus || (current.isOpen ? 'PUBLISHED' : 'CLOSED');
 const nextStatuses = allowedTransitions(declaredStatus);
+const statusButtons = nextStatuses.map((st) => ({
+  st, label: st === 'PUBLISHED' ? 'Publish' : 'Set ' + st, needsReason: STOPPING_JOB_STATUSES.includes(st),
+}));
+const isHeld = declaredStatus === 'HELD';
+const deskHref = '/admin/recruitment/seats/' + id;
 const deadlineOverrides = effective.key !== declaredStatus;
 const hasExtScale = typeof currentExt.scaleMinExp === 'number' && typeof currentExt.scaleMaxExp === 'number';
 const extScaleText = hasExtScale
@@ -322,18 +364,30 @@ const eligText = (current.eligibility || []).join('\n');
           here removes that disagreement.
         </p>
       )}
+      {isHeld && (
+        <p style="font-size:12.5px;color:var(--o-warn);line-height:1.7;margin:0 0 12px;">
+          On compliance hold. The hold is released only on the <a href={deskHref}>recruitment desk</a>, with a reason.
+        </p>
+      )}
       {canEdit && (
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          {nextStatuses.map((st) => (
-            <form method="POST">
-              <input type="hidden" name="job_status" value={st} />
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+          {statusButtons.map((b) => (
+            <form method="POST" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <input type="hidden" name="job_status" value={b.st} />
+              {b.needsReason && (
+                <input name="reason" required minlength="5" maxlength="1000" placeholder={'Reason for ' + b.st.toLowerCase()} aria-label={'Reason for setting ' + b.st} class="rolefield-input" style="width:220px;padding:5px 8px;font-size:11.5px;" autocomplete="off" />
+              )}
               <button type="submit" name="_intent" value="set_status" class="admin-btn" style="padding:6px 13px;font-size:11.5px;">
-                {st === 'PUBLISHED' ? 'Publish' : 'Set ' + st}
+                {b.label}
               </button>
             </form>
           ))}
         </div>
       )}
+      <p style="font-size:12px;color:var(--o-mid);line-height:1.6;margin:10px 0 0;">
+        Seats, the confirmations the publication gate asks for, a compliance hold, cohorts and the history of every change are on the
+        <a href={deskHref}>recruitment desk</a>.{gateEnforced ? ' The publication gate is on: Publish is refused until this role passes it.' : ''}
+      </p>
       {!canEdit && <p style="font-size:12px;color:var(--o-mid);margin:0;">You hold read access only.</p>}
     </div>
 

@@ -1,0 +1,426 @@
+---
+// /admin/recruitment/seats/[id] — THE RECRUITMENT DESK FOR ONE VACANCY.
+//
+// What /admin/recruitment/seats measures for every role, this page lets a person act on for one:
+//
+//   CONFIRM what the publication gate asks for (the work exists, a supervisor is assigned, the budget
+//   is approved, the terms comply, and for an unpaid internship why an unpaid placement is lawful
+//   here), each with a note of what it rests on, kept with the person's name. A confirmation is
+//   withdrawn with a reason, never edited or deleted (src/lib/recruitment/store.ts).
+//
+//   CHANGE THE VACANCY through the lifecycle in src/lib/recruitment/seats.ts: publish, pause, resume,
+//   close, reopen, compliance hold and its release, a change to the approved seats, a new cohort.
+//   Every change that stops or narrows recruiting needs a reason. The change and its event commit in
+//   one transaction (applyVacancyChange), so nothing here changes without its logged reason, and a
+//   change made after the page was opened is refused rather than overwritten.
+//
+// THE CHANGE REACHES EVERY SURFACE through roles.job_status and roles.is_open, the two columns the
+// careers pages, the jobs feed, JobPosting markup and the sitemap already read.
+//
+// THE GATE: whether a blocked vacancy can still be made live is the site switch
+// recruitmentPublicationGate (/admin/feature-flags), off until the owner turns it on. Off, the
+// blockers are shown and written into the event; on, the change is refused.
+//
+// WHO: viewing needs applications.view, like every recruitment page. Any change needs roles.edit,
+// the permission the role editor asks to change a role. Both through can(), the compiled matrix.
+//
+// NO CANDIDATE IS SHOWN. Seat counts come from offers and the HR register as ids and dates only.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { logAudit } from '@/lib/audit';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { STATUS_LABEL } from '@/lib/recruitment/seats';
+import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
+import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
+import {
+  CONFIRMATION_KINDS, isConfirmationKind, confirmationsForGate, recordConfirmation, revokeConfirmation,
+  recordVacancyEvent, readVacancyEvents, statusBeforeHold, applyVacancyChange, type Actor,
+} from '@/lib/recruitment/store';
+import { availableIntents, isDeskIntent, parseDeskAction, planDeskChange, deskState, eventLabel, INTENT_LABEL, INTENT_FIELDS } from '@/lib/recruitment/desk';
+
+const user = Astro.locals.user as any;
+const id = String(Astro.params.id || '');
+const PAGE = '/admin/recruitment/seats/' + id;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!can(user, 'applications.view')) return Astro.redirect('/admin?denied=applications');
+if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return Astro.redirect('/admin/recruitment/seats');
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const canEdit = can(user, 'roles.edit');
+const today = civilToday();
+// The desk always checks internship terms against the specification's week. The 36-hour policy is
+// an open owner decision, compared on /admin/recruitment/seats; a gate that a URL could loosen would
+// not be a gate.
+const ctx = { todayIso: today, hoursRequired: SPEC_HOURS_PER_WEEK };
+const actor: Actor = { userId: String(user.id), name: String(user.name || '').trim() || 'Admin user' };
+const gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
+const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
+
+let okMsg = '';
+let errorMsg = '';
+let v = await readOneVacancy(id, ctx);
+let events = await readVacancyEvents(id, 100);
+
+if (Astro.request.method === 'POST') {
+  try {
+    const fd = await Astro.request.formData();
+    const intent = String(fd.get('_intent') || '');
+    const a = v.assessment;
+    if (!canEdit) {
+      errorMsg = 'Changing a vacancy needs the roles.edit permission. Nothing was changed.';
+    } else if (!v.readable || !a) {
+      errorMsg = 'The vacancy could not be read, so nothing was changed.';
+    } else if (intent === 'confirm') {
+      const kind = String(fd.get('kind') || '');
+      const note = String(fd.get('note') || '');
+      if (!isConfirmationKind(kind)) {
+        errorMsg = 'That is not something that can be confirmed. Nothing was saved.';
+      } else if (kind === 'lawful-basis' && !a.needsLawfulBasis) {
+        errorMsg = 'Only an unpaid internship needs a lawful basis recorded. Nothing was saved.';
+      } else {
+        const r = await recordConfirmation({ roleId: id, kind, note, actor });
+        if (!r.ok) {
+          errorMsg = r.error || 'The confirmation was not saved.';
+        } else {
+          const label = (CONFIRMATION_KINDS.find((k) => k.kind === kind) || { label: kind }).label;
+          const ev = await recordVacancyEvent({ roleId: id, kind: 'confirmed:' + kind, reason: note.trim().slice(0, 1000), actor, from: a.status, to: a.status, headcountFrom: a.seats.total, headcountTo: a.seats.total });
+          const au = await logAudit({ userId: user.id, action: 'recruitment.confirm', entity: 'role', entityId: id, diff: { kind, confirmationId: r.id }, ipAddress: Astro.clientAddress });
+          okMsg = 'Recorded with your name: ' + label.toLowerCase() + '.'
+            + (ev.ok ? '' : ' Its line in the vacancy history was not written (' + String(ev.error || '').slice(0, 120) + '); the confirmation itself is kept.')
+            + (au.ok ? '' : ' The audit entry was not written.');
+        }
+      }
+    } else if (intent === 'revoke') {
+      const cid = String(fd.get('confirmation') || '');
+      const reason = String(fd.get('reason') || '');
+      const r = await revokeConfirmation({ id: cid, roleId: id, reason, actor });
+      if (!r.ok) {
+        errorMsg = r.error || 'The confirmation was not withdrawn.';
+      } else {
+        const ev = await recordVacancyEvent({ roleId: id, kind: 'revoked:' + r.kind, reason: reason.trim().slice(0, 1000), actor, from: a.status, to: a.status, headcountFrom: a.seats.total, headcountTo: a.seats.total });
+        const au = await logAudit({ userId: user.id, action: 'recruitment.confirmation_revoke', entity: 'role', entityId: id, diff: { kind: r.kind, confirmationId: cid }, ipAddress: Astro.clientAddress });
+        okMsg = 'Withdrawn, with your reason. A live vacancy stays live: withdrawing a confirmation blocks the next publication, it does not unpublish.'
+          + (ev.ok ? '' : ' Its line in the vacancy history was not written.')
+          + (au.ok ? '' : ' The audit entry was not written.');
+      }
+    } else if (isDeskIntent(intent)) {
+      const parsed = parseDeskAction(intent, {
+        reason: fd.get('reason'), seats: fd.get('seats'), approvedBy: fd.get('approvedBy'), startsOn: fd.get('startsOn'),
+      });
+      if (!parsed.ok) {
+        errorMsg = parsed.error + ' Nothing was changed.';
+      } else {
+        const state = deskState(a, { beforeHold: statusBeforeHold(events.rows), cohorts: events.rows.filter((e) => e.kind === 'new-cohort').length });
+        const planned = planDeskChange({ assessment: a, state, action: parsed.action, actor: { id: actor.userId, name: actor.name, authorised: canEdit }, gateEnforced });
+        if (!planned.ok) {
+          errorMsg = planned.reason;
+        } else {
+          const p = planned.plan;
+          const w = await applyVacancyChange({
+            roleId: id,
+            expect: { jobStatus: a.role.jobStatus, isOpen: a.role.isOpen, openings: a.role.openings },
+            set: p.set,
+            event: { roleId: id, kind: p.event.kind, reason: p.event.reason, actor, from: p.event.from, to: p.event.to, headcountFrom: p.event.headcountFrom, headcountTo: p.event.headcountTo },
+          });
+          if (!w.ok) {
+            errorMsg = w.error;
+          } else {
+            const au = await logAudit({
+              userId: user.id, action: 'recruitment.vacancy.' + p.event.kind, entity: 'role', entityId: id,
+              diff: { from: p.event.from, to: p.event.to, headcountFrom: p.event.headcountFrom, headcountTo: p.event.headcountTo, jobStatus: p.set.jobStatus ?? null, reason: p.event.reason, gateEnforced, blockersOutstanding: p.unenforcedBlockers.length },
+              ipAddress: Astro.clientAddress,
+            });
+            const moved = p.next.status !== state.status;
+            okMsg = INTENT_LABEL[intent] + ': done.'
+              + (moved ? ' It is now ' + STATUS_LABEL[p.next.status].toLowerCase() + '.' : '')
+              + (p.next.headcount !== state.headcount ? ' Approved seats: ' + p.next.headcount + '.' : '')
+              + (p.unenforcedBlockers.length ? ' It went live with ' + p.unenforcedBlockers.length + ' publication blocker(s) outstanding, because the gate is not switched on; they are written into the history.' : '')
+              + (au.ok ? '' : ' The audit entry was not written; the vacancy history has the change.');
+          }
+        }
+      }
+    } else {
+      errorMsg = 'That is not an action this desk takes. Nothing was changed.';
+    }
+  } catch (e: any) {
+    console.error('[admin/recruitment/seats/[id]] action failed:', reasonOf(e));
+    errorMsg = 'The action failed, and nothing is reported as done: ' + reasonOf(e).slice(0, 200);
+  }
+  // Show what is stored now, not what was asked for.
+  v = await readOneVacancy(id, ctx);
+  events = await readVacancyEvents(id, 100);
+}
+
+// ---- view model: every comparison here, never in the markup ------------------------------------
+const a = v.assessment;
+const notFound = v.readable && !a;
+const archived = !!a && String(a.role.jobStatus || '').toUpperCase() === 'ARCHIVED';
+const fromRequisition = !!a && a.seats.source === 'requisition';
+const stored = confirmationsForGate(v.confirmations.rows);
+const confirmRows = !a ? [] : CONFIRMATION_KINDS.filter((k) => k.kind !== 'lawful-basis' || a.needsLawfulBasis).map((k) => {
+  const current = k.kind === 'lawful-basis' ? a.lawfulBasis : a.confirmations[k.kind];
+  const source = k.kind === 'lawful-basis' ? (a.lawfulBasis ? 'recorded' : 'none') : a.confirmationSource[k.kind];
+  const mine = stored[k.kind];
+  const inForce = v.confirmations.rows.filter((c) => c.kind === k.kind).length;
+  return {
+    kind: k.kind, label: k.label, asks: k.asks,
+    has: !!current,
+    by: current ? current.by : '',
+    at: current ? String(current.at).slice(0, 10) : '',
+    note: current ? current.note : '',
+    sourceLabel: source === 'recorded' ? 'Recorded on this desk' : source === 'requisition' ? 'From the approved requisition' : '',
+    storedId: mine ? mine.id : '',
+    olderNote: inForce > 1 ? ' (' + (inForce - 1) + ' earlier confirmation(s) still in force)' : '',
+  };
+});
+const intents = !a || !canEdit ? [] : availableIntents(a.status, archived)
+  .filter((i) => !(fromRequisition && (i === 'resize' || i === 'new-cohort')))
+  .map((i) => ({
+    intent: i, label: INTENT_LABEL[i],
+    reason: INTENT_FIELDS[i].includes('reason'),
+    seats: INTENT_FIELDS[i].includes('seats'),
+    approvedBy: INTENT_FIELDS[i].includes('approvedBy'),
+    startsOn: INTENT_FIELDS[i].includes('startsOn'),
+    makesLive: i === 'publish' || i === 'resume' || i === 'reopen',
+    stops: i === 'pause' || i === 'close' || i === 'hold',
+  }));
+const blockers = a ? a.gate.blockers : [];
+const passes = !!a && a.gate.publishable;
+const attention = a ? [...a.disagreements, ...a.distribution.attention] : [];
+const history = events.rows.map((e) => ({
+  at: e.at.slice(0, 16).replace('T', ' '),
+  what: eventLabel(e.kind),
+  change: e.from && e.to && e.from !== e.to ? 'from ' + e.from + ' to ' + e.to : '',
+  seats: e.headcountFrom !== e.headcountTo ? 'seats from ' + (e.headcountFrom ?? 'none') + ' to ' + (e.headcountTo ?? 'none') : '',
+  by: e.actorName || 'Unnamed account',
+  reason: e.reason || '',
+}));
+const hasHistory = history.length > 0;
+const hasAttention = attention.length > 0;
+const hasBlockers = blockers.length > 0;
+const hasIntents = intents.length > 0;
+const nums = !a ? [] : [
+  { k: 'Approved seats', v: a.counts.total == null ? 'None recorded' : String(a.counts.total), src: a.seats.source === 'requisition' ? 'approved requisition' : a.seats.source === 'role' ? 'set on the role' : '' },
+  { k: 'Joined', v: String(a.counts.joined), src: '' },
+  { k: 'Reserved by an offer', v: String(a.counts.reserved), src: '' },
+  { k: 'Available', v: a.counts.available == null ? '-' : String(a.counts.available), src: '' },
+  { k: 'Still to fill', v: a.counts.toFill == null ? '-' : String(a.counts.toFill), src: '' },
+  { k: 'Released offers', v: String(a.counts.released.expired + a.counts.released.withdrawn + a.counts.released.declined), src: '' },
+  { k: 'Apply takes', v: a.distribution.accepting === 'applications' ? 'Applications' : a.distribution.accepting === 'waitlist' ? 'Waitlist' : 'Nothing', src: '' },
+];
+const wouldMoveText = a && a.wouldMove ? 'On its own the lifecycle would move this to: ' + STATUS_LABEL[a.wouldMove].toLowerCase() + '. Nothing moves it automatically yet.' : '';
+const statusText = a ? STATUS_LABEL[a.status] : '';
+const title = a ? a.role.title : 'Vacancy';
+const noOfInternsNote = a && a.role.noOfInterns != null && a.counts.total == null
+  ? 'The AICTE form says ' + a.role.noOfInterns + ' intern(s). That figure is not an approval, so it is not read as seats.' : '';
+const confirmTableMissing = v.confirmations.tableMissing || events.tableMissing;
+const confirmUnreadable = !v.confirmations.readable && !v.confirmations.tableMissing && !!a;
+---
+<AdminLayout title={'Desk: ' + title} activeNav="applications">
+<div class="wrap">
+  <p class="eyebrow"><a href="/admin/recruitment/seats">Seats and publication</a> &middot; Desk</p>
+  <h1>{title}</h1>
+  {a && (
+    <p class="lede">
+      {a.role.department || a.role.departmentId} &middot; {a.role.level} &middot;
+      <a href={'/careers/' + a.role.slug}>/careers/{a.role.slug}</a> &middot;
+      <a href={'/admin/roles/' + a.role.id}>Edit the role</a>
+    </p>
+  )}
+
+  {errorMsg && <div class="flash bad" role="alert">{errorMsg}</div>}
+  {okMsg && <div class="flash good" role="status">{okMsg}</div>}
+
+  {!v.readable && <div class="flash bad" role="alert">This vacancy could not be read, so nothing on this page is real. Reload in a minute; if it persists, the database is unreachable from this deployment.</div>}
+  {notFound && <div class="flash warn" role="alert">No role has this id. It may have been deleted. <a href="/admin/recruitment/seats">Back to every role</a>.</div>}
+  {a && !v.holders.readable && <div class="flash bad" role="alert">Offers and joiners could not be read. Joined and reserved show as zero because they are unknown, not because nobody holds a seat.</div>}
+  {a && v.holders.readable && !v.holders.joinersReadable && <div class="flash warn" role="alert">The HR register could not be read, so nobody shows as joined.</div>}
+  {a && confirmTableMissing && <div class="flash warn" role="alert">Confirmations and the vacancy history are not set up on this database yet. Press Create module tables on <a href="/admin/setup">/admin/setup</a>. Until then nothing on this desk can be changed, because no change is made without its logged reason.</div>}
+  {confirmUnreadable && <div class="flash bad" role="alert">The confirmations could not be read, so the gate below counts none of them.</div>}
+
+  {a && (
+    <section class="block">
+      <div class="statusrow">
+        <span class={'pill ' + (a.liveToday ? 'good' : 'mute')}>{a.liveToday ? 'Live on the site today' : 'Not live today'}</span>
+        <span class="pill">{statusText}</span>
+        <span class={'pill ' + (passes ? 'good' : 'warn')}>{passes ? 'Passes the publication gate' : blockers.length + ' publication blocker(s)'}</span>
+      </div>
+      <dl class="nums">
+        {nums.map((n) => <div><dt>{n.k}</dt><dd>{n.v}{n.src && <span class="src"> ({n.src})</span>}</dd></div>)}
+      </dl>
+      {noOfInternsNote && <p class="hint">{noOfInternsNote}</p>}
+      <p class="why">{a.distribution.reason} {wouldMoveText}</p>
+      {hasAttention && <ul class="attn">{attention.map((t) => <li>{t}</li>)}</ul>}
+      <p class="sub">No cohort boundary is stored, so joiners from earlier intakes count against these seats.</p>
+    </section>
+  )}
+
+  {a && (
+    <section class="block">
+      <h2>Publication gate</h2>
+      <p class="sub">
+        {gateEnforced
+          ? 'The gate is switched on. A vacancy that does not pass it cannot be published, resumed or reopened, here or on the role editor.'
+          : 'The gate is switched off. A vacancy that does not pass it can still be made live; the blockers are shown and written into its history. The owner switches it on at '}
+        {!gateEnforced && <a href="/admin/feature-flags">/admin/feature-flags</a>}{!gateEnforced && '.'}
+        {' '}Internship terms are checked against {SPEC_HOURS_PER_WEEK} hours a week, the specification's week.
+      </p>
+      {passes && <p class="ok">Every confirmation is recorded, the seats are approved, and the terms pass.</p>}
+      {hasBlockers && <ul class="todo">{blockers.map((b) => <li>{b}</li>)}</ul>}
+    </section>
+  )}
+
+  {a && (
+    <section class="block">
+      <h2>Confirmations</h2>
+      <p class="sub">
+        Each is somebody accountable saying a thing is true, with what it rests on. It is kept with their name and withdrawn
+        with a reason, never edited. A requisition approved by two different people confirms the work and the budget on its own.
+      </p>
+      {confirmRows.map((c) => (
+        <article class={'conf' + (c.has ? ' done' : '')}>
+          <div class="ch">
+            <strong>{c.label}</strong>
+            <span class={'pill ' + (c.has ? 'good' : 'warn')}>{c.has ? 'Confirmed' : 'Not confirmed'}</span>
+          </div>
+          {c.has && (
+            <p class="cm">{c.by} &middot; {c.at} &middot; {c.sourceLabel}{c.olderNote}</p>
+          )}
+          {c.has && <p class="cn">{c.note}</p>}
+          {!c.has && <p class="cn muted">{c.asks}</p>}
+          {canEdit && !confirmTableMissing && (
+            <details>
+              <summary>{c.has ? 'Record a newer confirmation' : 'Confirm'}</summary>
+              <form method="POST" class="act">
+                <input type="hidden" name="_intent" value="confirm" />
+                <input type="hidden" name="kind" value={c.kind} />
+                <label>What it rests on
+                  <textarea name="note" required minlength="10" maxlength="2000" rows="3" placeholder={c.asks}></textarea>
+                </label>
+                <button type="submit">Confirm with my name</button>
+              </form>
+            </details>
+          )}
+          {canEdit && c.storedId && (
+            <details>
+              <summary>Withdraw this confirmation</summary>
+              <form method="POST" class="act">
+                <input type="hidden" name="_intent" value="revoke" />
+                <input type="hidden" name="confirmation" value={c.storedId} />
+                <label>Why it no longer holds
+                  <input type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" />
+                </label>
+                <button type="submit" class="quiet">Withdraw</button>
+              </form>
+            </details>
+          )}
+        </article>
+      ))}
+    </section>
+  )}
+
+  {a && (
+    <section class="block">
+      <h2>Change this vacancy</h2>
+      {!canEdit && <p class="sub">You can see this desk; changing a vacancy needs the roles.edit permission.</p>}
+      {canEdit && archived && <p class="sub">This role is archived. Restore it on <a href={'/admin/roles/' + a.role.id}>the role editor</a> first (Set DRAFT); then it can be published from here.</p>}
+      {canEdit && fromRequisition && <p class="sub">These seats come from an approved requisition, so they are changed on the requisition, not here.</p>}
+      {canEdit && !confirmTableMissing && hasIntents && (
+        <div class="acts">
+          {intents.map((i) => (
+            <form method="POST" class={'act card' + (i.stops ? ' stop' : '')}>
+              <input type="hidden" name="_intent" value={i.intent} />
+              <strong>{i.label}</strong>
+              {i.makesLive && !passes && <span class="hint">{gateEnforced ? 'The gate is on and this vacancy is blocked, so this will be refused.' : 'Blocked by the gate, which is off: this goes live with its blockers written into the history.'}</span>}
+              {i.seats && <label>{i.intent === 'resize' ? 'Approved seats' : 'Seats in the new cohort'}<input type="number" name="seats" min="1" step="1" required /></label>}
+              {i.startsOn && <label>Cohort starts on<input type="date" name="startsOn" required /></label>}
+              {i.approvedBy && <label>Approved by (name)<input type="text" name="approvedBy" required maxlength="200" autocomplete="off" /></label>}
+              {i.reason && <label>Reason (kept with your name)<input type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" /></label>}
+              <button type="submit">{i.label}</button>
+            </form>
+          ))}
+        </div>
+      )}
+    </section>
+  )}
+
+  {a && (
+    <section class="block">
+      <h2>History</h2>
+      {events.tableMissing && <p class="sub">The vacancy history is not set up on this database yet.</p>}
+      {!events.readable && !events.tableMissing && <p class="flash bad">The history could not be read. That is not the same as there being none.</p>}
+      {events.readable && !hasHistory && <p class="sub">Nothing has been recorded for this vacancy on the desk yet. Changes made before the desk existed are in the audit log only.</p>}
+      {hasHistory && (
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>When (UTC)</th><th>What</th><th>Change</th><th>By</th><th>Reason</th></tr></thead>
+            <tbody>
+              {history.map((h) => (
+                <tr>
+                  <td class="mono">{h.at}</td>
+                  <td>{h.what}</td>
+                  <td>{h.change}{h.change && h.seats && '; '}{h.seats}</td>
+                  <td>{h.by}</td>
+                  <td>{h.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1000px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  .eyebrow a { color: inherit; text-decoration: none; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 6px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .block { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; }
+  .statusrow { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.good { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 12px; margin: 10px 0 6px; }
+  .nums div { display: grid; gap: 1px; }
+  .nums dt { font-size: 11px; color: var(--o-low); }
+  .nums dd { margin: 0; font-size: 13px; font-weight: 600; color: var(--o-hi); font-family: var(--o-font-mono); }
+  .nums .src { font-family: inherit; font-weight: 400; font-size: 11px; color: var(--o-low); }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 8px; line-height: 1.55; }
+  .why { font-size: 12.5px; color: var(--o-mid); margin: 0 0 4px; line-height: 1.5; }
+  .hint { display: block; font-size: 12px; color: var(--o-warn); margin: 0 0 4px; line-height: 1.45; }
+  .attn, .todo { margin: 4px 0 6px; padding-left: 18px; font-size: 12px; line-height: 1.5; }
+  .attn { color: var(--o-warn); }
+  .todo { color: var(--o-mid); }
+  .ok { font-size: 12.5px; color: var(--o-good); margin: 0; }
+  .muted { color: var(--o-low); }
+  .conf { border-top: 1px solid var(--o-stroke); padding: 10px 0; }
+  .ch { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; color: var(--o-hi); }
+  .cm { font-size: 11.5px; color: var(--o-low); margin: 3px 0 0; }
+  .cn { font-size: 12.5px; color: var(--o-mid); margin: 4px 0; line-height: 1.5; white-space: pre-wrap; }
+  details summary { cursor: pointer; font-size: 12px; color: var(--o-accent); margin: 4px 0; }
+  .act { display: grid; gap: 6px; margin: 6px 0; font-size: 12.5px; color: var(--o-hi); }
+  .act label { display: grid; gap: 3px; font-size: 12px; color: var(--o-soft); }
+  .act input, .act textarea { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  .act button { justify-self: start; background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .act button.quiet { background: transparent; color: var(--o-bad); border: 1px solid var(--o-bad-line); }
+  .acts { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .act.card { background: var(--o-bg); border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; margin: 0; align-content: start; }
+  .act.card.stop { border-color: var(--o-warn-line); }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  .mono { font-family: var(--o-font-mono); white-space: nowrap; }
+</style>
+</AdminLayout>
