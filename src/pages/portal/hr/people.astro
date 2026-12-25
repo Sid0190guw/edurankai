@@ -1,0 +1,98 @@
+---
+// /portal/hr/people — THE REGISTER, on the HR desk. Find anybody; open their working record.
+//
+// Gate first (requireHrDesk). Work facts only: name, employee code, title, department, engagement,
+// status and joining date. Search and filters are read off the URL and clamped by
+// parseRegisterFilter(); nothing the browser sends reaches SQL except as a bound parameter.
+// Keyset-paged, so the hundredth page costs what the first does.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import {
+  requireHrDesk, parseRegisterFilter, registerHref, readRegister, readDepartments, REGISTER_PAGE,
+} from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, '/portal/hr/people');
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const filter = parseRegisterFilter(Astro.url.searchParams);
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr/people' });
+} catch (e: any) {
+  console.error('[portal/hr/people] compose', why(e));
+}
+
+let register = { ok: true, rows: [] as any[], reason: null as string | null, more: false };
+let departments = { ok: true, rows: [] as { id: string; name: string }[], reason: null as string | null };
+if (gate.ok) {
+  register = await readRegister(filter);
+  departments = await readDepartments();
+}
+
+const rows = register.rows;
+const lastId = rows.length ? rows[rows.length - 1].id : '';
+const nextHref = register.more && lastId ? registerHref({ ...filter, after: lastId }) : '';
+const firstHref = filter.after ? registerHref({ ...filter, after: '' }) : '';
+const filtered = !!(filter.q || filter.department || filter.status !== 'active');
+const statusLabel = filter.status === 'left' ? 'Closed records' : filter.status === 'all' ? 'All records' : 'Open records';
+const emptySentence = filtered
+  ? 'No record matches these filters. Try a shorter name, or clear the filters.'
+  : 'There are no open employee records yet.';
+const engagementOf = (r: any) => [r.employmentType, r.onboardingStatus === 'pending' ? 'onboarding' : ''].filter(Boolean).join(' · ');
+---
+<HrDeskFrame title="People" active="people" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <form class="hd-card hd-form" method="get" action="/portal/hr/people" role="search">
+    <label class="sr-only" for="hd-q" style="position:absolute;left:-9999px;">Search the register</label>
+    <input id="hd-q" class="hd-input" type="search" name="q" value={filter.q} maxlength="80"
+      placeholder="Name, title or employee code" autocomplete="off" />
+    <select class="hd-select" name="department" aria-label="Department">
+      <option value="">Every department</option>
+      {departments.rows.map((d) => (<option value={d.id} selected={d.id === filter.department}>{d.name}</option>))}
+    </select>
+    <select class="hd-select" name="status" aria-label="Record status">
+      <option value="active" selected={filter.status === 'active'}>Open records</option>
+      <option value="left" selected={filter.status === 'left'}>Closed records</option>
+      <option value="all" selected={filter.status === 'all'}>All records</option>
+    </select>
+    <button class="hd-btn" type="submit">Search</button>
+    {filtered && <a class="hd-btn quiet" href="/portal/hr/people">Clear</a>}
+  </form>
+  {!departments.ok && (
+    <div class="hd-flash note">The department list could not be read ({departments.reason}), so the department filter is empty. Search still works.</div>
+  )}
+
+  {!register.ok ? (
+    <div class="hd-flash err" role="alert">The register could not be read just now: {register.reason}. Nothing has changed. Reload in a moment.</div>
+  ) : rows.length === 0 ? (
+    <div class="hd-card"><p class="hd-muted">{emptySentence}</p></div>
+  ) : (
+    <Fragment>
+      <p class="hd-sec">{statusLabel}{filter.after ? ', continued' : ''}</p>
+      <div class="hd-card">
+        {rows.map((r) => (
+          <div class="hd-row">
+            <span>
+              <a href={'/portal/hr/people/' + r.id}>{r.fullName}</a>
+              <span class="hd-meta"> {r.employeeCode ? '· ' + r.employeeCode : ''}</span><br />
+              <span class="hd-meta">{[r.designation, r.departmentName].filter(Boolean).join(' · ') || 'No title or department recorded'}</span>
+            </span>
+            <span style="text-align:right;">
+              {!r.isActive && <span class="hd-pill red">Closed</span>}
+              <span class="hd-meta" style="display:block;">{engagementOf(r)}</span>
+              <span class="hd-meta tnum" style="display:block;">{r.joiningDate ? 'Joined ' + r.joiningDate : ''}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+      <div class="hd-form">
+        {firstHref && <a class="hd-btn quiet" href={firstHref}>Back to the start</a>}
+        {nextHref && <a class="hd-btn" href={nextHref}>Next {REGISTER_PAGE}</a>}
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>

@@ -238,6 +238,11 @@ if (Astro.request.method === 'POST' && canEdit) {
         await db.insert(userRoleAssignments).values({ userId, roleId, assignedByUserId: currentUser.id });
         await logAudit({ userId: currentUser.id, action: 'user.custom_role_assign', entity: 'user', entityId: userId, diff: { roleId, assignedDepartmentId: newDept }, ipAddress: Astro.clientAddress });
         okMsg = 'Custom role assigned. This user now only sees the pages that role grants.';
+      } else if (!(rawRole in ROLE_LABELS)) {
+        // ONLY A ROLE THIS PRODUCT KNOWS. The select offers exactly ROLE_LABELS plus Applicant, so
+        // anything else came from a hand-made request, and writing it would either fail on the enum
+        // or set a value no permission check recognises.
+        errorMsg = 'That role is not one this product knows. Nothing was changed.';
       } else {
         // Built-in role: set it and clear any custom-role assignments.
         await db.update(users).set({ role: rawRole as any, assignedDepartmentId: newDept, updatedAt: new Date() }).where(eq(users.id, userId));
@@ -247,7 +252,13 @@ if (Astro.request.method === 'POST' && canEdit) {
       }
     }
   } catch (err: any) {
-    errorMsg = 'Failed: ' + (err.message || 'Unknown error');
+    // The real Postgres reason is on err.cause; err.message is only the failed SQL.
+    const cause = String(err?.cause?.message || err?.message || 'Unknown error');
+    // 22P02 on user_role: the role exists in code but not yet in this database. hr_staff is the case
+    // this was written for — its value is added by hand with db/hr-staff-role.sql.
+    errorMsg = String(err?.cause?.code || '') === '22P02' && /user_role/.test(cause)
+      ? 'This database does not have that role yet, so nothing was changed. The owner adds it by running db/hr-staff-role.sql once.'
+      : 'Failed: ' + cause;
   }
 }
 

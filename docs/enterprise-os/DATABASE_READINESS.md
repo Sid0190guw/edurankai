@@ -22,6 +22,7 @@ narrower query, or show that the table is not there yet, rather than failing the
 | acknowledgements | Application acknowledgements (recruitment C) | Not written yet. |
 | pay sources | Market pay ranges (recruitment C) | Not written yet. |
 | catalogue, grants and access requests | HRMS vertical slice | Not written yet. |
+| `user_role` enum label `hr_staff` | The HR desk role | `db/hr-staff-role.sql`, one `ALTER TYPE ... ADD VALUE IF NOT EXISTS`; reverse script `db/hr-staff-role-rollback.sql`. Not applied until the owner runs it. The HR desk itself needs no new table. |
 
 Each will ship with a reverse script, and every migration is additive: nothing existing is dropped,
 renamed or overwritten.

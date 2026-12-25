@@ -54,7 +54,7 @@ import { idEq } from '@/lib/workforce/scale';
  */
 const MANAGES_CEILING = 200;
 import { requireEmployee, type Workspace, type WorkspaceUser } from '@/lib/auth/workspace-access';
-import { leadsDepartment as holdsDepartmentLead, decidesEveryRequest } from '@/lib/auth/capability';
+import { leadsDepartment as holdsDepartmentLead, decidesEveryRequest, holdsCapability } from '@/lib/auth/capability';
 import { resolvePermissions, holdsPermission, WILDCARD } from '@/lib/auth/registry';
 import { canAccessSection } from '@/lib/auth/permissions';
 import {
@@ -606,6 +606,13 @@ async function compose(
     // responsible for somebody else's work and should be shown who.
     managesPeople: directReports > 0 || graphReports > 0 || !!scopeDepartmentId,
     approvesRequests,
+    // THE HR DESK, asked exactly the way its pages ask. /portal/hr admits through requireHr(), which
+    // asks holdsCapability(user, 'employee.manage') against the compiled matrix and refuses an
+    // internship engagement; this is the same expression, so the card on the workspace and the door it
+    // opens cannot disagree. NOT `holds('employee.manage')`: that is the registry, which would also
+    // answer for a custom role granted the key, and the desk would then refuse the person the card
+    // had just invited in.
+    runsHrDesk: holdsCapability(user, 'employee.manage') && engagement !== 'internship',
     holds,
     permissions,
     sections: sectionGrants,

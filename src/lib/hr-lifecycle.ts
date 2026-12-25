@@ -1697,7 +1697,12 @@ export interface ProbationRow {
  * OVERDUE IS COMPUTED, NEVER ACTED ON. The list says a probation ended three weeks ago and nobody
  * decided anything; it does not decide anything itself. See the header.
  */
-export async function listOpenProbations(limit = 200): Promise<ProbationRow[]> {
+export async function listOpenProbations(
+  limit = 200,
+  // Optional. The read still returns [] on failure for every existing caller; one that must not print
+  // "no probation is ending" over a failed read passes this and is told (the portal HR desk does).
+  opts: { onError?: (e: unknown) => void } = {},
+): Promise<ProbationRow[]> {
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 400);
   try {
     await ensureLifecycleSchema();
@@ -1755,6 +1760,7 @@ export async function listOpenProbations(limit = 200): Promise<ProbationRow[]> {
     });
   } catch (e: any) {
     logMoveFail('listOpenProbations', e);
+    try { opts.onError?.(e); } catch { /* a broken reporter must not break the read */ }
     return [];
   }
 }

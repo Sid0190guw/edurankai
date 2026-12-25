@@ -823,8 +823,21 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     gate: 'Page: signed in. Contents: resolveOrgViewerScope(), identical to /portal/organization and the people source of /portal/search. Name, designation, employee code and department only — no contact details, no pay, no identity documents.',
   },
   {
+    key: 'hr-desk',
+    label: 'HR desk',
+    href: '/portal/hr',
+    icon: 'user',
+    group: 'record',
+    bar: 11,
+    // THE HR SYSTEM WITHOUT THE CONSOLE. Offered exactly when the composer kept the hr.desk widget,
+    // whose audience is ctx.runsHrDesk — the compiled-matrix employee.manage test plus the internship
+    // refusal, the same expression requireHr() and /portal/hr apply. Nobody offered it is refused.
+    audience: keptAny('hr.desk'),
+    gate: 'Page: requireHr() (employee.manage in the compiled matrix: super_admin, hr, hr_staff) and no current internship record. Contents: work facts only; never gender, identity numbers, bank details, pay, leave reasons or anything from wellness.',
+  },
+  {
     key: 'hr',
-    label: 'HR',
+    label: 'HR console',
     href: '/admin/hr/employees',
     icon: 'user',
     group: 'record',

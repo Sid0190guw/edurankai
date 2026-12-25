@@ -1,0 +1,212 @@
+---
+// /portal/hr/people/[id] — ONE PERSON'S WORKING RECORD, on the HR desk.
+//
+// Gate first (requireHrDesk), then the id is checked for shape before anything is read. Work facts
+// only: role, department, manager, engagement, the dates that matter, leave (types, dates, status and
+// balance — NEVER the reason somebody gave), this month's attendance as status and hours, contracts
+// and probation. Never gender, date of birth, identity numbers, bank details, salary or stipend
+// amounts, address, emergency contacts, the punch log or anything from wellness.
+//
+// EVERY OPENING IS RECORDED. An audit row names who opened whose record from the desk. It is written
+// before the record renders and its failure is logged, not hidden; the record still renders, because
+// this is a working view of job facts and not a legal-hold record (those require logAccess() to
+// succeed first, and nothing from them is on this page).
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { logAudit } from '@/lib/audit';
+import { getBalances, leaveTypeName } from '@/lib/hr-leave';
+import { contractsForEmployee, contractTypeLabel } from '@/lib/contracts';
+import { getActiveProbation } from '@/lib/hr-lifecycle';
+import { civilToday } from '@/lib/page-safety';
+import { isUuid } from '@/lib/workforce/scale';
+import {
+  requireHrDesk, readRecord, readAttendanceMonth, readLeaveLines, attendanceLabel, alertBand, daysBetween,
+  type DeskRecord,
+} from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const id = String(Astro.params.id || '').trim();
+const gate = await requireHrDesk(user, '/portal/hr/people/' + encodeURIComponent(id));
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const today = civilToday();
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr/people' });
+} catch (e: any) {
+  console.error('[portal/hr/people/id] compose', why(e));
+}
+
+let rec: DeskRecord | null = null;
+let recError = '';
+let notFound = false;
+let auditWarning = '';
+let balances: any[] = [];
+let balanceError = '';
+let leaveLines: any[] = [];
+let leaveError = '';
+let month: { status: string; days: number; hours: number }[] = [];
+let monthError = '';
+let contracts: any[] = [];
+let probation: any = null;
+let probationError = '';
+
+if (gate.ok) {
+  if (!isUuid(id)) {
+    notFound = true;
+  } else {
+    const r = await readRecord(id);
+    if (!r.ok) recError = r.reason || 'unknown error';
+    else if (!r.rows[0]) notFound = true;
+    else rec = r.rows[0];
+  }
+  if (rec) {
+    const audit = await logAudit({
+      userId: String(user.id), action: 'hr_desk.record_view', entity: 'hr_employee', entityId: rec.id,
+      diff: { surface: '/portal/hr/people' }, ipAddress: Astro.clientAddress,
+    });
+    if (!audit.ok) {
+      console.error('[portal/hr/people/id] audit row not written', audit.error);
+      auditWarning = 'This opening could not be written to the audit log. It has been reported in the server log.';
+    }
+    try {
+      // strict: a failed read must not print every allowance as untouched.
+      balances = await getBalances(rec.id, undefined, { strict: true });
+    } catch (e: any) {
+      balanceError = why(e);
+    }
+    const ll = await readLeaveLines(rec.id);
+    if (ll.ok) leaveLines = ll.rows; else leaveError = ll.reason || 'unknown error';
+    const m = await readAttendanceMonth(rec.id, today);
+    if (m.ok) month = m.rows; else monthError = m.reason || 'unknown error';
+    contracts = await contractsForEmployee(rec.id);
+    try {
+      probation = await getActiveProbation(rec.id);
+    } catch (e: any) {
+      probationError = why(e);
+    }
+  }
+}
+
+const show = (v: any) => (v === null || v === undefined || v === '' ? 'Not recorded' : String(v));
+// On a database missing some record columns the narrow read skipped these fields. Saying "Not
+// recorded" for them would be a claim about the person; it is a fact about the database.
+const NOT_READ = 'Not read on this database';
+const opt = (v: any) => (rec && rec.narrow ? NOT_READ : show(v));
+// A date with its alert band, when it is still ahead or has passed with the record open.
+const dated = (d: string | null) => {
+  if (!d) return 'Not recorded';
+  const band = alertBand(daysBetween(today, d));
+  return band ? d + ' (' + band.label.toLowerCase() + ')' : d;
+};
+const unitsText = (u: number | null) => (u === null ? '' : u + (u === 1 ? ' day' : ' days'));
+const remainingText = (b: any) => (Number.isFinite(b.remaining) ? String(b.remaining) : 'No annual limit');
+const monthDays = month.reduce((a, m) => a + m.days, 0);
+const monthHours = Math.round(month.reduce((a, m) => a + m.hours, 0) * 10) / 10;
+const shownBalances = balances.filter((b) => b.kind === 'absence');
+const probationEnds = probation ? String(probation.extended_to_date || probation.scheduled_end_date || '').slice(0, 10) : '';
+const noticeText = rec && rec.noticePeriodDays !== null ? rec.noticePeriodDays + ' days' : 'Not recorded';
+const pageTitle = rec ? rec.fullName : 'Working record';
+const reportsTo = !rec ? '' : rec.narrow ? NOT_READ
+  : rec.managerUnread ? 'Recorded, but the name could not be read just now'
+  : rec.reportingManagerUserId ? (rec.managerName || 'Recorded, but no employee record carries that account')
+  : 'Not recorded';
+// Comparisons live up here: a bare angle bracket inside a JSX expression breaks the .astro parser.
+const extensions = probation ? Number(probation.extension_count) || 0 : 0;
+const extendedNote = extensions > 0 ? 'Probation extended ' + extensions + (extensions === 1 ? ' time.' : ' times.') : '';
+---
+<HrDeskFrame title={pageTitle} active="people" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <a class="hd-meta" href="/portal/hr/people" style="text-decoration:none;">Back to the register</a>
+
+  {recError && <div class="hd-flash err" role="alert" style="margin-top:10px;">This record could not be read just now: {recError}. Nothing has changed. Reload in a moment.</div>}
+  {notFound && <div class="hd-card" style="margin-top:10px;"><p class="hd-muted">There is no employee record at this address. It may have been typed by hand; open the person from the register instead.</p></div>}
+
+  {rec && (
+    <Fragment>
+      {auditWarning && <div class="hd-flash note" style="margin-top:10px;">{auditWarning}</div>}
+      {rec.narrow && <div class="hd-flash note" style="margin-top:10px;">This database is missing some record columns, so only the core of the record is shown.</div>}
+
+      <p class="hd-sec">Work</p>
+      <div class="hd-card">
+        <dl class="hd-dl">
+          <dt>Employee code</dt><dd>{show(rec.employeeCode)}</dd>
+          <dt>Title</dt><dd>{show(rec.designation)}</dd>
+          <dt>Department</dt><dd>{show(rec.departmentName)}</dd>
+          <dt>Reports to</dt><dd>{reportsTo}</dd>
+          <dt>Engagement</dt><dd>{show(rec.employmentType)}</dd>
+          <dt>Status</dt><dd>{rec.isActive ? show(rec.employmentStatus) : 'Closed record'}</dd>
+          <dt>Work mode</dt><dd>{opt(rec.workMode)}</dd>
+          <dt>Onboarding</dt><dd>{opt(rec.onboardingStatus)}</dd>
+        </dl>
+      </div>
+
+      <p class="hd-sec">Dates</p>
+      <div class="hd-card">
+        <dl class="hd-dl">
+          <dt>Joined</dt><dd class="tnum">{show(rec.joiningDate)}</dd>
+          <dt>Probation ends</dt><dd class="tnum">{probationEnds ? dated(probationEnds) : rec.narrow ? NOT_READ : dated(rec.probationEndDate)}</dd>
+          <dt>Confirmed</dt><dd class="tnum">{opt(rec.confirmationDate)}</dd>
+          <dt>Notice period</dt><dd>{rec.narrow ? NOT_READ : noticeText}</dd>
+          <dt>Last working day</dt><dd class="tnum">{rec.narrow ? NOT_READ : dated(rec.lastWorkingDay)}</dd>
+          <dt>Exit date</dt><dd class="tnum">{opt(rec.exitDate)}</dd>
+        </dl>
+        {probationError && <p class="hd-muted" style="margin-top:8px;">The open probation could not be read: {probationError}</p>}
+        {extendedNote && <p class="hd-muted" style="margin-top:8px;">{extendedNote}</p>}
+      </div>
+
+      <p class="hd-sec">Leave this year</p>
+      <div class="hd-card">
+        {balanceError
+          ? <p class="hd-muted">Balances could not be read: {balanceError}. No balance is shown rather than a wrong one.</p>
+          : shownBalances.map((b) => (
+            <div class="hd-row"><span>{b.name}</span><span class="hd-meta tnum">{b.used} used, {b.pending} pending, {remainingText(b)} left</span></div>
+          ))}
+      </div>
+      <div class="hd-card">
+        {leaveError
+          ? <p class="hd-muted">Recent requests could not be read: {leaveError}</p>
+          : leaveLines.length === 0
+            ? <p class="hd-muted">No leave requests on this record.</p>
+            : leaveLines.map((l) => (
+              <div class="hd-row">
+                <span>{leaveTypeName(l.leaveType)}<br /><span class="hd-meta tnum">{l.startDate}{l.endDate && l.endDate !== l.startDate ? ' to ' + l.endDate : ''}{l.units !== null ? ' · ' + unitsText(l.units) : ''}</span></span>
+                <span class="hd-pill">{l.status}</span>
+              </div>
+            ))}
+        <p class="hd-muted" style="margin-top:8px;">Reasons are not shown here. They are between the person and whoever decides the request.</p>
+      </div>
+
+      <p class="hd-sec">Attendance this month</p>
+      <div class="hd-card">
+        {monthError
+          ? <p class="hd-muted">Attendance could not be read: {monthError}</p>
+          : month.length === 0
+            ? <p class="hd-muted">Nothing recorded since the first of the month.</p>
+            : (
+              <Fragment>
+                {month.map((m) => (
+                  <div class="hd-row"><span>{attendanceLabel(m.status)}</span><span class="hd-meta tnum">{m.days} day(s), {m.hours} h</span></div>
+                ))}
+                <p class="hd-muted" style="margin-top:8px;">{monthDays} day(s) recorded, {monthHours} hours in all. Status and hours only; the punch log is not opened here.</p>
+              </Fragment>
+            )}
+      </div>
+
+      <p class="hd-sec">Contracts</p>
+      <div class="hd-card">
+        {contracts.length === 0
+          ? <p class="hd-muted">No contract is recorded on the contract register for this person, or the register could not be read.</p>
+          : contracts.map((c) => (
+            <div class="hd-row">
+              <span>{contractTypeLabel(c.contractType)}<br /><span class="hd-meta tnum">{c.startDate || 'No start date'}{c.endDate ? ' to ' + c.endDate : ', open-ended'}{c.renewalDueDate ? ' · renewal due ' + c.renewalDueDate : ''}</span></span>
+              <span class="hd-pill">{c.status}</span>
+            </div>
+          ))}
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>

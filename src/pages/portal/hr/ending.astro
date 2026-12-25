@@ -1,0 +1,128 @@
+---
+// /portal/hr/ending — WHAT IS COMING DUE, on the HR desk: contracts, probations and last working days,
+// on one list, banded at 90 / 60 / 30 / 15 / 7 / 1 days, and joiners in the next 30 days.
+//
+// Gate first (requireHrDesk). A READ, AND ONLY A READ. Nothing here renews a contract, confirms a
+// probation or closes an exit; those are requests decided by whoever the organisation graph names,
+// and an end date that passes with nothing done is shown at the top, not acted on. Contract pay is not
+// shown — the desk needs to know a contract ends, not what it pays.
+//
+// Every source reports its own failure. A list that is short because a read failed says so, rather
+// than reading as "nothing is due".
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { contractsDueForRenewal } from '@/lib/contracts';
+import { listOpenProbations } from '@/lib/hr-lifecycle';
+import { civilToday } from '@/lib/page-safety';
+import {
+  requireHrDesk, readLastWorkingDays, readJoiners, buildDueList, bandCounts,
+  ALERT_HORIZON_DAYS, ALERT_THRESHOLDS, type DueSource, type DueItem,
+} from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, '/portal/hr/ending');
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const today = civilToday();
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr/ending' });
+} catch (e: any) {
+  console.error('[portal/hr/ending] compose', why(e));
+}
+
+let items: DueItem[] = [];
+const failures: string[] = [];
+let joiners: { id: string; fullName: string; employeeCode: string | null; designation: string | null; date: string | null }[] = [];
+let joinError = '';
+
+if (gate.ok) {
+  const sources: DueSource[] = [];
+  let contractFail: unknown = null;
+  const contracts = await contractsDueForRenewal(ALERT_HORIZON_DAYS, { onError: (e) => { contractFail = e; } });
+  if (contractFail) failures.push('the contract register (' + why(contractFail) + ')');
+  for (const c of contracts) {
+    sources.push({
+      kind: 'contract', employeeId: c.employeeId, name: c.employeeName, code: c.employeeCode,
+      what: c.renewalDueDate ? 'Contract renewal due' : 'Contract ends',
+      date: c.renewalDueDate || c.endDate,
+    });
+  }
+  let probationFail: unknown = null;
+  const probations = await listOpenProbations(400, { onError: (e) => { probationFail = e; } });
+  if (probationFail) failures.push('open probations (' + why(probationFail) + ')');
+  for (const p of probations) {
+    sources.push({
+      kind: 'probation', employeeId: p.employeeId, name: p.employeeName, code: p.employeeCode,
+      what: 'Probation ends', date: p.endsOn,
+      note: p.decisionInProgress ? 'A decision is already routed.' : null,
+    });
+  }
+  const exits = await readLastWorkingDays(today);
+  if (!exits.ok) failures.push('last working days (' + (exits.reason || 'unknown error') + ')');
+  for (const x of exits.rows) {
+    sources.push({ kind: 'exit', employeeId: x.id, name: x.fullName, code: x.employeeCode, what: 'Last working day', date: x.date });
+  }
+  items = buildDueList(sources, today);
+
+  const j = await readJoiners(today, 30);
+  if (j.ok) joiners = j.rows; else joinError = j.reason || 'unknown error';
+}
+
+const bands = bandCounts(items);
+const thresholdsText = ALERT_THRESHOLDS.join(', ');
+const hasFailures = failures.length > 0;
+const hasItems = items.length > 0;
+const hasJoiners = joiners.length > 0;
+const hasBands = bands.length > 0;
+const pillFor = (it: DueItem) => (it.band.key === 'overdue' ? 'hd-pill red' : it.band.rank <= 3 ? 'hd-pill hot' : 'hd-pill');
+---
+<HrDeskFrame title="Coming due" active="ending" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <p class="hd-muted">The next {ALERT_HORIZON_DAYS} days, from {today}. Alerts at {thresholdsText} days before each date. Anything already past with the record still open is at the top.</p>
+
+  {hasFailures && (
+    <div class="hd-flash err" role="alert" style="margin-top:10px;">
+      This list may be short. These could not be read just now: {failures.join('; ')}.
+    </div>
+  )}
+
+  {hasBands && (
+    <div class="hd-form" style="margin-top:10px;">
+      {bands.map((b) => (<span class={b.band.key === 'overdue' ? 'hd-pill red' : 'hd-pill'}>{b.band.label}: {b.n}</span>))}
+    </div>
+  )}
+
+  <p class="hd-sec">Contracts, probations and exits</p>
+  <div class="hd-card">
+    {hasItems
+      ? items.map((it) => (
+        <div class="hd-row">
+          <span>
+            <a href={'/portal/hr/people/' + it.employeeId}>{it.name}</a>
+            <span class="hd-meta">{it.code ? ' · ' + it.code : ''}</span><br />
+            <span class="hd-meta tnum">{it.what}: {it.date}{it.note ? ' · ' + it.note : ''}</span>
+          </span>
+          <span class={pillFor(it)}>{it.band.label}</span>
+        </div>
+      ))
+      : <p class="hd-muted">{hasFailures ? 'Nothing was found in the sources that could be read.' : 'Nothing falls due in the next ' + ALERT_HORIZON_DAYS + ' days.'}</p>}
+  </div>
+
+  <p class="hd-sec" id="joining">Joining in the next 30 days</p>
+  <div class="hd-card">
+    {joinError
+      ? <p class="hd-muted">Joiners could not be read: {joinError}</p>
+      : hasJoiners
+        ? joiners.map((p) => (
+          <div class="hd-row">
+            <span><a href={'/portal/hr/people/' + p.id}>{p.fullName}</a><br /><span class="hd-meta">{[p.employeeCode, p.designation].filter(Boolean).join(' · ')}</span></span>
+            <span class="hd-meta tnum">{p.date}</span>
+          </div>
+        ))
+        : <p class="hd-muted">Nobody has a joining date in the next 30 days.</p>}
+  </div>
+</HrDeskFrame>

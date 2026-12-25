@@ -2,6 +2,11 @@
 
 In the order it will be done. Each item names what proves it finished.
 
+0. **HR desk in the portal.** Done in this pull request: `/portal/hr` and its four pages, the `hr_staff`
+   role, the workspace door and the nav entry. Next on the desk, each with its own write check and audit
+   row: attendance corrections on behalf of a person, onboarding and document steps, and record changes
+   routed as requests. Money (withdrawal approval) and payroll stay off the desk until the owner decides.
+
 1. **Recruitment B: engines and read-only surfaces.** Done in this pull request: `src/lib/recruitment/`,
    `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
 2. **Recruitment C: stored state and wiring.** Seat and closure events, waitlist, acknowledgements and
@@ -30,3 +35,7 @@ In the order it will be done. Each item names what proves it finished.
 - The held SAMARTH rewrite.
 - Super-admin scope, payroll dual control, and where the signing key is kept.
 - Pressing **Create module tables** at `/admin/setup`.
+- Running `db/hr-staff-role.sql`, then choosing who gets the HR staff role. Moving somebody from `hr` to
+  `hr_staff` removes their admin console.
+- Whether HR interns should ever use the HR desk. Today the desk refuses an internship record, the same
+  way the admin console does.

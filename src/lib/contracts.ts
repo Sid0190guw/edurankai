@@ -320,7 +320,13 @@ export async function listContracts(
  * A read, and only a read. Nothing here renews anything automatically: a contract that lapsed
  * because a job silently extended it is worse than one that lapsed visibly.
  */
-export async function contractsDueForRenewal(days = 60): Promise<ContractRow[]> {
+export async function contractsDueForRenewal(
+  days = 60,
+  // OPTIONAL, AND ONLY EVER ADDS A SENTENCE. The read still returns [] on a failure, exactly as every
+  // existing caller expects; a caller that must not print "nothing is due" over a failed read passes
+  // this and is told. The portal HR desk (/portal/hr/ending) is that caller.
+  opts: { onError?: (e: unknown) => void } = {},
+): Promise<ContractRow[]> {
   const window = Math.min(Math.max(Number(days) || 60, 1), 365);
   try {
     await ensureContractSchema();
@@ -342,6 +348,7 @@ export async function contractsDueForRenewal(days = 60): Promise<ContractRow[]> 
     return rows(r).map(mapContract);
   } catch (e: any) {
     logFail('contractsDueForRenewal', e);
+    try { opts.onError?.(e); } catch { /* a broken reporter must not break the read */ }
     return [];
   }
 }
