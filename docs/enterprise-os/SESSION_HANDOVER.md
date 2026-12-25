@@ -1,0 +1,26 @@
+# Session handover
+
+Last updated: 2026-12-25.
+
+## Where things stand
+
+- Merged and live: #58 (setup button creates module tables), #59 (admin write checks, backup route,
+  project analytics, mail segments), #60 (one HEI score engine; public ranking held behind a release
+  flag), #61 (SAMARTH capability filters).
+- This pull request: the HRMS engines in `src/lib/hrms/`, the catalogue at `/admin/hr/operating-model`,
+  the tools at `/admin/hr/operating-tools`, and these trackers.
+
+## How to resume
+
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) and start at the first line marked
+   **next**.
+2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
+3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
+   may not exist in production.
+
+## Things that are easy to get wrong here
+
+- No engine in this series decides anything about a person. Classifiers advise a human reviewer.
+- Never invent an opening, a pay figure, a market source or an applicant.
+- Every internship is unpaid except `llm-engineering-intern`, decided by `publicCompensation()`.
+- Documents are links, not uploads; parsing happens in the browser.

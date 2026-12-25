@@ -1,0 +1,161 @@
+---
+// /admin/hr/operating-tools — THE OPERATING PROCEDURES' ARITHMETIC, AS FORMS.
+//
+// Each card is one tool from src/lib/hrms/workbench.ts: response time, a replanned task, a planned
+// week, panel effort, interview slots, reviewer capacity, evidence-weighted seniority, a pay
+// benchmark, time pay, the separated ledgers, the preparation check, the failure classifier, the
+// deadline window, the fallback ladder, the hiring funnel, cohorts and waiting times. The engines
+// reproduce the procedures' worked examples to the second and the paisa (src/lib/hrms/hrms.test.ts).
+//
+// IT WRITES NOTHING. A submitted form is computed and shown back; no row is stored, no decision is
+// recorded about anybody, no pay changes and no event is raised. That is why a view of the 'hr'
+// section is the whole gate: there is no write to guard. The forms POST rather than GET so that what
+// somebody types (a pay figure, a ratings sheet) stays out of URLs, browser history and request logs.
+//
+// What each tool will NOT do is printed on the card, because a rendering layer is where those limits
+// get lost: the classifier advises a human reviewer, the deadline counter needs an approved window and
+// triggers a review rather than a sanction, and the pay tools are arithmetic checks, not payroll.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { canAccessSection } from '@/lib/auth/permissions';
+import { TOOLS, runTool, toolInput, type ToolResult } from '@/lib/hrms/workbench';
+
+const PAGE = '/admin/hr/operating-tools';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!(await canAccessSection(user, 'hr', 'view'))) return Astro.redirect('/admin?denied=operating-tools');
+
+// Everything the markup reads, declared before it. `const` is not hoisted.
+let activeKey = '';
+let result: ToolResult | null = null;
+const submitted = new Map<string, string>();
+if (Astro.request.method === 'POST') {
+  try {
+    const fd = await Astro.request.formData();
+    activeKey = String(fd.get('tool') || '');
+    result = runTool(activeKey, toolInput(fd));
+    for (const [k, v] of fd.entries()) if (typeof v === 'string') submitted.set(k, v);
+  } catch (e: any) {
+    // A body that is not a form (or is cut off) is the only way here. Say so on the page.
+    console.error('[admin/hr/operating-tools] form read', e?.cause?.message || e?.message);
+    result = { ok: false, lines: [], notes: [], error: 'The form could not be read. Submit it again.' };
+  }
+}
+const today = new Date().toISOString().slice(0, 10);
+
+const cards = TOOLS.map((t) => {
+  const active = t.key === activeKey;
+  return {
+    key: t.key, title: t.title, source: t.source, purpose: t.purpose, active,
+    anchor: 't-' + t.key,
+    action: PAGE + '#t-' + t.key,
+    result: active ? result : null,
+    fields: t.fields.map((f) => ({
+      name: f.name, label: f.label, kind: f.kind, placeholder: f.placeholder || '', options: f.options || [],
+      value: active ? (submitted.get(f.name) || '') : (f.kind === 'date' && f.name === 'today' ? today : ''),
+      checked: active && submitted.has(f.name),
+      wide: f.kind === 'textarea',
+    })),
+  };
+});
+---
+<AdminLayout title="Operating tools" activeNav="hr">
+<div class="wrap">
+  <p class="eyebrow">HR &middot; Operating model &middot; Tools</p>
+  <h1>Operating tools</h1>
+  <p class="lede">
+    The arithmetic of the operating procedures, as forms: response times, replanned work, interview capacity,
+    evidence-weighted seniority, pay benchmarks, time pay, the separated ledgers, preparation records and hiring
+    analytics. Each tool computes on what you type and stores nothing. None of them decides anything about a person:
+    conduct findings go to a human reviewer, and the pay tools check arithmetic, they are not payroll. The
+    placeholders show the procedures' worked examples, whose figures are fictional.
+    The role catalogue these duties come from is on <a href="/admin/hr/operating-model">Operating model</a>.
+  </p>
+
+  <nav class="index" aria-label="Tools">
+    {cards.map((c) => <a href={'#' + c.anchor} class={c.active ? 'on' : ''}>{c.title}</a>)}
+  </nav>
+
+  {cards.map((c) => (
+    <section class={'tool' + (c.active ? ' on' : '')} id={c.anchor}>
+      <div class="th">
+        <h2>{c.title}</h2>
+        <span class="src">{c.source}</span>
+      </div>
+      <p class="purpose">{c.purpose}</p>
+      <form method="post" action={c.action} class="grid">
+        <input type="hidden" name="tool" value={c.key} />
+        {c.fields.map((f) => (
+          <label class={'fld' + (f.wide ? ' wide' : '') + (f.kind === 'check' ? ' chk' : '')}>
+            {f.kind === 'check' && <input type="checkbox" name={f.name} checked={f.checked} />}
+            <span class="lbl">{f.label}</span>
+            {f.kind === 'textarea' && <textarea name={f.name} rows="4" placeholder={f.placeholder}>{f.value}</textarea>}
+            {f.kind === 'select' && (
+              <select name={f.name}>
+                {f.options.map((o) => <option value={o.value} selected={o.value === f.value}>{o.label}</option>)}
+              </select>
+            )}
+            {f.kind === 'number' && <input type="number" min="0" step="1" name={f.name} value={f.value} placeholder={f.placeholder} />}
+            {f.kind === 'text' && <input type="text" name={f.name} value={f.value} placeholder={f.placeholder} autocomplete="off" />}
+            {f.kind === 'date' && <input type="date" name={f.name} value={f.value} />}
+            {f.kind === 'datetime' && <input type="datetime-local" name={f.name} value={f.value} />}
+          </label>
+        ))}
+        <div class="act"><button type="submit">Calculate</button></div>
+      </form>
+      {c.result && c.result.error && <div class="flash bad" role="alert">{c.result.error}</div>}
+      {c.result && c.result.ok && (
+        <div class="out" aria-live="polite">
+          <dl>
+            {c.result.lines.map((l) => (
+              <div class={'ln' + (l.tone ? ' ' + l.tone : '')}><dt>{l.label}</dt><dd>{l.value}</dd></div>
+            ))}
+          </dl>
+          {c.result.notes.length > 0 && <ul class="notes">{c.result.notes.map((n) => <li>{n}</li>)}</ul>}
+        </div>
+      )}
+    </section>
+  ))}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0; }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 85ch; }
+  .lede a { color: var(--o-accent); }
+  .index { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+  .index a { font-size: 12px; color: var(--o-soft); text-decoration: none; border: 1px solid var(--o-stroke); border-radius: 999px; padding: 4px 10px; background: var(--o-bg2); }
+  .index a.on { border-color: var(--o-brand); color: var(--o-hi); }
+  .tool { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 14px 16px; margin: 0 0 12px; scroll-margin-top: 70px; }
+  .tool.on { border-color: var(--o-brand); }
+  .th { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .src { font-size: 11px; color: var(--o-low); }
+  .purpose { font-size: 12.5px; color: var(--o-mid); margin: 6px 0 12px; line-height: 1.55; max-width: 90ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 12px; align-items: end; }
+  .fld { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .fld.wide { grid-column: 1 / -1; }
+  .fld.chk { grid-template-columns: auto 1fr; align-items: center; gap: 8px; grid-column: 1 / -1; }
+  .lbl { line-height: 1.4; }
+  input[type='text'], input[type='number'], input[type='date'], input[type='datetime-local'], select, textarea {
+    width: 100%; box-sizing: border-box; background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke);
+    border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px;
+  }
+  textarea { font-family: var(--o-font-mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
+  .act { grid-column: 1 / -1; }
+  button { background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 12px 0 0; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .out { margin: 12px 0 0; border-top: 1px solid var(--o-stroke); padding-top: 10px; }
+  dl { margin: 0; display: grid; gap: 2px; }
+  .ln { display: grid; grid-template-columns: minmax(180px, 38%) 1fr; gap: 12px; padding: 5px 0; border-bottom: 1px dashed var(--o-stroke); }
+  dt { font-size: 12.5px; color: var(--o-mid); }
+  dd { margin: 0; font-size: 13px; color: var(--o-hi); font-weight: 600; }
+  .ln.good dd { color: var(--o-good); }
+  .ln.warn dd { color: var(--o-warn); }
+  .ln.bad dd { color: var(--o-bad); }
+  .notes { margin: 10px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--o-mid); line-height: 1.55; }
+  @media (max-width: 640px) { .ln { grid-template-columns: 1fr; gap: 2px; } }
+</style>
+</AdminLayout>

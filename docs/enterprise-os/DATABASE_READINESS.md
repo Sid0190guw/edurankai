@@ -1,0 +1,32 @@
+# Database readiness
+
+## How a table reaches production
+
+Schema changes at request time are refused in production, and `ensureOnce()` does not run there. A new
+table therefore needs:
+
+1. a hand-run file in `db/`, which the owner applies; and
+2. an entry in `BOOTSTRAP_MODULES` (`src/lib/bootstrap-modules.ts`), so that **Create module tables** at
+   `/admin/setup` can create it. A done-flag in that path must allow the operator's run.
+
+A file in the repository is not applied until the owner runs it. Readers of a new table retry with a
+narrower query, or show that the table is not there yet, rather than failing the page.
+
+## Tables needed by this series
+
+| Table | For | State |
+|---|---|---|
+| none | The HRMS catalogue and tools | The catalogue is in the repository and the tools store nothing. |
+| seat and closure events | Vacancy lifecycle (recruitment C) | Not written yet. |
+| waitlist | Vacancy lifecycle (recruitment C) | Not written yet. |
+| acknowledgements | Application acknowledgements (recruitment C) | Not written yet. |
+| pay sources | Market pay ranges (recruitment C) | Not written yet. |
+| catalogue, grants and access requests | HRMS vertical slice | Not written yet. |
+
+Each will ship with a reverse script, and every migration is additive: nothing existing is dropped,
+renamed or overwritten.
+
+## Outstanding owner action
+
+Press **Create module tables** at `/admin/setup` (signed in with settings edit). At the last check the
+health report counted 72 of 76 monitored tables present.
