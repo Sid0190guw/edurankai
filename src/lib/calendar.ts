@@ -55,13 +55,15 @@ export async function courseDeadlines(courseObjId: string): Promise<any[]> {
   await ensureCalendarSchema(); const { db, sql } = await ctx();
   return rows(await db.execute(sql`SELECT id, title, kind, due_at FROM edu_deadlines WHERE course_obj_id = ${courseObjId} ORDER BY due_at`));
 }
-/** A student's calendar: deadlines on the courses they are enrolled in. */
+/** A student's calendar: deadlines on the courses they are enrolled in. A failed read THROWS: the
+ *  subscribed feed must not answer "no deadlines" for "the database did not answer". The two pages
+ *  that show it catch the throw themselves. */
 export async function studentCalendar(userId: string): Promise<any[]> {
   await ensureCalendarSchema(); const { db, sql } = await ctx();
   return rows(await db.execute(sql`SELECT d.id, d.title, d.kind, d.due_at, c.title AS course_title FROM edu_deadlines d
     JOIN edu_enrolments e ON e.course_obj_id = d.course_obj_id AND e.user_id = ${userId}
     LEFT JOIN LATERAL (SELECT (data->>'title') AS title FROM kernel_objects WHERE id = d.course_obj_id) c ON true
-    ORDER BY d.due_at`).catch(() => []));
+    ORDER BY d.due_at`));
 }
 /** Fire deadline reminders (Prompt 18) for enrolled students, once per (deadline,user). Returns count sent. */
 export async function runDeadlineReminders(withinHours = 48): Promise<number> {

@@ -157,7 +157,9 @@ export async function buildIcs(userId: string): Promise<string> {
   // 2) Spaced-repetition reviews due, per deck.
   for (const deck of DECKS) {
     let stats: { total: number; due: number; nextDueAt: string | null };
-    try { stats = await getStats(userId, deck.id); } catch (_) { continue; }
+    // A failed read throws out of buildIcs rather than leaving this deck out of a feed that would
+    // then look complete: a calendar app replaces its copy with whatever the feed holds.
+    stats = await getStats(userId, deck.id);
     if (!stats.total) continue;
     // due now -> today; else the next due date.
     const dueDate = stats.due > 0 ? now : (stats.nextDueAt ? new Date(stats.nextDueAt) : null);
@@ -175,8 +177,7 @@ export async function buildIcs(userId: string): Promise<string> {
   }
 
   // 3) The learner's own planned study sessions.
-  let plan: StudySession[] = [];
-  try { plan = await listStudyPlan(userId, true); } catch (_) {}
+  const plan: StudySession[] = await listStudyPlan(userId, true);
   for (const s of plan) {
     const st = new Date(s.starts_at), en = new Date(s.ends_at);
     if (isNaN(st.getTime()) || isNaN(en.getTime())) continue;
