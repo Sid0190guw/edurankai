@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { getMailboxAddress } from '@/lib/mail';
 import { ROLE_LABELS } from '@/lib/auth/permissions';
+import { onboardingAfterSelfEdit, onboardingBefore, sentBackForCheck, RECHECK_NOTE } from '@/lib/hr/onboarding-recheck';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
@@ -42,8 +43,21 @@ if (Astro.request.method === 'POST') {
       // and employment type stay HR-only (rejected here even if posted).
       const empId = (fd.get('empId') as string || '').trim();
       if (empId) {
-        await db.execute(sql`
-          UPDATE hr_employees SET
+        // The joining details as written, so the onboarding rule below compares the same values. A
+        // record already Checked for onboarding goes back to Submitted when one of them changes
+        // (src/lib/hr/onboarding-recheck.ts), as it does when they are changed on the portal.
+        const field = (k: string): string | null => (fd.get(k) as string || '').trim() || null;
+        const panNumber = field('panNumber');
+        const aadhaarNumber = field('aadhaarNumber');
+        const bankAccountNumber = field('bankAccountNumber');
+        const bankName = field('bankName');
+        const bankIfsc = field('bankIfsc');
+        const bankBranch = field('bankBranch');
+        const uanNumber = field('uanNumber');
+        const pfNumber = field('pfNumber');
+        const esicNumber = field('esicNumber');
+        const saved = rows(await db.execute(sql`
+          UPDATE hr_employees e SET
             phone                       = ${(fd.get('phone') as string || '').trim() || null},
             personal_email              = ${(fd.get('personalEmail') as string || '').trim() || null},
             date_of_birth               = ${(fd.get('dob') as string || '').trim() || null},
@@ -56,19 +70,29 @@ if (Astro.request.method === 'POST') {
             city                        = ${(fd.get('city') as string || '').trim() || null},
             state                       = ${(fd.get('state') as string || '').trim() || null},
             country                     = ${(fd.get('country') as string || '').trim() || null},
-            pan_number                  = ${(fd.get('panNumber') as string || '').trim() || null},
-            aadhaar_number              = ${(fd.get('aadhaarNumber') as string || '').trim() || null},
-            bank_account_number         = ${(fd.get('bankAccountNumber') as string || '').trim() || null},
-            bank_name                   = ${(fd.get('bankName') as string || '').trim() || null},
-            bank_ifsc                   = ${(fd.get('bankIfsc') as string || '').trim() || null},
-            bank_branch                 = ${(fd.get('bankBranch') as string || '').trim() || null},
-            uan_number                  = ${(fd.get('uanNumber') as string || '').trim() || null},
-            pf_number                   = ${(fd.get('pfNumber') as string || '').trim() || null},
-            esic_number                 = ${(fd.get('esicNumber') as string || '').trim() || null},
+            pan_number                  = ${panNumber},
+            aadhaar_number              = ${aadhaarNumber},
+            bank_account_number         = ${bankAccountNumber},
+            bank_name                   = ${bankName},
+            bank_ifsc                   = ${bankIfsc},
+            bank_branch                 = ${bankBranch},
+            uan_number                  = ${uanNumber},
+            pf_number                   = ${pfNumber},
+            esic_number                 = ${esicNumber},
+            onboarding_status           = ${onboardingAfterSelfEdit([
+              ['pan_number', panNumber], ['aadhaar_number', aadhaarNumber], ['bank_account_number', bankAccountNumber],
+              ['bank_name', bankName], ['bank_ifsc', bankIfsc], ['bank_branch', bankBranch],
+              ['uan_number', uanNumber], ['pf_number', pfNumber], ['esic_number', esicNumber],
+            ])},
             updated_at = NOW()
-          WHERE id = ${empId} AND (user_id = ${user.id} OR personal_email = ${user.email} OR email = ${user.email})
-        `);
-        okMsg = 'Your details were saved. HR will see the updates next time they open your record.';
+          WHERE e.id = ${empId} AND (e.user_id = ${user.id} OR e.personal_email = ${user.email} OR e.email = ${user.email})
+          RETURNING e.id, e.onboarding_status, ${onboardingBefore('e')} AS onboarding_before
+        `));
+        okMsg = !saved.length
+          ? ''
+          : 'Your details were saved. HR will see the updates next time they open your record.'
+            + (sentBackForCheck(saved[0]) ? ' ' + RECHECK_NOTE : '');
+        if (!saved.length) errMsg = 'Nothing was saved: that employee record is not yours, or it no longer exists.';
       }
     } else if (action === 'save_signature') {
       const signature = (fd.get('signature') as string || '').slice(0, 5000);

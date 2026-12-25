@@ -11,6 +11,16 @@
 // before the record renders and its failure is logged, not hidden; the record still renders, because
 // this is a working view of job facts and not a legal-hold record (those require logAccess() to
 // succeed first, and nothing from them is on this page).
+//
+// ONE WRITE: FINISHING ONBOARDING, FROM CHECKED ONLY. Finishing onboarding is what opens a position's
+// features (src/lib/workforce/position-access.ts), so the people team can do it where they already
+// look at the person. The desk never shows bank or identity details, so it is never where those are
+// checked: the button appears only once the record says Checked. THE WRITE ENFORCES THE SAME RULES
+// ITSELF (setOnboardingStatus opts): it lands only while the record still says Checked, only on an
+// open record, and only on somebody else's record, so a page left open or a hand-made POST cannot
+// skip them. A desk user with no employee record of their own cannot finish anybody's onboarding
+// here, because whether they are an intern cannot be told; HR admins have the reconciliation page.
+// A finished write redirects (303) to a plain GET, so reloading the page never repeats it.
 import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
 import { composeWorkspace } from '@/lib/workforce/composer';
 import { logAudit } from '@/lib/audit';
@@ -19,19 +29,71 @@ import { contractsForEmployee, contractTypeLabel } from '@/lib/contracts';
 import { getActiveProbation } from '@/lib/hr-lifecycle';
 import { civilToday } from '@/lib/page-safety';
 import { isUuid } from '@/lib/workforce/scale';
+import { setOnboardingStatus, onboardingStatusLabel } from '@/lib/hire-completion';
+import { hiredRoleFor, type HiredRoleRead } from '@/lib/workforce/hr-workbench-gate';
+import { inHrDepartment, departmentDecides } from '@/lib/workforce/position-access';
+import { specialisationForSlug, specialisationCard } from '@/lib/hrms/hr-workbench';
 import {
   requireHrDesk, readRecord, readAttendanceMonth, readLeaveLines, attendanceLabel, alertBand, daysBetween,
   type DeskRecord,
 } from '@/lib/workforce/hr-desk';
 
 const user = Astro.locals.user as any;
-const id = String(Astro.params.id || '').trim();
+// Lower-cased once, here: a uuid is the same uuid in either case, and every comparison on this page
+// (whose record is this?) is between canonical strings.
+const id = String(Astro.params.id || '').trim().toLowerCase();
 const gate = await requireHrDesk(user, '/portal/hr/people/' + encodeURIComponent(id));
 if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
 
 // Declared before the markup. `const` is not hoisted.
 const today = civilToday();
 const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+// The desk user's own record, so the page can refuse to let anybody finish their own onboarding.
+const ownEmployeeId = gate.ok && gate.workspace ? String(gate.workspace.employeeId || '').trim().toLowerCase() : '';
+const hasOwnRecord = ownEmployeeId !== '';
+const PAGE_PATH = '/portal/hr/people/' + encodeURIComponent(id);
+
+let flash = '';
+let flashErr = false;
+if (gate.ok && Astro.request.method === 'POST') {
+  let fd: FormData | null = null;
+  try {
+    fd = await Astro.request.formData();
+  } catch (e: any) {
+    console.error('[portal/hr/people/id] form', why(e));
+  }
+  const action = fd ? String(fd.get('action') || '') : '';
+  if (!fd) {
+    flash = 'The form could not be read. Nothing was changed.';
+    flashErr = true;
+  } else if (action !== 'complete_onboarding') {
+    flash = 'That action is not offered on this page. Nothing was changed.';
+    flashErr = true;
+  } else if (!isUuid(id)) {
+    flash = 'That record could not be identified. Nothing was changed.';
+    flashErr = true;
+  } else if (!hasOwnRecord) {
+    flash = 'Your account has no employee record of its own, so this desk cannot finish onboarding from it. Nothing was changed. An HR admin can finish it on the onboarding reconciliation page in the admin console.';
+    flashErr = true;
+  } else if (ownEmployeeId === id) {
+    flash = 'Your own onboarding is finished by somebody else on the people team. Nothing was changed.';
+    flashErr = true;
+  } else {
+    const r = await setOnboardingStatus(id, 'complete', String(user.id), {
+      from: 'verified', surface: '/portal/hr/people', requireOpen: true, notSelf: true,
+    });
+    if (r.ok) {
+      // What the record now says is on the panel below; the redirect carries only what it cannot show.
+      const q = new URLSearchParams({ done: 'complete' });
+      q.set('told', r.told ? '1' : '0');
+      if (r.noAccount) q.set('noacct', '1');
+      if (!r.audited) q.set('audit', '0');
+      return Astro.redirect(PAGE_PATH + '?' + q.toString(), 303);
+    }
+    flash = r.error || 'Nothing was changed.';
+    flashErr = true;
+  }
+}
 
 let composed: any = null;
 try {
@@ -53,6 +115,7 @@ let monthError = '';
 let contracts: any[] = [];
 let probation: any = null;
 let probationError = '';
+let hired: HiredRoleRead | null = null;
 
 if (gate.ok) {
   if (!isUuid(id)) {
@@ -88,6 +151,8 @@ if (gate.ok) {
     } catch (e: any) {
       probationError = why(e);
     }
+    // The role they were hired into: a work fact, and what decides which position features open.
+    hired = await hiredRoleFor(rec.id);
   }
 }
 
@@ -117,11 +182,68 @@ const reportsTo = !rec ? '' : rec.narrow ? NOT_READ
 // Comparisons live up here: a bare angle bracket inside a JSX expression breaks the .astro parser.
 const extensions = probation ? Number(probation.extension_count) || 0 : 0;
 const extendedNote = extensions > 0 ? 'Probation extended ' + extensions + (extensions === 1 ? ' time.' : ' times.') : '';
+
+// Onboarding, and what finishing it opens. Same rule as the workbench page (inHrDepartment).
+const onboardingKey = rec && !rec.narrow ? String(rec.onboardingStatus || 'pending').trim().toLowerCase() : '';
+const onboardingText = !rec ? '' : rec.narrow ? NOT_READ : onboardingStatusLabel(onboardingKey);
+const hiredMatch = hired && hired.role ? specialisationForSlug(hired.role.slug) : null;
+const hiredCard = hiredMatch ? specialisationCard(hiredMatch.key) : null;
+const specText = hiredCard ? hiredCard.key + ' ' + hiredCard.name : '';
+const inHr = !!rec && inHrDepartment({ hiredRole: hired ? hired.role : null, recordDepartmentId: rec.departmentId });
+const isOwnRecord = !!rec && hasOwnRecord && ownEmployeeId === String(rec.id).toLowerCase();
+const isComplete = onboardingKey === 'complete';
+// The specialisation is named once, under "Hired into"; the rows after it do not repeat it.
+const hiredLine = !hired ? 'Not read'
+  : hired.read === 'failed' ? 'Could not be read just now'
+  : !hired.role ? 'No hiring application is linked to this record'
+  : (hired.role.title || hired.role.slug || 'A role with no title') + (specText ? ' (' + specText + ')' : '');
+// The row is labelled by what is true now, so a finished record never reads "when it is complete".
+const opensLabel = !rec ? ''
+  : rec.isActive && inHr && isComplete ? 'Open now'
+  : rec.isActive && inHr ? 'Opens when complete'
+  : 'Position features';
+const opensLine = !rec ? ''
+  : !rec.isActive ? 'Nothing while the record is closed.'
+  : inHr && isComplete ? 'The HR workbench. It closes when the record closes.'
+  : inHr ? 'The HR workbench, by itself. Nobody assigns it, and it closes when the record closes.'
+  : hired && hired.read === 'failed' && !departmentDecides(rec.departmentId) ? 'Cannot be worked out just now, because the hired role could not be read.'
+  : 'Nothing beyond their own workspace, which they already have from the hire. Position features are defined for People & Talent so far.';
+const canComplete = !!rec && rec.isActive && !rec.narrow && onboardingKey === 'verified' && !isOwnRecord && hasOwnRecord;
+const completeConsequence = 'This tells them onboarding is finished' + (inHr ? ' and opens their HR workbench' : '')
+  + '. It is written to the audit log under your name; if either cannot be written, this page says so.';
+// Only what the Stage and Status rows do not already say.
+const onboardingNote = !rec ? ''
+  : rec.narrow ? 'This database did not return the onboarding state, so it cannot be finished from here.'
+  : !rec.isActive || isComplete ? ''
+  : onboardingKey === 'verified' && isOwnRecord ? 'This is your own record. Somebody else on the people team finishes your onboarding.'
+  : onboardingKey === 'verified' && !hasOwnRecord ? 'Your account has no employee record of its own, so it cannot finish onboarding on this desk. An HR admin can finish it on the onboarding reconciliation page in the admin console.'
+  : onboardingKey === 'submitted' ? 'Their joining details are waiting to be checked. That check is made in the admin console: the details are read on their employee record, and the onboarding state is set to Checked on the joining and leaving reconciliation page. This desk never shows bank or identity details. Once it says Checked, it can be finished here.'
+  : onboardingKey === 'pending' ? 'Their joining form has not been submitted yet. There is nothing to finish until it is sent and checked.'
+  : '';
+
+// THE RESULT OF A FINISHED WRITE, after its redirect. Shown only while the record really does say
+// complete, so a typed-in address cannot print a sign-off that did not happen. It says only what the
+// panel cannot: whether they were told, and whether the audit row was written. Those two words come
+// from the redirect's address, so on a record that is already complete a hand-typed address could
+// print them; the authoritative answer is the audit row, whose diff records `told`.
+const doneParams = Astro.url.searchParams;
+if (!flash && rec && isComplete && doneParams.get('done') === 'complete') {
+  const toldThem = doneParams.get('told') === '1';
+  const noAcct = doneParams.get('noacct') === '1';
+  const auditMissed = doneParams.get('audit') === '0';
+  flash = 'Marked complete. '
+    + (toldThem ? 'They have been told.'
+      : noAcct ? 'Nobody has been told: no account is linked to this record yet, so tell them yourself.'
+      : 'The notification to them could not be written, so tell them yourself.')
+    + (auditMissed ? ' The audit row could not be written; the failure is in the server log.' : '');
+  flashErr = !toldThem || auditMissed;
+}
 ---
 <HrDeskFrame title={pageTitle} active="people" decidesLeave={gate.decidesLeave} composed={composed}
   refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
   <a class="hd-meta" href="/portal/hr/people" style="text-decoration:none;">Back to the register</a>
 
+  {flash && <div class={flashErr ? 'hd-flash err' : 'hd-flash note'} role={flashErr ? 'alert' : 'status'} style="margin-top:10px;">{flash}</div>}
   {recError && <div class="hd-flash err" role="alert" style="margin-top:10px;">This record could not be read just now: {recError}. Nothing has changed. Reload in a moment.</div>}
   {notFound && <div class="hd-card" style="margin-top:10px;"><p class="hd-muted">There is no employee record at this address. It may have been typed by hand; open the person from the register instead.</p></div>}
 
@@ -140,8 +262,26 @@ const extendedNote = extensions > 0 ? 'Probation extended ' + extensions + (exte
           <dt>Engagement</dt><dd>{show(rec.employmentType)}</dd>
           <dt>Status</dt><dd>{rec.isActive ? show(rec.employmentStatus) : 'Closed record'}</dd>
           <dt>Work mode</dt><dd>{opt(rec.workMode)}</dd>
-          <dt>Onboarding</dt><dd>{opt(rec.onboardingStatus)}</dd>
         </dl>
+      </div>
+
+      <p class="hd-sec">Onboarding</p>
+      <div class="hd-card">
+        <dl class="hd-dl">
+          <dt>Stage</dt><dd>{onboardingText}</dd>
+          <dt>Hired into</dt><dd>{hiredLine}</dd>
+          <dt>{opensLabel}</dt><dd>{opensLine}</dd>
+        </dl>
+        {canComplete && (
+          <form method="POST" style="margin-top:12px;">
+            <input type="hidden" name="action" value="complete_onboarding" />
+            <div class="hd-form">
+              <button type="submit" class="hd-btn">Mark onboarding complete</button>
+            </div>
+            <p class="hd-muted" style="margin-top:8px;">{completeConsequence}</p>
+          </form>
+        )}
+        {!canComplete && onboardingNote && <p class="hd-muted" style="margin-top:10px;">{onboardingNote}</p>}
       </div>
 
       <p class="hd-sec">Dates</p>

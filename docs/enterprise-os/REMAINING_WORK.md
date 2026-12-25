@@ -7,6 +7,16 @@ In the order it will be done. Each item names what proves it finished.
    row: attendance corrections on behalf of a person, onboarding and document steps, and record changes
    routed as requests. Money (withdrawal approval) and payroll stay off the desk until the owner decides.
 
+   **Position access (this pull request).** Onboarding marked complete now opens a position's features
+   without anybody assigning them, starting with People & Talent: the HR workbench at
+   `/portal/employee/workbench`, a door on the workspace, the nav and the track portals, Mark onboarding
+   complete on the HR desk (from Checked only), and the permission preview on the role editor. Next:
+   (a) the HR desk itself for HR hires who are not interns, granted at onboarding completion as a
+   recorded, per-person act with a revoke when the record closes, and record checks on the approvals
+   pages; (b) letting the role's creator configure what the position opens (the directive's section 8
+   asks for configuration, and this pull request builds only the preview); (c) bundles for the other
+   departments.
+
 1. **Recruitment B: engines and read-only surfaces.** Done in this pull request: `src/lib/recruitment/`,
    `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
 2. **Recruitment C: stored state and wiring.** C1 done in this pull request: the desk at
@@ -40,7 +50,14 @@ In the order it will be done. Each item names what proves it finished.
   tables), or running `db/recruitment-schema.sql`.
 - Whether to switch on the publication gate (`recruitmentPublicationGate` at `/admin/feature-flags`).
   On, every role without recorded confirmations can no longer be published, resumed or reopened.
-- Running `db/hr-staff-role.sql`, then choosing who gets the HR staff role. Moving somebody from `hr` to
-  `hr_staff` removes their admin console.
+- Pressing **Create module tables** (it now also adds the `hr_staff` role label), then choosing who gets
+  the HR staff role. Moving somebody from `hr` to `hr_staff` removes their admin console.
+- Confirming that People & Talent is the department with id `people` on the live database. This matters
+  for every HR hire, not only hand-added records: a record's own department decides first whenever it is
+  a readable department id, and a hire copies its listing's department onto the record
+  (`src/lib/hr/sync.ts`). If the live id is something else, every HR hire is refused the HR workbench
+  on the record page, the workbench itself, the track portal and the onboarding notification, until
+  `isHrDepartment()` in `src/lib/workforce/position-access.ts` names the live id. The hired listing
+  decides only for a record whose department is blank or not a readable id.
 - Whether HR interns should ever use the HR desk. Today the desk refuses an internship record, the same
   way the admin console does.

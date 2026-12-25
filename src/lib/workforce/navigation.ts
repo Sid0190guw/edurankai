@@ -836,6 +836,21 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     gate: 'Page: requireHr() (employee.manage in the compiled matrix: super_admin, hr, hr_staff) and no current internship record. Contents: work facts only; never gender, identity numbers, bank details, pay, leave reasons or anything from wellness.',
   },
   {
+    key: 'hr-workbench',
+    label: 'HR workbench',
+    href: '/portal/employee/workbench',
+    icon: 'checklist',
+    group: 'record',
+    // Drawer only: the bar's three thumbs are spoken for, and the workbench card sits near the top of
+    // the dashboard for the people it belongs to.
+    bar: null,
+    // Offered exactly when the composer kept the hr.workbench widget, whose audience is ctx.hrWorkbench
+    // (workbenchDoor(): the record's own HR department, or the employee.manage capability). The page
+    // admits both, and also admits on the hired role alone, so nobody offered it is refused.
+    audience: keptAny('hr.workbench'),
+    gate: 'Page: requireHrWorkbench() — an open record in the HR department (by hired role or by the record\'s department) with onboarding complete, or employee.manage in the compiled matrix with no internship record. Contents: the specialisation\'s duty card and the calculators; nothing is read or stored about anybody.',
+  },
+  {
     key: 'hr',
     label: 'HR console',
     href: '/admin/hr/employees',

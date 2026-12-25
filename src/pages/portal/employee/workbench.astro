@@ -1,0 +1,192 @@
+---
+// /portal/employee/workbench — THE HR WORKBENCH: what a person hired into HR gets without anybody
+// assigning it.
+//
+// WHO SEES WHAT. requireHrWorkbench() decides (src/lib/workforce/hr-workbench-gate.ts, with the pure
+// rule in src/lib/workforce/position-access.ts):
+//   - somebody hired into the HR department (by the listing they were hired into, or by their record's
+//     department) sees their specialisation's duty card and calculators once HR has marked onboarding
+//     complete. Before that, this page says what is outstanding and who completes it;
+//   - HR staff by capability (employee.manage, not on an internship) see every calculator;
+//   - a closed record, or anybody outside HR, is refused in words.
+// Nothing is assigned by hand, and nothing is stored: closing the record closes the page on the next load.
+//
+// IT READS AND WRITES NO RECORD. The calculators compute on what is typed into them (the same engines as
+// /admin/hr/operating-tools and /admin/recruitment/tools), so an internship may open it. The books'
+// rule for interns applies and is printed on the page: practise on the worked examples or on fictional
+// or anonymised cases, never on a real person's details. The forms POST rather than GET so that what
+// somebody types stays out of URLs and request logs.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import ToolBench from '@/components/admin/ToolBench.astro';
+import { readToolPost, type ToolPost } from '@/lib/hrms/workbench';
+import { runWorkbenchTool, toolsToShow, WORKBENCH_TOOLS } from '@/lib/hrms/hr-workbench';
+import { requireHrWorkbench } from '@/lib/workforce/hr-workbench-gate';
+
+// Every const before anything that reads it. `const` is not hoisted.
+const PAGE = '/portal/employee/workbench';
+const EMPTY_POST: ToolPost = { activeKey: '', result: null, submitted: new Map() };
+
+const user = Astro.locals.user as any;
+const gate = await requireHrWorkbench(user, PAGE);
+if (!gate.ok && gate.kind === 'redirect') return Astro.redirect(gate.to);
+
+const open = gate.ok ? gate : null;
+const waiting = !gate.ok && gate.kind === 'waiting' ? gate : null;
+const refused = !gate.ok && gate.kind === 'refused' ? gate : null;
+
+const showAll = Astro.url.searchParams.get('all') === '1';
+// Only an open workbench reads the form. A waiting or refused page computes nothing.
+const post: ToolPost = open ? await readToolPost(Astro.request, runWorkbenchTool, 'portal/employee/workbench') : EMPTY_POST;
+const shown = open ? toolsToShow(open.toolKeys, showAll, post.activeKey) : [];
+const page = PAGE + (showAll ? '?all=1' : '');
+const ownCount = open ? open.toolKeys.length : 0;
+const hasOwnList = ownCount > 0;
+const totalCount = WORKBENCH_TOOLS.length;
+
+const card = open ? open.specialisation : (waiting ? waiting.specialisation : null);
+const roleTitle = open ? open.roleTitle : (waiting ? waiting.roleTitle : null);
+const closeMatch = !!open && open.match === 'close';
+const viewWord = open ? (open.view === 'staff' ? 'HR staff' : open.view === 'intern' ? 'Internship' : 'People & Talent') : '';
+
+const ws = gate.workspace || null;
+const person = ws ? ws.fullName : '';
+const noRecordStaff = !!open && open.view === 'staff' && !ws;
+const back = noRecordStaff ? '/portal/hr' : '/portal/employee';
+const backLabel = noRecordStaff ? 'HR desk' : 'Workspace';
+
+// THE STEPS FOLLOW THE RECORD. Each says whether it is done, is the one happening now, or is still
+// ahead, in words as well as in weight, so the state is not carried by styling alone.
+const onbNow = waiting ? String(waiting.onboardingStatus || 'pending') : '';
+const pendingJoin = onbNow === 'pending';
+const stepSent = pendingJoin ? 'now' : 'done';
+const stepChecked = onbNow === 'verified' ? 'done' : onbNow === 'submitted' ? 'now' : 'ahead';
+const stepFinished = onbNow === 'verified' ? 'now' : 'ahead';
+const markWord = (state: string) => (state === 'done' ? 'Done' : state === 'now' ? 'Now' : 'Next');
+const checkedText = stepChecked === 'done' ? 'The people desk has checked them.' : 'The people desk checks them.';
+const finishedText = 'They mark your onboarding complete, and this page opens with '
+  + (card ? 'your specialisation and its tools.' : 'the HR and recruitment calculators.');
+const listToggleHref = showAll ? PAGE : PAGE + '?all=1';
+const listToggleText = showAll ? 'Show only your tools (' + ownCount + ')' : 'Show all ' + totalCount + ' tools';
+---
+<EmployeeShell title="HR workbench" person={person} back={back} backLabel={backLabel} width={1000}>
+  <div class="hwb">
+    {refused && (
+      <section class="hwb-panel" role="status">
+        <h2>{refused.title}</h2>
+        <p>{refused.reason}</p>
+      </section>
+    )}
+
+    {waiting && (
+      <section class="hwb-panel" role="status">
+        <h2>{waiting.title}</h2>
+        <p>{waiting.reason}</p>
+        {roleTitle && <p class="hwb-sub">You were hired as {roleTitle}{card ? ', specialisation ' + card.key + ' ' + card.name : ''}.</p>}
+        <ol class="hwb-steps">
+          <li class={stepSent}>
+            <span class="hwb-mark">{markWord(stepSent)}</span>
+            {pendingJoin
+              ? <span>Send your joining details on <a href="/portal/employee/onboarding">your onboarding page</a>.</span>
+              : <span>Your joining details are with the people desk.</span>}
+          </li>
+          <li class={stepChecked}><span class="hwb-mark">{markWord(stepChecked)}</span><span>{checkedText}</span></li>
+          <li class={stepFinished}><span class="hwb-mark">{markWord(stepFinished)}</span><span>{finishedText}</span></li>
+        </ol>
+      </section>
+    )}
+
+    {open && (
+      <section class="hwb-head">
+        <p class="hwb-eyebrow">{viewWord}{card ? ' · Specialisation ' + card.key : ''}</p>
+        <h2 class="hwb-title">{card ? card.name : 'All HR and recruitment calculators'}</h2>
+        {roleTitle && <p class="hwb-sub">Hired as {roleTitle}</p>}
+        {closeMatch && (
+          <p class="hwb-note">The listing you were hired into is a close match for this specialisation rather than the same one. Check the fit with your mentor before you rely on the duty card.</p>
+        )}
+        {card && card.needsTitleValidation && (
+          <p class="hwb-note">This specialisation's title is still being checked against the department's records, so its wording may change. Your work does not.</p>
+        )}
+      </section>
+    )}
+
+    {open && card && (
+      <section class="hwb-card" aria-labelledby="hwb-duty">
+        <h3 id="hwb-duty">Your duty card</h3>
+        <p class="hwb-small">From the HR operating model. A proposed template for the work, not an appointment, and it gives no access to anybody's record.</p>
+        <dl class="hwb-dl">
+          <div><dt>Skill</dt><dd>{card.skill}</dd></div>
+          <div><dt>How you show it</dt><dd>{card.evidenceTest}</dd></div>
+          <div><dt>Every day</dt><dd>{card.fixedDuty}</dd></div>
+          <div><dt>When this happens</dt><dd>{card.trigger}</dd></div>
+          <div><dt>You do this</dt><dd>{card.response}</dd></div>
+          <div><dt>Evidence you keep</dt><dd>{card.proof}</dd></div>
+          <div><dt>If that does not work</dt><dd>{card.fallback}</dd></div>
+          <div><dt>Feature in the catalogue</dt><dd>{card.feature} (request only; it is not opened by this card)</dd></div>
+        </dl>
+        {card.noCoreTool && (
+          <p class="hwb-note">No calculator covers this skill yet. Practise it with your mentor on a fictional case; the tools below cover the rest of the work.</p>
+        )}
+      </section>
+    )}
+
+    {open && (
+      <section class="hwb-rule" aria-label="How to use these tools">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7z"/></svg>
+        <p>
+          Use the worked examples in each form, or a fictional or anonymised case. Do not type a real person's
+          name, pay, health, bank or identity details. Nothing you type is stored; it is sent to the server once
+          to calculate, and shown back to you.
+        </p>
+      </section>
+    )}
+
+    {open && hasOwnList && (
+      <p class="hwb-toggle"><a href={listToggleHref}>{listToggleText}</a></p>
+    )}
+
+    {open && <ToolBench tools={shown} page={page} post={post} touch />}
+  </div>
+</EmployeeShell>
+
+<style is:global>
+  /* ToolBench reads --o-* tokens, which only the admin stylesheet defines. Pinned here to this
+     portal's paper, ink and rust, the same way /portal/employee/mail pins them for the mail client. */
+  html:has(.hwb) {
+    --o-bg2:#ffffff; --o-field:#faf7f1; --o-stroke:rgba(18,18,17,0.13);
+    --o-hi:#1a1510; --o-soft:#35332e; --o-mid:#57534b; --o-low:#655f55;
+    --o-good:#046c4e; --o-warn:#854d0e; --o-bad:#b91c1c;
+    --o-bad-soft:rgba(220,38,38,0.08); --o-bad-line:rgba(220,38,38,0.34);
+    --o-brand:#c2410c; --o-on:#ffffff;
+    --o-font-mono:"Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  .hwb { padding: 14px 0 24px; }
+  .hwb h2 { font-size: 18px; line-height: 1.3; color: var(--emp-ink); margin: 0 0 6px; }
+  .hwb h3 { font-size: 15px; color: var(--emp-ink); margin: 0 0 4px; }
+  .hwb-panel, .hwb-card, .hwb-head {
+    background: var(--emp-surface); border: 1px solid var(--emp-line); border-radius: 14px;
+    padding: 16px 18px; margin: 0 0 12px;
+  }
+  .hwb-panel p, .hwb-head p { font-size: 14px; line-height: 1.6; color: var(--emp-ink); margin: 0 0 6px; }
+  .hwb-eyebrow { font-size: 11px !important; letter-spacing: 0.05em; text-transform: uppercase; color: var(--emp-accent) !important; font-weight: 700; }
+  .hwb-title { font-size: 21px !important; }
+  .hwb-sub { color: var(--emp-muted) !important; font-size: 13.5px !important; }
+  .hwb-note { font-size: 13px !important; color: var(--emp-warn-ink) !important; background: var(--emp-warn-bg); border: 1px solid var(--emp-warn-line); border-radius: 10px; padding: 8px 12px; margin: 8px 0 0 !important; }
+  .hwb-small { font-size: 12.5px; color: var(--emp-muted); margin: 0 0 10px; line-height: 1.5; }
+  .hwb-dl { display: grid; gap: 0; margin: 0; }
+  .hwb-dl > div { display: grid; grid-template-columns: minmax(150px, 30%) 1fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--emp-line); }
+  .hwb-dl dt { font-size: 12.5px; color: var(--emp-muted); }
+  .hwb-dl dd { margin: 0; font-size: 14px; line-height: 1.55; color: var(--emp-ink); }
+  .hwb-steps { margin: 10px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.6; color: var(--emp-ink); }
+  .hwb-steps li { margin: 0 0 6px; }
+  .hwb-steps li.now { font-weight: 600; }
+  .hwb-steps li.done, .hwb-steps li.ahead { color: var(--emp-muted); }
+  .hwb-mark { display: inline-block; min-width: 3.4em; margin-right: 8px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .hwb-steps li.now .hwb-mark { color: var(--emp-accent); }
+  .hwb-steps a, .hwb-toggle a { color: var(--emp-accent); }
+  .hwb-rule { display: flex; gap: 10px; align-items: flex-start; background: var(--emp-surface-2); border: 1px solid var(--emp-line); border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; color: var(--emp-ink); }
+  .hwb-rule svg { flex: none; margin-top: 2px; color: var(--emp-accent); }
+  .hwb-rule p { font-size: 13.5px; line-height: 1.55; margin: 0; }
+  .hwb-toggle { margin: 0 0 12px; font-size: 14px; }
+  .hwb-toggle a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+  @media (max-width: 640px) { .hwb-dl > div { grid-template-columns: 1fr; gap: 2px; } }
+</style>

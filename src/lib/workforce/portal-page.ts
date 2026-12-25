@@ -11,6 +11,14 @@ import { portalFor, LEVEL_LABELS, type Track, type PortalDef } from '@/lib/workf
 
 export interface PortalFact { label: string; value: string }
 
+/** The door to the HR workbench, for somebody hired into the HR department. */
+export interface PortalWorkbenchDoor {
+  /** 'waiting' until HR marks onboarding complete; the door says so instead of disappearing. */
+  state: 'open' | 'waiting';
+  /** "R02 Talent Acquisition", when the listing they were hired into maps to a specialisation. */
+  specialisation: string | null;
+}
+
 export interface PortalPageData {
   preview: boolean;
   portal: PortalDef;
@@ -18,6 +26,8 @@ export interface PortalPageData {
   facts: PortalFact[];
   /** Open and in-progress tasks on their own list. Null when it could not be read. */
   openTasks: number | null;
+  /** Null for everybody outside HR, in a preview, and when the read did not answer (a hidden door claims nothing). */
+  workbench: PortalWorkbenchDoor | null;
 }
 
 export type PortalPageResult =
@@ -41,7 +51,7 @@ export async function loadTrackPortal(user: any, url: URL, track: Track): Promis
   if (!user) return { kind: 'redirect', to: '/portal/login?next=' + encodeURIComponent(portal.path) };
 
   if (url.searchParams.get('preview') === '1' && can(user, 'employee.manage')) {
-    return { kind: 'page', data: { preview: true, portal, identity: null, facts: [], openTasks: null } };
+    return { kind: 'page', data: { preview: true, portal, identity: null, facts: [], openTasks: null, workbench: null } };
   }
 
   const gate = await resolvePortalIdentity(user, portal.path);
@@ -76,6 +86,35 @@ export async function loadTrackPortal(user: any, url: URL, track: Track): Promis
     }
   }
 
+  // THE HR WORKBENCH, opened by the position rather than by anybody. The same decision the page itself
+  // makes (decideWorkbench), from the role this record was hired into, so the door and the page agree.
+  // One self-scoped read. A failure hides the door and is logged; it never says "you are not in HR".
+  let workbench: PortalWorkbenchDoor | null = null;
+  try {
+    const { hiredRoleFor } = await import('@/lib/workforce/hr-workbench-gate');
+    const { decideWorkbench } = await import('@/lib/workforce/position-access');
+    const { holdsCapability } = await import('@/lib/auth/capability');
+    const hired = await hiredRoleFor(ws.employeeId);
+    const d = decideWorkbench({
+      holdsEmployeeManage: holdsCapability(user, 'employee.manage'),
+      // The portal gate already refuses a closed record; asked again so this door can never outlive one.
+      record: ws.isActive === false ? 'inactive' : 'ok',
+      isIntern: ws.isIntern,
+      onboardingStatus: ws.onboardingStatus,
+      recordDepartmentId: ws.department ? ws.department.id : null,
+      designation: ws.designation,
+      hiredRole: hired.role,
+      hiredRoleRead: hired.read,
+    }, '/portal/employee/workbench');
+    const spec = d.ok ? d.specialisation : (d.kind === 'waiting' ? d.specialisation : null);
+    const specWords = spec ? spec.key + ' ' + spec.name : null;
+    if (d.ok) workbench = { state: 'open', specialisation: specWords };
+    else if (d.kind === 'waiting') workbench = { state: 'waiting', specialisation: specWords };
+    if (specWords) facts.push({ label: 'Specialisation', value: specWords });
+  } catch (err: any) {
+    console.error('[portal-page] workbench', err?.cause?.message || err?.message);
+  }
+
   let openTasks: number | null = null;
   try {
     const { taskCounts } = await import('@/lib/employee-tasks');
@@ -85,5 +124,5 @@ export async function loadTrackPortal(user: any, url: URL, track: Track): Promis
     console.error('[portal-page] tasks', err?.cause?.message || err?.message);
   }
 
-  return { kind: 'page', data: { preview: false, portal, identity: id, facts, openTasks } };
+  return { kind: 'page', data: { preview: false, portal, identity: id, facts, openTasks, workbench } };
 }

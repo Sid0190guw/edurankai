@@ -172,6 +172,8 @@ const NAMED: { match: RegExp; why: string }[] = [
     why: 'src/lib/study-abroad.ts: relaxes a NOT NULL. Loses nothing.' },
   { match: /^ALTER TABLE employee_tasks ALTER COLUMN status SET DEFAULT 'assigned'$/,
     why: 'src/lib/employee-tasks.ts: a task inserted without a status lands in the canonical vocabulary. Catalogue-only; no row changes.' },
+  { match: /^ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'hr_staff'$/,
+    why: 'src/lib/auth/role-labels.ts: adds the hr_staff label to the users.role enum, the statement db/hr-staff-role.sql runs by hand. It adds a label and changes no row; nobody\'s access changes until somebody is given the role on /admin/users.' },
   { match: /^DROP INDEX IF EXISTS hr_holidays_date_scope$/,
     why: 'src/lib/attendance-schema.ts: the narrow holiday index, dropped only after the wider hr_holidays_date_scope_loc exists. The repair holds that order (src/lib/schema-repair.test.ts).' },
 ];

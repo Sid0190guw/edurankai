@@ -716,31 +716,105 @@ export async function retryHire(offerId: string, actorUserId: string | null): Pr
   }
 }
 
+/** What finishing onboarding opened for the person, when that could be read. */
+export interface OnboardingOpened {
+  /** The HR workbench opens for them from now on (People & Talent). */
+  hrWorkbench: boolean;
+  /** 'R02 Candidate Experience', when the role they were hired into is one of R01-R17. */
+  specialisation: string | null;
+}
+
+/** Why a guarded onboarding write did not land. The callers word it for their own screen. */
+export type OnboardingRefusal = 'stale' | 'closed' | 'own' | 'missing';
+
+export interface OnboardingResult {
+  ok: boolean;
+  error?: string;
+  /** Set when a guard refused the write: nothing was changed. */
+  refused?: OnboardingRefusal;
+  /** @deprecated kept for callers written before `refused`; true exactly when refused is 'stale'. */
+  stale?: boolean;
+  /** What finishing onboarding opened. Null when it could not be read; absent for other states. */
+  opened?: OnboardingOpened | null;
+  /** The person was notified. False when no account is linked yet or the notification could not be written. */
+  told?: boolean;
+  /** No account is linked to the record yet, so there was nobody to notify. */
+  noAccount?: boolean;
+  /** The audit row was written. A false here is reported to whoever pressed the button, never hidden. */
+  audited?: boolean;
+}
+
 /**
  * MOVE ONBOARDING FORWARD — OR FINISH IT.
  *
- * The exit from a state that had none. Writes the status, tells the person when it is finished (they
+ * The exit from a state that had none. Writes the status, tells the person when it is settled (they
  * are the one waiting to hear it), and audits who decided.
+ *
+ * THE GUARDS ARE IN THE WRITE, not only on the screen that offers the button, so no surface can skip
+ * them and a page left open cannot act on a record that has changed under it:
+ *   opts.from        lands only while the record still says that state (Checked, for the desk);
+ *   opts.requireOpen lands only on an open record: a closed record is not onboarded, and a departed
+ *                    person is not told "nothing further is outstanding";
+ *   opts.notSelf     lands only on somebody else's record: nobody finishes their own onboarding.
+ * When a guard refuses, nothing is written and the record is read once more to say which guard it was.
+ *
+ * Finishing onboarding is the moment a position's features open (src/lib/workforce/position-access.ts),
+ * so on 'complete' the result says what opened, and the person is told the same thing. `told` and
+ * `audited` say what actually happened, so a screen never claims a notification or an audit row that
+ * did not happen.
  */
 export async function setOnboardingStatus(
   employeeId: string,
   status: string,
   actorUserId: string | null,
-): Promise<{ ok: boolean; error?: string }> {
+  opts: { from?: string | null; surface?: string | null; requireOpen?: boolean; notSelf?: boolean } = {},
+): Promise<OnboardingResult> {
   const id = uuidOrNull(employeeId);
   if (!id) return { ok: false, error: 'That employee could not be identified.' };
   if (!ONBOARDING_STATUSES.some((s) => s.key === status)) {
     return { ok: false, error: 'That is not a state onboarding records.' };
   }
+  const from = opts.from ? String(opts.from) : null;
+  if (from !== null && !ONBOARDING_STATUSES.some((s) => s.key === from)) {
+    return { ok: false, error: 'That is not a state onboarding records.' };
+  }
   const actor = uuidOrNull(actorUserId);
+  // "Not your own" cannot be tested without knowing who is asking, and an untested guard is no guard.
+  if (opts.notSelf && !actor) {
+    return { ok: false, refused: 'own', error: 'Nothing was changed: who is making this change could not be confirmed.' };
+  }
   try {
+    // Fresh fragments for this one statement; nothing here is shared with another query.
+    const where = [sql`id = ${id}::uuid`];
+    // A missing status reads as 'pending' everywhere else (onboardingStatusLabel), so the guard does too.
+    if (from !== null) where.push(sql`COALESCE(onboarding_status, 'pending') = ${from}`);
+    // NULL reads as open, as it does for the workspace (is_active !== false).
+    if (opts.requireOpen) where.push(sql`is_active IS DISTINCT FROM false`);
+    if (opts.notSelf && actor) where.push(sql`user_id IS DISTINCT FROM ${actor}::uuid`);
     const updated = rows(await db.execute(sql`
       UPDATE hr_employees
          SET onboarding_status = ${status}, updated_at = NOW()
-       WHERE id = ${id}::uuid
+       WHERE ${sql.join(where, sql` AND `)}
        RETURNING id, user_id, full_name, onboarding_status`));
-    if (!updated.length) return { ok: false, error: 'No employee record was changed.' };
+    if (!updated.length) {
+      const guarded = from !== null || !!opts.requireOpen || !!opts.notSelf;
+      if (!guarded) return { ok: false, refused: 'missing', error: 'No employee record was changed.' };
+      return await explainRefusal(id, actor, from, opts, status);
+    }
     const row = updated[0] as any;
+
+    // WHAT OPENED. Read after the write, never before it: the answer is about the record as it now is.
+    // A read that does not answer leaves `opened` null and the sentences below say nothing about
+    // features, rather than promising or denying one.
+    let opened: OnboardingOpened | null = null;
+    if (status === 'complete') {
+      try {
+        const { featuresOpenedBy } = await import('@/lib/workforce/hr-workbench-gate');
+        opened = await featuresOpenedBy(id);
+      } catch (e: any) {
+        logFail('setOnboardingStatus.opened', e);
+      }
+    }
 
     // BOTH SETTLED STATES ARE TOLD TO THE PERSON IN THEM, not only the last one.
     //
@@ -748,40 +822,105 @@ export async function setOnboardingStatus(
     // submitted and are waiting on — being checked is the thing they cannot see from their side. It
     // notified nothing, so a joiner whose details HR had read and accepted was left in exactly the
     // silence 'complete' was built to end, one step earlier.
-    if ((status === 'complete' || status === 'verified') && row.user_id) {
+    const settled = status === 'complete' || status === 'verified';
+    const noAccount = !row.user_id;
+    let told = false;
+    if (settled && !noAccount) {
       try {
         const { notifyUser } = await import('@/lib/notify');
-        await notifyUser(String(row.user_id), {
+        told = (await notifyUser(String(row.user_id), {
           title: status === 'complete' ? 'Onboarding complete' : 'Your joining details have been checked',
           body: status === 'complete'
             ? 'The people desk has signed off your joining details. Nothing further is outstanding.'
+              + (opened && opened.hrWorkbench
+                ? ' Your HR workbench is open'
+                  + (opened.specialisation ? ', starting with ' + opened.specialisation : '') + '. Nobody has to assign it.'
+                : '')
             : 'The people desk has read your bank, identity and emergency details and they are right. '
               + 'Anything still outstanding is on your onboarding checklist.',
           type: 'hire',
-          actionUrl: status === 'complete' ? '/portal/employee' : '/portal/employee/onboarding',
+          actionUrl: status === 'complete'
+            ? (opened && opened.hrWorkbench ? '/portal/employee/workbench' : '/portal/employee')
+            : '/portal/employee/onboarding',
           entityType: 'hr_employee',
           entityId: id,
-        });
+        })) === true;
       } catch (e: any) {
-        // The status is already committed; the person simply has not been told yet, and that is worth
-        // knowing about rather than hiding.
+        // The status is already committed; the person simply has not been told yet, and the result
+        // says so rather than hiding it.
         logFail('setOnboardingStatus.notify', e);
+        told = false;
       }
     }
 
+    let audited = false;
     try {
       const { logAudit } = await import('@/lib/audit');
-      await logAudit({
+      const a = await logAudit({
         userId: actor, action: 'hr.onboarding_status', entity: 'hr_employee', entityId: id,
-        diff: { onboardingStatus: status, employee: String(row.full_name || '') },
+        diff: {
+          onboardingStatus: status,
+          from,
+          surface: opts.surface ? String(opts.surface) : null,
+          employee: String(row.full_name || ''),
+          opened: opened ? { hrWorkbench: opened.hrWorkbench, specialisation: opened.specialisation } : null,
+          told,
+        },
       });
+      audited = !!(a && (a as any).ok);
+      if (!audited) logFail('setOnboardingStatus.audit', { message: String((a as any)?.error || 'audit row not written') });
     } catch (e: any) {
       logFail('setOnboardingStatus.audit', e);
     }
-    return { ok: true };
+    return { ok: true, opened, told, noAccount, audited };
   } catch (e: any) {
     logFail('setOnboardingStatus', e);
     return { ok: false, error: 'The status was not changed: ' + reasonOf(e) };
+  }
+}
+
+/**
+ * A guarded write found no row. Read the record once to say WHICH guard refused it, in the order a
+ * person can act on: gone, closed, their own, then moved on. Nothing is written here. A read that
+ * fails is said plainly too; the write itself is already known not to have happened.
+ */
+async function explainRefusal(
+  id: string,
+  actor: string | null,
+  from: string | null,
+  opts: { requireOpen?: boolean; notSelf?: boolean },
+  wanted: string,
+): Promise<OnboardingResult> {
+  try {
+    const r = rows(await db.execute(sql`
+      SELECT is_active, COALESCE(onboarding_status, 'pending') AS onboarding_status, user_id::text AS user_id
+        FROM hr_employees
+       WHERE id = ${id}::uuid
+       LIMIT 1`))[0] as any;
+    if (!r) return { ok: false, refused: 'missing', error: 'Nothing was changed: that employee record could not be found.' };
+    if (opts.requireOpen && r.is_active === false) {
+      return { ok: false, refused: 'closed', error: 'Nothing was changed: this record is closed, and onboarding is not moved on a closed record.' };
+    }
+    if (opts.notSelf && actor && r.user_id && String(r.user_id).toLowerCase() === actor.toLowerCase()) {
+      return { ok: false, refused: 'own', error: 'Nothing was changed: this is your own record. Somebody else on the people team finishes your onboarding.' };
+    }
+    const now = String(r.onboarding_status || 'pending');
+    // Already where this write was taking it: most often the same button pressed twice, the first
+    // press having done the work. Said as it is, without blaming "somebody".
+    if (now === wanted) {
+      return {
+        ok: false, refused: 'stale', stale: true,
+        error: 'Nothing was changed: this record already says ' + onboardingStatusLabel(now) + '.',
+      };
+    }
+    return {
+      ok: false, refused: 'stale', stale: true,
+      error: 'Nothing was changed: this record now says ' + onboardingStatusLabel(now)
+        + (from ? ', not ' + onboardingStatusLabel(from) : '') + '. It was moved after the page was opened.',
+    };
+  } catch (e: any) {
+    logFail('setOnboardingStatus.explain', e);
+    return { ok: false, refused: 'stale', stale: true, error: 'Nothing was changed: the record no longer matched what the page showed.' };
   }
 }
 

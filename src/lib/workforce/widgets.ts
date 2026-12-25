@@ -178,6 +178,14 @@ export interface WorkspaceContext {
    * desk's own gate uses. Optional so a context built without it reads as "no", never as "yes".
    */
   runsHrDesk?: boolean;
+  /**
+   * THE HR WORKBENCH DOOR (/portal/employee/workbench): 'open' when the person may use it now,
+   * 'waiting' when they are in the HR department and onboarding is not complete yet, null for
+   * everybody else. Decided by workbenchDoor() in src/lib/workforce/position-access.ts from facts the
+   * composer already holds — the department literal lives there, not in this registry (rule 1).
+   * Optional so a context built without it reads as "no door".
+   */
+  hrWorkbench?: 'open' | 'waiting' | null;
   /** Wildcard-aware membership of the resolved permission set. Use this, never `permissions.has()`:
    *  a super_admin holds '*' and would answer false to a bare .has('users.edit'). */
   holds: (key: string) => boolean;
@@ -1377,7 +1385,8 @@ export const WIDGETS: readonly WidgetDefinition[] = [
   {
     key: 'hr.desk',
     title: 'HR desk',
-    group: 'account',
+    // In the work band now that it sits at 103: it is somebody's job, not an account setting.
+    group: 'work',
     dataSource: 'None. A DOOR to /portal/hr, decided by ctx.runsHrDesk and nothing else. No query.',
     // employee.manage through the registry AND runsHrDesk through the compiled matrix. Both must
     // answer yes, so the card is never wider than the desk's own gate (requireHr: the matrix, and no
@@ -1385,7 +1394,10 @@ export const WIDGETS: readonly WidgetDefinition[] = [
     // second, which is the right answer: the desk would refuse them.
     requires: ['employee.manage'],
     audience: (c) => c.runsHrDesk === true,
-    priority: 950,
+    // 103, not 950. It shared 950 with profile.me, which validateRegistry() reported on every cold
+    // start, and 950 put the door to somebody's whole job at the foot of their dashboard and its quick
+    // action past the cut of eight. Right under their own task list is where the people team asked for it.
+    priority: 103,
     size: 'sm',
     render: 'link',
     href: '/portal/hr',
@@ -1395,6 +1407,28 @@ export const WIDGETS: readonly WidgetDefinition[] = [
       'rather than behind the admin console; the hr_staff role holds employee.manage and leave.approve ' +
       'without admin.access, and this is its way in. A DOOR AND NOTHING ELSE on the workspace card: no ' +
       'count, no name, no fragment of anybody else\'s record. The desk itself reads, behind requireHr.',
+  },
+  {
+    key: 'hr.workbench',
+    title: 'HR workbench',
+    group: 'work',
+    dataSource: 'None. A DOOR to /portal/employee/workbench, decided by ctx.hrWorkbench and nothing else. No query.',
+    // No permission: the workbench is opened by the POSITION, not by a role. ctx.hrWorkbench comes from
+    // workbenchDoor() in src/lib/workforce/position-access.ts, which admits on the record's own
+    // department and on the employee.manage capability only, both of which the page's own gate
+    // (requireHrWorkbench) admits too, so the card is never wider than the door it opens.
+    requires: [],
+    audience: (c) => c.hrWorkbench === 'open' || c.hrWorkbench === 'waiting',
+    priority: 104,
+    size: 'sm',
+    render: 'link',
+    href: '/portal/employee/workbench',
+    quickAction: { label: 'HR workbench', href: '/portal/employee/workbench', icon: 'check' },
+    notes:
+      'WHAT A PERSON HIRED INTO HR GETS WITHOUT ANYBODY ASSIGNING IT. Their specialisation (R01 to R17) and ' +
+      'its calculators, opened by onboarding being marked complete and closed by the record closing. ' +
+      'While onboarding is still open the card says so and why, instead of disappearing. A DOOR AND NOTHING ' +
+      'ELSE: the tools read and store no record, which is why an internship may open it.',
   },
   {
     key: 'console.admin',

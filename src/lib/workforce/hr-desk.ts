@@ -350,6 +350,8 @@ export interface DeskRecord {
   exitDate: string | null;
   noticePeriodDays: number | null;
   departmentName: string | null;
+  /** hr_employees.department_id as text. A slug or a UUID, depending on the database (see position-access.ts). */
+  departmentId: string | null;
   /** users.id of the reporting manager — the column holds a USERS id, not an hr_employees id. */
   reportingManagerUserId: string | null;
   managerName: string | null;
@@ -373,7 +375,7 @@ export async function readRecord(id: string): Promise<DeskRead<DeskRecord>> {
            e.employment_status, e.onboarding_status, e.work_mode, e.is_active, e.joining_date,
            e.probation_end_date, e.confirmation_date, e.last_working_day, e.exit_date,
            e.notice_period_days, e.reporting_manager_id::text AS reporting_manager_id,
-           d.name AS department_name
+           e.department_id::text AS department_id, d.name AS department_name
       FROM hr_employees e
       LEFT JOIN departments d ON d.id::text = e.department_id::text
      WHERE e.id = ${id}::uuid
@@ -381,7 +383,7 @@ export async function readRecord(id: string): Promise<DeskRead<DeskRecord>> {
   const narrowSql = sql`
     SELECT e.id::text AS id, e.full_name, e.employee_code, e.designation, e.employment_type,
            e.employment_status, e.is_active, e.joining_date,
-           d.name AS department_name
+           e.department_id::text AS department_id, d.name AS department_name
       FROM hr_employees e
       LEFT JOIN departments d ON d.id::text = e.department_id::text
      WHERE e.id = ${id}::uuid
@@ -441,6 +443,7 @@ export async function readRecord(id: string): Promise<DeskRead<DeskRecord>> {
       exitDate: dateText(r.exit_date),
       noticePeriodDays: r.notice_period_days === null || r.notice_period_days === undefined ? null : Number(r.notice_period_days),
       departmentName: textOrNull(r.department_name),
+      departmentId: textOrNull(r.department_id),
       reportingManagerUserId: managerUserId,
       managerName,
       managerUnread,

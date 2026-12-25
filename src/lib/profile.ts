@@ -76,6 +76,7 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { ensureOnce } from '@/lib/ensure-once';
 import { logAudit } from '@/lib/audit';
+import { onboardingAfterSelfEdit, onboardingBefore, sentBackForCheck } from '@/lib/hr/onboarding-recheck';
 
 // -------------------------------------------------------------------------------------------------
 // MODULE CONSTANTS
@@ -301,6 +302,8 @@ export interface WriteResult {
   ok: boolean;
   changed?: boolean;
   error?: string;
+  /** The save sent a record already Checked for onboarding back to Submitted (bank and tax saves). */
+  recheck?: boolean;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -641,18 +644,32 @@ export async function saveBank(
 ): Promise<WriteResult> {
   if (!isUuid(employeeId)) return { ok: false, error: 'That record is not available.' };
   if (!(await schemaReady())) return { ok: false, error: SCHEMA_FAILED };
+  // The values exactly as written, so the onboarding comparison below sees the same ones.
+  const bankName = text(input?.bankName, 160);
+  const holder = text(input?.holder, 160);
+  const accountNumber = text(input?.accountNumber, 40);
+  const ifsc = text(input?.ifsc, 20);
+  const branch = text(input?.branch, 160);
   try {
+    // A record already Checked for onboarding goes back to Submitted when a bank detail changes, in
+    // the same statement (src/lib/hr/onboarding-recheck.ts): onboarding is never finished over a
+    // value the people team did not check.
     const wrote = rows(await db.execute(sql`
-      UPDATE hr_employees
-         SET bank_name = ${text(input?.bankName, 160)}::text,
-             bank_holder = ${text(input?.holder, 160)}::text,
-             bank_account_number = ${text(input?.accountNumber, 40)}::text,
-             bank_ifsc = ${text(input?.ifsc, 20)}::text,
-             bank_branch = ${text(input?.branch, 160)}::text,
+      UPDATE hr_employees e
+         SET bank_name = ${bankName}::text,
+             bank_holder = ${holder}::text,
+             bank_account_number = ${accountNumber}::text,
+             bank_ifsc = ${ifsc}::text,
+             bank_branch = ${branch}::text,
+             onboarding_status = ${onboardingAfterSelfEdit([
+               ['bank_name', bankName], ['bank_holder', holder], ['bank_account_number', accountNumber],
+               ['bank_ifsc', ifsc], ['bank_branch', branch],
+             ])},
              updated_at = NOW()
-       WHERE id = ${employeeId}::uuid
-      RETURNING id`));
+       WHERE e.id = ${employeeId}::uuid
+      RETURNING e.id, e.onboarding_status, ${onboardingBefore('e')} AS onboarding_before`));
     if (!wrote.length) return { ok: false, error: 'That record is not available.' };
+    const recheck = sentBackForCheck(wrote[0]);
     await logAudit({
       userId: isUuid(actorUserId) ? actorUserId : null,
       action: 'profile.bank.save',
@@ -660,9 +677,9 @@ export async function saveBank(
       entityId: employeeId,
       // NEVER the account number. An audit trail that copies the value defeats the point of guarding
       // the column it was copied from.
-      diff: { fields: ['bank_name', 'bank_holder', 'bank_account_number', 'bank_ifsc', 'bank_branch'] },
+      diff: { fields: ['bank_name', 'bank_holder', 'bank_account_number', 'bank_ifsc', 'bank_branch'], ...(recheck ? { onboarding: 'verified to submitted' } : {}) },
     });
-    return { ok: true, changed: true };
+    return { ok: true, changed: true, recheck };
   } catch (e: any) {
     logFail('saveBank', e);
     return { ok: false, error: WRITE_FAILED };
@@ -677,25 +694,34 @@ export async function saveTax(
 ): Promise<WriteResult> {
   if (!isUuid(employeeId)) return { ok: false, error: 'That record is not available.' };
   if (!(await schemaReady())) return { ok: false, error: SCHEMA_FAILED };
+  const pan = text(input?.pan, 20);
+  const uan = text(input?.uan, 30);
+  const pf = text(input?.pf, 40);
+  const esic = text(input?.esic, 30);
   try {
+    // As with the bank details: a Checked record goes back to Submitted when one of these changes.
     const wrote = rows(await db.execute(sql`
-      UPDATE hr_employees
-         SET pan_number = ${text(input?.pan, 20)}::text,
-             uan_number = ${text(input?.uan, 30)}::text,
-             pf_number = ${text(input?.pf, 40)}::text,
-             esic_number = ${text(input?.esic, 30)}::text,
+      UPDATE hr_employees e
+         SET pan_number = ${pan}::text,
+             uan_number = ${uan}::text,
+             pf_number = ${pf}::text,
+             esic_number = ${esic}::text,
+             onboarding_status = ${onboardingAfterSelfEdit([
+               ['pan_number', pan], ['uan_number', uan], ['pf_number', pf], ['esic_number', esic],
+             ])},
              updated_at = NOW()
-       WHERE id = ${employeeId}::uuid
-      RETURNING id`));
+       WHERE e.id = ${employeeId}::uuid
+      RETURNING e.id, e.onboarding_status, ${onboardingBefore('e')} AS onboarding_before`));
     if (!wrote.length) return { ok: false, error: 'That record is not available.' };
+    const recheck = sentBackForCheck(wrote[0]);
     await logAudit({
       userId: isUuid(actorUserId) ? actorUserId : null,
       action: 'profile.tax.save',
       entity: 'hr_employee',
       entityId: employeeId,
-      diff: { fields: ['pan_number', 'uan_number', 'pf_number', 'esic_number'] },
+      diff: { fields: ['pan_number', 'uan_number', 'pf_number', 'esic_number'], ...(recheck ? { onboarding: 'verified to submitted' } : {}) },
     });
-    return { ok: true, changed: true };
+    return { ok: true, changed: true, recheck };
   } catch (e: any) {
     logFail('saveTax', e);
     return { ok: false, error: WRITE_FAILED };

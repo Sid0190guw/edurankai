@@ -23,6 +23,12 @@ Last updated: 2026-12-25.
   resizes and adds cohorts, each change committed with its event (`src/lib/recruitment/desk.ts`,
   `store.ts`). The gate refuses only when the site switch `recruitmentPublicationGate` is on.
 
+- Position access (this pull request): onboarding marked complete opens the HR workbench for people
+  hired into People & Talent, with no role assigned by hand (`src/lib/workforce/position-access.ts`,
+  `src/lib/hrms/hr-workbench.ts`, `/portal/employee/workbench`). The HR desk can mark a checked joiner
+  complete. The role editor shows what a position opens. **Create module tables** now adds the `hr_staff`
+  label.
+
 ## How to resume
 
 1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2 is next: the lines still marked C.

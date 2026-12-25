@@ -85,11 +85,19 @@ export async function notifyAllAdmins(opts: NotifyOptions) {
 }
 
 // Send notification to a specific user
-export async function notifyUser(userId: string, opts: NotifyOptions) {
+//
+// Resolves true once the notification is in the person's list (or an identical one already was,
+// inside the two-minute de-duplication window), false when it could not be written. It still never
+// throws, so callers that ignore the answer behave exactly as before; a caller that tells somebody
+// "they have been told" reads the answer first.
+export async function notifyUser(userId: string, opts: NotifyOptions): Promise<boolean> {
+  if (typeof userId !== 'string' || userId.length === 0) return false;
   try {
     await insertOnceMany([userId], opts);
+    return true;
   } catch(e: any) {
     console.error('[notify] Failed:', e.cause?.message || e.message);
+    return false;
   }
 }
 
