@@ -694,7 +694,7 @@ export function roleLevelForRung(level: number): CareerRung['roleLevel'] {
 // -------------------------------------------------------------------------------------------------
 
 export type JobStatus =
-  | 'DRAFT' | 'PENDING_APPROVAL' | 'PUBLISHED' | 'PAUSED' | 'CLOSED' | 'ARCHIVED';
+  | 'DRAFT' | 'PENDING_APPROVAL' | 'PUBLISHED' | 'PAUSED' | 'CLOSED' | 'ARCHIVED' | 'FILLED' | 'HELD';
 
 export interface JobStatusDef {
   key: JobStatus;
@@ -739,6 +739,22 @@ export const JOB_STATUSES: JobStatusDef[] = [
     key: 'ARCHIVED', label: 'Archived',
     publiclyVisible: false, listed: false, acceptsApplications: false, publicNote: '',
   },
+  // THE TWO THE VACANCY LIFECYCLE ADDS (src/lib/recruitment/seats.ts). Both are written only by the
+  // recruitment desk at /admin/recruitment/seats/[id], with a reason that is logged.
+  //
+  // FILLED: every approved seat has a joiner. Visible to somebody holding the link, so they are told
+  // rather than shown a page that reads as though the role never existed; not listed; no applications.
+  {
+    key: 'FILLED', label: 'Filled',
+    publiclyVisible: true, listed: false, acceptsApplications: false,
+    publicNote: 'Every seat in this opportunity has been filled. It is not accepting applications.',
+  },
+  // HELD: a compliance hold while the terms are revised. Not visible at all: the terms on the page
+  // are the thing found wrong, so the page is not shown until they are fixed.
+  {
+    key: 'HELD', label: 'On compliance hold',
+    publiclyVisible: false, listed: false, acceptsApplications: false, publicNote: '',
+  },
 ];
 
 const JOB_STATUS_BY_KEY: Record<string, JobStatusDef> =
@@ -758,6 +774,10 @@ export function allowedTransitions(from: string | null | undefined): JobStatus[]
     case 'PAUSED': return ['PUBLISHED', 'CLOSED', 'ARCHIVED'];
     case 'CLOSED': return ['PUBLISHED', 'ARCHIVED'];
     case 'ARCHIVED': return ['DRAFT'];
+    // A filled vacancy reopens on the recruitment desk, with a reason and an approved shortfall; from
+    // here it can only be closed or archived. A hold is released only on that desk, with a reason.
+    case 'FILLED': return ['CLOSED', 'ARCHIVED'];
+    case 'HELD': return [];
     default: return ['DRAFT'];
   }
 }
