@@ -308,3 +308,22 @@ export function statusFromRole(r: { isOpen: boolean; jobStatus?: string | null }
   if (js === 'CLOSED' || js === 'ARCHIVED') return 'closed';
   return r.isOpen ? 'open' : 'closed';
 }
+
+/**
+ * The roles.job_status a lifecycle status is written as. Every surface already reads job_status and
+ * is_open (setJobStatus() writes both), so a pause or a close made on the recruitment desk reaches the
+ * careers pages, the jobs feed, JobPosting markup and the sitemap without any of them changing.
+ */
+export function jobStatusFor(status: VacancyStatus): 'DRAFT' | 'PUBLISHED' | 'PAUSED' | 'FILLED' | 'CLOSED' | 'HELD' {
+  switch (status) {
+    case 'draft': return 'DRAFT';
+    case 'open': return 'PUBLISHED';
+    case 'paused': return 'PAUSED';
+    case 'filled': return 'FILLED';
+    case 'closed': return 'CLOSED';
+    case 'held': return 'HELD';
+  }
+}
+
+/** Status changes made outside the desk that stop or end recruiting, and so need a logged reason. */
+export const STOPPING_JOB_STATUSES: readonly string[] = Object.freeze(['PAUSED', 'CLOSED', 'ARCHIVED', 'FILLED', 'HELD']);

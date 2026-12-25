@@ -9,7 +9,7 @@ read-only screen, with storage or wiring still to come where C is also named), *
 the live system before this series, evidence named), **next** (the next pull request), **later** (needs
 a stored table or wiring first), **owner** (waits on a decision only the owner can make).
 
-Resume at **C**. Planned order: **B** pure engines and read-only surfaces over live data; **C** stored state (seat
+Resume at **C2** (C1, the desk and its stored confirmations and events, is done). Planned order: **B** pure engines and read-only surfaces over live data; **C** stored state (seat
 events, waitlist, acknowledgements, pay sources) with hand-run SQL and wiring into offers, careers pages,
 JobPosting markup, the jobs feed and the sitemap; **D** the adaptive application and dual resumes.
 
@@ -41,16 +41,16 @@ JobPosting markup, the jobs feed and the sitemap; **D** the adaptive application
 |---|---|---|---|
 | I1 | One listing per required internship specialisation, 8 seats each | done (B), C | `specialisationPlan()`; `/admin/recruitment/seats` shows each listing's recorded seats against 8. Setting the seats is an admin action on `/admin/roles/[id]` today; draft listings for missing specialisations through a dry-run action (C) |
 | I2 | 17 HR specialisations mean 136 seats | done (B) | The plan on `/admin/recruitment/seats`: 17 lines, 136 seats, published, blocked and missing counted live. R13 and R14 have no listing; R03 and R15 are close matches a person must confirm |
-| I3 | Publish only openings with work, supervision, budget and compliance confirmed; show blockers for the rest | done (B), C | `publicationGate()` per role on `/admin/recruitment/seats`, with each blocker named. A requisition approved by two different people confirms work and budget; supervision and compliance confirmations are stored in C. Nothing is unpublished by the gate until C |
+| I3 | Publish only openings with work, supervision, budget and compliance confirmed; show blockers for the rest | done (C1), owner | `publicationGate()` per role on `/admin/recruitment/seats` and on each role's desk `/admin/recruitment/seats/[id]`, where a person records each confirmation with a note (`recruit_confirmations`). A requisition approved by two different people also confirms work and budget. Whether a blocked vacancy is refused is the site switch `recruitmentPublicationGate`, off until the owner turns it on; off, the blockers go into the event. Tests: `desk.test.ts` |
 | I4 | Never invent openings | rule | Nothing is published by code; an authorised person confirms each listing |
 | I5 | 3 to 6 months | done (B) | Terms check per internship on `/admin/recruitment/seats`; the catalogue holds one listing outside the window (8 months) |
 | I6 | Exactly 40 hours a week including training | owner | Conflicts with the current internship week in `src/lib/engagement-policy.ts`: six days of six hours (36 hours), set on 2026-12-04, which replaced the earlier 40. `/admin/recruitment/seats` checks every internship at 40 by default and at 36 with one click, and names the conflict; nothing is held or changed until the owner chooses |
-| I7 | Unpaid only where lawful and appropriately classified | owner, C | The fixed rule is that every internship is unpaid except `llm-engineering-intern`. The terms check holds every unpaid listing until a lawful basis is recorded; the record itself is C. The pay rule is not changed |
+| I7 | Unpaid only where lawful and appropriately classified | owner, done (C1) | The fixed rule is that every internship is unpaid except `llm-engineering-intern`. The terms check holds every unpaid listing until a lawful basis is recorded; it is recorded on the role's desk and read by the terms check. Whether a basis holds is the owner's judgement, never the code's. The pay rule is not changed |
 | I8 | No experience requirement | done (B) | Terms check flags stated experience (`statedExperienceMonths()`) |
 | I9 | No application fees or deposits | exists | `src/lib/application-fee.ts` returns zero for every level |
 | I10 | No guaranteed employment | done (B) | Terms check flags a promise of a job, placement or pre-placement offer in the listing text |
 | I11 | Mentorship, learning goals, reviews, completion records, withdrawal, grievances | done (B) | Terms check names a missing mentor (`reporting_to`), learning goals (`learning_outcomes`) and reviews (`evaluation_criteria`). Completion certificates come from `/admin/hr/completions`; withdrawal `/portal/applications`, grievances `/careers/hr-support`, appeals `/portal/appeals`, each tested to exist |
-| I12 | Hold incompatible terms for compliant revision | done (B), C | The check returns a hold with reasons and it blocks the publication gate (B); the hold stops a publish action (C) |
+| I12 | Hold incompatible terms for compliant revision | done (C1) | The check returns a hold with reasons and it blocks the publication gate (B). The desk puts a vacancy on compliance hold (job status HELD: hidden, not listed, no applications), and releasing it sends an open vacancy back to draft for review (C1) |
 
 ## Experience and seniority
 
@@ -69,11 +69,11 @@ JobPosting markup, the jobs feed and the sitemap; **D** the adaptive application
 | ID | Requirement | State | Evidence or plan |
 |---|---|---|---|
 | V1 | Show total, joined, reserved and available seats | done (B), C | `/admin/recruitment/seats`, counted from offer letters and the HR register (B); on careers pages (C) |
-| V2 | Keep recruiting until approved headcount joins or an authorised admin closes with a logged reason | done (B), C | `applyAction()` refuses a close without an authorised actor and a reason (B); the closure log (C) |
+| V2 | Keep recruiting until approved headcount joins or an authorised admin closes with a logged reason | done (C1) | `applyAction()` refuses a close without an authorised actor and a reason; the desk writes the close and its event in one transaction (`applyVacancyChange()`), and the role editor now asks a reason for PAUSED, CLOSED and ARCHIVED |
 | V3 | Time, volume, shortlists and offers never close hiring | done (B), owner | Lifecycle test. Conflicts with today's careers gate, which closes a role when its closing date passes (`effectiveJobStatus()`, `openPostingClause()`); the seats page lists every role where the two disagree. Which rule the site follows is the owner's call |
 | V4 | Offers reserve seats transactionally; expired or withdrawn release; no overbooking | C | Row lock on the role while an offer is created |
 | V5 | Waitlist when fully reserved | done (B), C | `canReserve()` and the distribution decision return the waitlist; shown per role (B); stored waitlist (C) |
-| V6 | Pause, resume, resize, cohorts, replacement, manual reopening | done (B), C | `applyAction()` with tests (B); admin controls and the event log (C) |
+| V6 | Pause, resume, resize, cohorts, replacement, manual reopening | done (C1) | The desk runs every action through `applyAction()` and records it in `recruit_vacancy_events` with who, when, from, to and why. Seats from an approved requisition are changed on the requisition. Replacement after an early leaver is the automatic reopen (C2) |
 | V7 | Reopen automatically only for an active approved shortfall | done (B) | `autoStatus()` test |
 | V8 | Preserve manual closures and compliance holds | done (B) | `autoStatus()` never moves a closed, paused, draft or held vacancy |
 | V9 | 8 seats with 3 joined leaves 5 to fill | done (B) | `seatCounts()` test and the same case through `assessVacancy()` |

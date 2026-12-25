@@ -9,10 +9,12 @@ In the order it will be done. Each item names what proves it finished.
 
 1. **Recruitment B: engines and read-only surfaces.** Done in this pull request: `src/lib/recruitment/`,
    `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
-2. **Recruitment C: stored state and wiring.** Seat and closure events, waitlist, acknowledgements and
-   pay sources, each with a hand-run file, a setup entry and a reverse script; offers reserve seats under
-   a row lock; careers pages, JobPosting markup, the jobs feed and the sitemap read one distribution
-   decision. Proof: concurrency test for offers, live check of a closed role leaving every surface.
+2. **Recruitment C: stored state and wiring.** C1 done in this pull request: the desk at
+   `/admin/recruitment/seats/[id]`, stored confirmations and vacancy events, the publication-gate switch,
+   reasons on the role editor's stopping statuses. Next, C2: offers reserve seats under a row lock, the
+   waitlist, automatic filled and reopen, seat counts on careers pages, and one distribution decision
+   read by JobPosting markup, the jobs feed and the sitemap. Then C3: acknowledgements and pay sources.
+   Proof: concurrency test for offers, live check of a closed role leaving every surface.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -34,7 +36,10 @@ In the order it will be done. Each item names what proves it finished.
 - Which of the two talent table families to build on.
 - The held SAMARTH rewrite.
 - Super-admin scope, payroll dual control, and where the signing key is kept.
-- Pressing **Create module tables** at `/admin/setup`.
+- Pressing **Create module tables** at `/admin/setup` (it now also creates the recruitment desk's two
+  tables), or running `db/recruitment-schema.sql`.
+- Whether to switch on the publication gate (`recruitmentPublicationGate` at `/admin/feature-flags`).
+  On, every role without recorded confirmations can no longer be published, resumed or reopened.
 - Running `db/hr-staff-role.sql`, then choosing who gets the HR staff role. Moving somebody from `hr` to
   `hr_staff` removes their admin console.
 - Whether HR interns should ever use the HR desk. Today the desk refuses an internship record, the same

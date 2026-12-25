@@ -17,12 +17,15 @@ Last updated: 2026-12-25.
 
 - HR desk (this pull request): HR staff get the HR system inside their own portal, without the admin
   console. `/portal/hr` with People, Today and Coming due; the `hr_staff` role (`employee.manage` and
-  `leave.approve` only); a door on `/portal/employee` and a nav entry. Recruitment C1 is held as a local
-  commit on `feat/recruitment-stored` and resumes after this.
+  `leave.approve` only); a door on `/portal/employee` and a nav entry. Merged as #64.
+- Recruitment C1 (this pull request): one desk per vacancy at `/admin/recruitment/seats/[id]`. Records the
+  confirmations the publication gate reads, and publishes, pauses, resumes, closes, reopens, holds,
+  resizes and adds cohorts, each change committed with its event (`src/lib/recruitment/desk.ts`,
+  `store.ts`). The gate refuses only when the site switch `recruitmentPublicationGate` is on.
 
 ## How to resume
 
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C is next: the lines marked C.
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2 is next: the lines still marked C.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

@@ -8,9 +8,10 @@
 // check; and the publication gate with each blocker named. Then the seat plan for the seventeen HR
 // specialisations, one listing of eight seats each.
 //
-// IT READS AND WRITES NOTHING ELSE. Nothing on this page changes a role, an offer or a person. It is
-// the measurement the stored lifecycle will act on, shown before anything acts on it, so that the
-// first automatic change is one somebody could have predicted from this screen.
+// IT WRITES NOTHING. Nothing on this page changes a role, an offer or a person. Each role links to
+// its desk, /admin/recruitment/seats/[id], where a person with roles.edit records the confirmations
+// the gate asks for and changes the vacancy, each with a logged reason. The confirmations recorded
+// there are read here too, so a role passes or fails the gate on both screens alike.
 //
 // NO INDIVIDUAL IS SHOWN. The holder read selects ids, statuses and dates only, and the page prints
 // counts per role.
@@ -25,6 +26,7 @@ import { civilToday } from '@/lib/page-safety';
 import { STATUS_LABEL } from '@/lib/recruitment/seats';
 import { specialisationPlan, HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK, PLATFORM_PROVISIONS } from '@/lib/recruitment/internship-terms';
 import { readRoleRegister, readSeatHolders, readLinkedRequisitions, assessVacancy, summarise, byRole, type VacancyAssessment } from '@/lib/recruitment/vacancy-register';
+import { readConfirmations } from '@/lib/recruitment/store';
 import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
 
 const PAGE = '/admin/recruitment/seats';
@@ -55,15 +57,18 @@ const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
 const pageParam = Number.parseInt(String(url.searchParams.get('page') || '1'), 10);
 const PER_PAGE = 50;
 
-// ---- the reads, one after another (three statements, not a fan-out) -------------------------------
+// ---- the reads, one after another (four statements, not a fan-out) --------------------------------
 const today = civilToday();
 const roles = await readRoleRegister();
 const holders = roles.readable ? await readSeatHolders() : { readable: false, joinersReadable: false, rows: [], reason: null };
 const reqs = roles.readable ? await readLinkedRequisitions() : { readable: false, rows: [], reason: null };
+const confirmations = roles.readable ? await readConfirmations() : { readable: false, tableMissing: false, rows: [], reason: null };
 
 const holdersByRole = byRole(holders.rows);
 const reqsByRole = byRole(reqs.rows);
-const all: VacancyAssessment[] = roles.rows.map((r) => assessVacancy(r, holdersByRole.get(r.id) || [], reqsByRole.get(r.id) || [], { todayIso: today, hoursRequired }));
+const confirmationsByRole = byRole(confirmations.rows);
+const all: VacancyAssessment[] = roles.rows.map((r) => assessVacancy(r, holdersByRole.get(r.id) || [], reqsByRole.get(r.id) || [], { todayIso: today, hoursRequired }, { confirmations: confirmationsByRole.get(r.id) || [] }));
+const recordedConfirmations = confirmations.rows.length;
 const totals = summarise(all);
 const linkedRequisitions = reqs.rows.length;
 
@@ -173,8 +178,8 @@ const tiles = [
     Every role's approved seats, who holds them and whether it may be published. Joined, reserved, available and still to
     fill are counted from offers and from the HR register, never typed in, and recruiting continues until the approved
     seats have joined or an authorised admin closes the role with a reason: a date, the number of applications, a
-    shortlist or offers never close it. This page reads; nothing here changes a role, an offer or a person. Counts only:
-    no candidate is shown. The rule checks for a single candidate are on <a href="/admin/recruitment/tools">Recruitment tools</a>.
+    shortlist or offers never close it. This page reads. Each role's desk is where its confirmations are recorded and
+    the vacancy is published, paused, resized, held or closed, each with a logged reason. Counts only: no candidate is shown. The rule checks for a single candidate are on <a href="/admin/recruitment/tools">Recruitment tools</a>.
   </p>
 
   <div class="decide" role="note">
@@ -197,6 +202,8 @@ const tiles = [
   {roles.readable && !holders.readable && <div class="flash bad" role="alert">Offers and joiners could not be read. Joined and reserved show as zero here because they are unknown, not because nobody holds a seat.</div>}
   {roles.readable && holders.readable && !holders.joinersReadable && <div class="flash warn" role="alert">The HR register could not be read, so nobody shows as joined. Offers are counted; joined seats are unknown.</div>}
   {roles.readable && !reqs.readable && <div class="flash warn" role="note">Requisitions could not be read (the table is created by Create module tables on /admin/setup). Seats come from the number set on each role.</div>}
+  {roles.readable && confirmations.tableMissing && <div class="flash warn" role="note">Confirmations are not set up on this database yet (Create module tables on /admin/setup). The gate counts requisition approvals only.</div>}
+  {roles.readable && !confirmations.readable && !confirmations.tableMissing && <div class="flash bad" role="alert">The recorded confirmations could not be read, so the gate below counts none of them. A role may pass that shows as blocked.</div>}
 
   {roles.readable && (
     <section class="tiles" aria-label="Totals">
@@ -209,7 +216,8 @@ const tiles = [
       Why most roles are blocked: the gate needs four confirmations from somebody accountable (the work exists, a supervisor is
       assigned, the budget is approved, the terms are compliant) and an approved number of seats. A requisition approved by
       two different people confirms the work and the budget; {linkedRequisitions === 0 ? 'no requisition is linked to any role yet, because nothing writes the link' : linkedRequisitions + ' requisition(s) are linked to roles'}.
-      Supervision and compliance confirmations, and the lawful basis an unpaid internship needs, have no record yet.
+      Every confirmation, and the lawful basis an unpaid internship needs, can be recorded on the role's desk;
+      {recordedConfirmations === 0 ? ' none is recorded yet.' : ' ' + recordedConfirmations + ' are recorded and in force.'}
       Being blocked here unpublishes nothing: what is live stays live until a person acts.
       No cohort boundary is stored, so joiners from earlier intakes count against a role's seats.
     </p>
@@ -280,8 +288,8 @@ const tiles = [
         <article class={'role' + (v.attention.length ? ' att' : '')}>
           <div class="rh">
             <div>
-              <a class="rt" href={'/admin/roles/' + v.id}>{v.title}</a>
-              <span class="rm">{v.department} &middot; {v.level} &middot; <a href={'/careers/' + v.slug}>/careers/{v.slug}</a></span>
+              <a class="rt" href={'/admin/recruitment/seats/' + v.id}>{v.title}</a>
+              <span class="rm">{v.department} &middot; {v.level} &middot; <a href={'/careers/' + v.slug}>/careers/{v.slug}</a> &middot; <a href={'/admin/recruitment/seats/' + v.id}>Desk</a> &middot; <a href={'/admin/roles/' + v.id}>Edit the role</a></span>
             </div>
             <div class="rs">
               <span class={'pill ' + (v.live ? 'good' : 'mute')}>{v.live ? 'Live today' : 'Not live today'}</span>

@@ -17,7 +17,7 @@ narrower query, or show that the table is not there yet, rather than failing the
 | Table | For | State |
 |---|---|---|
 | none | The HRMS catalogue and tools | The catalogue is in the repository and the tools store nothing. |
-| seat and closure events | Vacancy lifecycle (recruitment C) | Not written yet. |
+| `recruit_confirmations`, `recruit_vacancy_events` | The recruitment desk: confirmations the publication gate reads, and every change to a vacancy with its reason (recruitment C1) | `db/recruitment-schema.sql`, also created by **Create module tables** (`recruitment-store`); reverse script `db/recruitment-rollback.sql`. Not applied until the owner runs one of them. Until then the desk shows that they are missing and changes nothing. |
 | waitlist | Vacancy lifecycle (recruitment C) | Not written yet. |
 | acknowledgements | Application acknowledgements (recruitment C) | Not written yet. |
 | pay sources | Market pay ranges (recruitment C) | Not written yet. |
