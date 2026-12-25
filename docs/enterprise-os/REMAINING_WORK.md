@@ -21,6 +21,8 @@ In the order it will be done. Each item names what proves it finished.
 
 - Whether unpaid internships are lawful and correctly classified in each place they are offered (the
   pay rule itself is unchanged).
+- The internship week: the specification's exactly 40 hours including training, or the current 36
+  hours (six days of six hours, set on 2026-12-04).
 - What GIRIVON and Everything.support are, and which departments hire for them.
 - Which of the two talent table families to build on.
 - The held SAMARTH rewrite.

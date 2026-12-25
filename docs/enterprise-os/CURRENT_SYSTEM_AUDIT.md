@@ -28,8 +28,10 @@ What the recruitment specification needs that the live system already has, and w
 recorded line by line in [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). In short:
 
 - Already present: one role register for every product, application stages with withdrawal, appeals,
-  interviews, offer letters with expiry and withdrawal, onboarding, fee-free applications, a fixed
-  40-hour internship week, JobPosting markup and a sitemap that drop closed roles.
+  interviews, offer letters with expiry and withdrawal, onboarding, fee-free applications, one
+  internship working week defined in one place, JobPosting markup and a sitemap that drop closed roles.
+- In conflict: the specification asks for exactly 40 hours a week including training; the current
+  internship week is 36 hours (six days of six hours, set on 2026-12-04). The owner decides which applies.
 - Missing: seat counts (total, joined, reserved, available), a closure log, waitlists, publication
   confirmations, internship terms checks, experience counting, pay sources, versioned
   acknowledgements, and the adaptive application with two resumes.

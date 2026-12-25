@@ -43,7 +43,7 @@ JobPosting markup, the jobs feed and the sitemap; **D** the adaptive application
 | I3 | Publish only openings with work, supervision, budget and compliance confirmed; show blockers for the rest | B, C | Publication gate engine (B); the four confirmations stored and enforced at publish (C) |
 | I4 | Never invent openings | rule | Nothing is published by code; an authorised person confirms each listing |
 | I5 | 3 to 6 months | B | Terms checker over each internship's stated duration |
-| I6 | Exactly 40 hours a week including training | exists | `src/lib/engagement-policy.ts`: 300 + 100 minutes a day, six days, 2,400 minutes; checker confirms per listing (B) |
+| I6 | Exactly 40 hours a week including training | owner | Conflicts with the current internship week in `src/lib/engagement-policy.ts`: six days of six hours (36 hours), set on 2026-12-04, which replaced the earlier 40. The checker reports the gap per listing (B); nothing is held or changed until the owner chooses |
 | I7 | Unpaid only where lawful and appropriately classified | owner | The fixed rule is that every internship is unpaid except `llm-engineering-intern`. The checker holds an unpaid listing until its lawful basis is recorded; the pay rule itself is not changed |
 | I8 | No experience requirement | B | Terms checker flags stated experience on an internship |
 | I9 | No application fees or deposits | exists | `src/lib/application-fee.ts` returns zero for every level |
