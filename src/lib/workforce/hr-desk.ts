@@ -637,6 +637,53 @@ export async function readJoiners(today: string, aheadDays = 30): Promise<DeskRe
 }
 
 // ---------------------------------------------------------------------------------------------
+// Onboarding the desk can finish
+// ---------------------------------------------------------------------------------------------
+
+export interface OnboardingLine {
+  id: string;
+  fullName: string;
+  employeeCode: string | null;
+  designation: string | null;
+  /** 'verified' (Checked: the desk can finish it) or 'submitted' (waiting for the check in the console). */
+  stage: 'verified' | 'submitted';
+}
+
+export const ONBOARDING_LIST_CAP = 50;
+
+/**
+ * Open records whose onboarding is waiting on the people team: Checked ones first (the desk finishes
+ * those, on the person's record), then Submitted ones (their bank and identity details are checked in
+ * the admin console, which the desk never shows). The stage only: never the details themselves.
+ * `total` is the whole count, so a list cut at the cap says how many it did not show.
+ */
+export async function readOnboardingQueue(): Promise<DeskRead<OnboardingLine> & { total: number; checked: number }> {
+  let total = 0;
+  let checked = 0;
+  const r = await attempt('readOnboardingQueue', async () => rowsOf(await db.execute(sql`
+    SELECT e.id::text AS id, e.full_name, e.employee_code, e.designation,
+           COALESCE(e.onboarding_status, 'pending') AS stage,
+           COUNT(*) OVER () AS total,
+           COUNT(*) FILTER (WHERE COALESCE(e.onboarding_status, 'pending') = 'verified') OVER () AS checked
+      FROM hr_employees e
+     WHERE e.is_active = true
+       AND COALESCE(e.onboarding_status, 'pending') IN ('verified', 'submitted')
+     ORDER BY CASE WHEN COALESCE(e.onboarding_status, 'pending') = 'verified' THEN 0 ELSE 1 END, e.full_name ASC
+     LIMIT ${ONBOARDING_LIST_CAP}`)).map((row: any) => {
+      total = Number(row.total) || 0;
+      checked = Number(row.checked) || 0;
+      return {
+        id: String(row.id),
+        fullName: String(row.full_name || ''),
+        employeeCode: textOrNull(row.employee_code),
+        designation: textOrNull(row.designation),
+        stage: (String(row.stage) === 'verified' ? 'verified' : 'submitted') as OnboardingLine['stage'],
+      };
+    }));
+  return { ...r, total: r.ok ? total : 0, checked: r.ok ? checked : 0 };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The "coming due" list: contracts, probations and exits on one scale
 // ---------------------------------------------------------------------------------------------
 
