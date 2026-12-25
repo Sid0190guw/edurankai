@@ -11,6 +11,8 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 const world = vi.hoisted(() => ({
   queries: [] as { text: string; params: unknown[] }[],
   segment: undefined as undefined | Record<string, unknown>,
+  /** The AND/OR/NOT tree in mail_segments.definition, as src/lib/mail-contacts.ts saves it. */
+  tree: null as null | Record<string, unknown>,
   segmentRead: null as null | Error,
 }));
 
@@ -20,9 +22,9 @@ vi.mock('@/lib/db', () => ({
       const r = new PgDialect().sqlToQuery(q);
       const text = r.sql.replace(/\s+/g, ' ').trim();
       world.queries.push({ text, params: r.params });
-      if (text.startsWith('SELECT rules FROM mail_segments')) {
+      if (text.startsWith('SELECT s.rules, (to_jsonb(s) -> \'definition\') AS definition FROM mail_segments s')) {
         if (world.segmentRead) throw world.segmentRead;
-        return world.segment ? [{ rules: world.segment }] : [];
+        return world.segment ? [{ rules: world.segment, definition: world.tree }] : [];
       }
       if (text.startsWith('SELECT count(*)::int AS n FROM mail_contacts')) return [{ n: 0 }];
       return [];
@@ -41,11 +43,12 @@ const ALUMNI = { match: 'all', conditions: [{ field: 'tag', op: 'is', value: 'al
 
 const listQuery = () => world.queries.find((q) => q.text.startsWith('SELECT c.id, c.email'))!;
 const countQuery = () => world.queries.find((q) => q.text.startsWith('SELECT count(*)::int AS n FROM mail_contacts'))!;
-const segmentReads = () => world.queries.filter((q) => q.text.startsWith('SELECT rules FROM mail_segments')).length;
+const segmentReads = () => world.queries.filter((q) => q.text.startsWith('SELECT s.rules, (to_jsonb(s)')).length;
 
 beforeEach(() => {
   world.queries = [];
   world.segment = undefined;
+  world.tree = null;
   world.segmentRead = null;
 });
 
@@ -104,5 +107,49 @@ describe('segmentRulesById', () => {
   it('throws when the read fails, so a failure is never a missing segment', async () => {
     world.segmentRead = new Error('connection terminated');
     await expect(segmentRulesById(SEGMENT)).rejects.toThrow('connection terminated');
+  });
+});
+
+// A segment saved by src/lib/mail-contacts.ts carries its conditions in `definition` and leaves `rules`
+// at the empty default. Read as flat rules it had no conditions, which this module reads as every
+// contact: the contacts screen listed everybody for it, and an export streamed everybody while its
+// audit row recorded the segment's id.
+const ALUMNI_TREE = { type: 'group', op: 'and', children: [{ type: 'cond', field: 'tag', op: 'has', value: 'alumni' }] };
+const EMPTY_RULES = { match: 'all', conditions: [] };
+
+describe('a segment built as an AND/OR/NOT tree', () => {
+  it('selects by its tree, not as everyone', async () => {
+    world.segment = EMPTY_RULES;
+    world.tree = ALUMNI_TREE;
+    await listContacts({ segmentId: SEGMENT });
+    const q = listQuery();
+    expect(q.text).not.toContain('WHERE TRUE ORDER BY');
+    expect(q.text).toMatch(/WHERE TRUE AND \(.+\) ORDER BY/);
+    expect(JSON.stringify(q.params)).toContain('alumni');
+
+    world.queries = [];
+    await countContacts({ segmentId: SEGMENT });
+    expect(countQuery().text).not.toMatch(/WHERE TRUE$/);
+    expect(JSON.stringify(countQuery().params)).toContain('alumni');
+  });
+
+  it('keeps its tree when the caller pinned the rules it read, as an export does', async () => {
+    world.segment = EMPTY_RULES;
+    world.tree = ALUMNI_TREE;
+    const pinned = await segmentRulesById(SEGMENT);
+    expect(pinned?.definition).toEqual(ALUMNI_TREE);
+
+    world.queries = [];
+    await listContacts({ segmentId: SEGMENT, segmentRules: pinned });
+    expect(segmentReads()).toBe(0);
+    expect(listQuery().text).toMatch(/WHERE TRUE AND \(.+\) ORDER BY/);
+    expect(JSON.stringify(listQuery().params)).toContain('alumni');
+  });
+
+  it('that does not validate narrows to nobody, never to everybody', async () => {
+    world.segment = EMPTY_RULES;
+    world.tree = { type: 'cond', field: 'not-a-field', op: 'eq', value: 'x' };
+    await listContacts({ segmentId: SEGMENT });
+    expect(listQuery().text).toContain('WHERE TRUE AND FALSE');
   });
 });

@@ -81,6 +81,8 @@ import { resolveOrgViewerScope } from './org-chart';
 // employee-tasks.ts does not import this module, so the dependency runs one way.
 import { canonicalStatusSql, neverLateStatusSql } from './employee-tasks';
 import { policyCoverage } from './knowledge-base';
+// Closed statuses, so 'open' here is the register's open. projects.ts does not import this module.
+import { CLOSED_PROJECT_STATUSES } from './projects';
 
 // -------------------------------------------------------------------------------------------------
 // CONSTANTS — above every function that reads them. `const` is not hoisted.
@@ -1447,29 +1449,81 @@ async function projectPanels(scope: DashboardScope, from: string, to: string): P
   const out: DomainPanel[] = [];
   const dept = departmentFilter(scope, 'e');
 
-  // THE HONEST STATE, AND IT IS THE FIRST THING ON THE SCREEN. There is no projects table in this
-  // database — no projects, no project_id, no projectId anywhere in src/ or db/, and employee_tasks
-  // carries no project relation. src/lib/search-global.ts and workforce/navigation.ts NAV_BACKLOG both
-  // record the same finding. So this dashboard cannot be a project dashboard, and inventing one out of
-  // task titles would be a chart of a guess. What IS recorded is task-level work, and that is what is
-  // shown, labelled as what it is.
-  out.push({
-    key: 'no-projects',
-    label: 'There is no project system here yet',
-    blurb: 'What this dashboard can and cannot answer.',
-    basis: 'A statement about the schema, not a number: there is no projects table, no project_id '
-      + 'column, and employee_tasks has no project relation.',
-    metrics: [],
-    bandsTitle: '',
-    bands: [],
-    suppressedBands: 0,
-    chart: null,
-    available: true,
-    note: 'Work is not grouped by project anywhere in this database, so "delivery by project" cannot '
-      + 'be answered and is not faked. The panel below reports what IS recorded — individual tasks, '
-      + 'in aggregate. When a project module exists this dashboard gains a panel; until then the gap '
-      + 'is stated rather than filled with something that looks like an answer.',
-  });
+  // THE PORTFOLIO. This panel once said there was no projects table and no project_id anywhere,
+  // which stopped being true when src/lib/projects.ts landed: it carries the register (projects,
+  // project_milestones, project_deliverables) and employee_tasks.project_id links work to it.
+  // A project is a thing, not a person, so its counts use thingMetric. Its own try/catch: on a
+  // database where the projects module has never been set up, the panel says so and the task panel
+  // below still renders.
+  try {
+    const pdept = departmentFilter(scope, 'p');
+    const closed = sql.join(CLOSED_PROJECT_STATUSES.map((s) => sql`${s}`), sql`, `);
+    const head = rows(await db.execute(sql`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE p.status NOT IN (${closed}))::int AS open,
+             COUNT(*) FILTER (WHERE p.status NOT IN (${closed})
+                                AND p.target_on IS NOT NULL AND p.target_on < CURRENT_DATE)::int AS past_target,
+             COUNT(*) FILTER (WHERE p.status = 'completed' AND p.actual_end_on IS NOT NULL
+                                AND p.actual_end_on >= ${from}::date
+                                AND p.actual_end_on < (${to}::date + INTERVAL '1 day'))::int AS completed_in_period
+        FROM projects p
+       WHERE TRUE ${pdept}`));
+    const statusRows = rows(await db.execute(sql`
+      SELECT p.status AS band, COUNT(*)::int AS n
+        FROM projects p
+       WHERE TRUE ${pdept}
+       GROUP BY 1`));
+    const ms = rows(await db.execute(sql`
+      SELECT COUNT(*) FILTER (WHERE m.status IN ('planned', 'in_progress'))::int AS open_ms,
+             COUNT(*) FILTER (WHERE m.status IN ('planned', 'in_progress')
+                                AND m.due_on IS NOT NULL AND m.due_on < CURRENT_DATE)::int AS overdue_ms,
+             COUNT(*) FILTER (WHERE m.status = 'missed')::int AS missed_ms
+        FROM project_milestones m
+        JOIN projects p ON p.id = m.project_id
+       WHERE TRUE ${pdept}`));
+    const h = head[0] || {};
+    const m = ms[0] || {};
+    const num = (v: any): number | null => (v === undefined || v === null ? null : Number(v) || 0);
+    out.push({
+      key: 'projects',
+      label: 'Projects',
+      blurb: 'The project register: what is open, what is past its target date, and milestones owed.',
+      basis: 'Counts rows in projects' + (scope.kind === 'departments' ? ' recorded against ' + scope.label : '')
+        + ', and their rows in project_milestones. Open means a status other than completed, cancelled '
+        + 'or archived. Past target means open with a target date before today. Completed in the period '
+        + 'counts actual end dates between ' + from + ' and ' + to + '.',
+      metrics: [
+        thingMetric('Projects on the register', num(h.total), plain, 'Every row in projects in scope.'),
+        thingMetric('Open', num(h.open), plain, 'Planning, active or on hold.'),
+        thingMetric('Open and past target', num(h.past_target), plain,
+          'Open, with a target date already passed. A list to look at, not a verdict on anybody.'),
+        thingMetric('Completed in the period', num(h.completed_in_period), plain,
+          'Projects whose recorded actual end date falls in the selected period.'),
+        thingMetric('Milestones still owed', num(m.open_ms), plain, 'Planned or in progress.'),
+        thingMetric('Milestones overdue', num(m.overdue_ms), plain,
+          'Planned or in progress with a due date before today.'),
+        thingMetric('Milestones recorded as missed', num(m.missed_ms), plain,
+          'Marked missed by the project owner.'),
+      ],
+      bandsTitle: 'Projects by status',
+      // A project is a thing, so its status breakdown uses the floor of 1 the purchase-request panel
+      // uses: no band is hidden for being small, and the Band shape stays the one the renderer reads.
+      bands: suppressBands(prettyBands(toBands(statusRows, 'band', 'n', 'Not recorded')), 1).bands,
+      suppressedBands: 0,
+      chart: null,
+      available: true,
+      note: num(h.total) === 0
+        ? 'No project has been recorded' + (scope.kind === 'departments' ? ' for ' + scope.label : '')
+          + ' yet. Projects are created at /admin/projects.'
+        : null,
+    });
+  } catch (e: any) {
+    logFail('projectPanels.projects', e);
+    out.push(unreadable('projects', 'Projects', 'The project register.',
+      'projects, project_milestones',
+      'The project register could not be read. It exists on a database where the projects module '
+        + 'has been set up; on the live site that is the Create module tables button at /admin/setup.'));
+  }
 
   try {
     const head = rows(await db.execute(sql`

@@ -44,12 +44,17 @@ export function planRestore(pkg: any, existingIds: string[]): { blocked: boolean
 
 // ============================ DB layer (reads/writes kernel_*; no schema of its own) ============
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
+const reason = (e: any): string => String(e?.cause?.message || e?.message || e || 'unknown error');
 async function ctx() { const { db } = await import('@/lib/db'); const { sql } = await import('drizzle-orm'); return { db, sql }; }
 
 /** Export the whole kernel (or a single course subtree) to a portable package. */
 export async function exportKernel(scopeCourseId?: string): Promise<BackupPackage> {
   const { db, sql } = await ctx();
-  const q = async (s: any) => { try { return rows(await db.execute(s)); } catch { return []; } };
+  // A READ FAILURE IS NOT AN EMPTY KERNEL. Every SELECT here used to turn its error into [], so an
+  // unreadable kernel downloaded as a well-formed package with no objects in it: a backup that
+  // restores nothing, found out on the day it is needed. A failed read now throws and the route says
+  // that no backup was produced.
+  const q = async (s: any) => rows(await db.execute(s));
   if (scopeCourseId) {
     const koIds = (await q(sql`SELECT from_id FROM kernel_edges WHERE to_id = ${scopeCourseId} AND type = 'part_of'`)).map((r: any) => r.from_id);
     const ids = [scopeCourseId, ...koIds];
@@ -61,27 +66,42 @@ export async function exportKernel(scopeCourseId?: string): Promise<BackupPackag
   const edges = await q(sql`SELECT * FROM kernel_edges`);
   return makePackage(objects, edges, 'full');
 }
+/** Throws when kernel_objects cannot be read: a dry-run built on "nothing exists" would promise to create everything. */
 export async function existingObjectIds(): Promise<string[]> {
-  const { db, sql } = await ctx(); return (await (async () => { try { return rows(await db.execute(sql`SELECT id FROM kernel_objects`)); } catch { return []; } })()).map((r: any) => r.id);
+  const { db, sql } = await ctx();
+  return rows(await db.execute(sql`SELECT id FROM kernel_objects`)).map((r: any) => r.id);
+}
+
+export interface RestoreResult {
+  /** Rows written. */
+  objects: number; edges: number;
+  /** Rows already present (ON CONFLICT DO NOTHING), which a restore deliberately never overwrites. */
+  skippedObjects: number; skippedEdges: number;
+  /** Rows whose INSERT failed. These used to be counted as skipped, so a failed restore read as a clean one. */
+  failedObjects: number; failedEdges: number;
+  firstError: string | null;
 }
 /** Apply a validated package additively (ON CONFLICT DO NOTHING — never overwrites). Returns counts. */
-export async function applyRestore(pkg: BackupPackage): Promise<{ objects: number; edges: number }> {
+export async function applyRestore(pkg: BackupPackage): Promise<RestoreResult> {
   const { db, sql } = await ctx();
-  let oc = 0, ec = 0;
+  const out: RestoreResult = { objects: 0, edges: 0, skippedObjects: 0, skippedEdges: 0, failedObjects: 0, failedEdges: 0, firstError: null };
+  const fail = (e: any) => { if (!out.firstError) out.firstError = reason(e); };
   for (const o of pkg.objects) {
-    const r = rows(await db.execute(sql`INSERT INTO kernel_objects (id, type, version, owner, permissions, metadata, learning_metadata, security_labels, synchronization_state, lifecycle_state, data, created_at, updated_at, archived_at)
+    let r: any[];
+    try { r = rows(await db.execute(sql`INSERT INTO kernel_objects (id, type, version, owner, permissions, metadata, learning_metadata, security_labels, synchronization_state, lifecycle_state, data, created_at, updated_at, archived_at)
       VALUES (${o.id}, ${o.type}, ${o.version || 1}, ${o.owner ?? null}, ${JSON.stringify(o.permissions || [])}::jsonb, ${JSON.stringify(o.metadata || {})}::jsonb, ${JSON.stringify(o.learning_metadata || {})}::jsonb, ${textArray(o.security_labels || ['public'])}, ${o.synchronization_state || 'synced'}, ${o.lifecycle_state || 'created'}, ${JSON.stringify(o.data || {})}::jsonb, ${o.created_at || new Date().toISOString()}, ${o.updated_at || new Date().toISOString()}, ${o.archived_at ?? null})
-      ON CONFLICT (id) DO NOTHING RETURNING id`).catch(() => []));
-    if (rows(r).length) oc++;
+      ON CONFLICT (id) DO NOTHING RETURNING id`)); } catch (e) { out.failedObjects++; fail(e); continue; }
+    if (r.length) out.objects++; else out.skippedObjects++;
   }
   for (const e of pkg.edges) {
-    const r = rows(await db.execute(sql`INSERT INTO kernel_edges (id, from_id, to_id, type, metadata, created_at)
-      VALUES (${e.id}, ${e.from_id}, ${e.to_id}, ${e.type}, ${JSON.stringify(e.metadata || {})}::jsonb, ${e.created_at || new Date().toISOString()}) ON CONFLICT (id) DO NOTHING RETURNING id`).catch(() => []));
-    if (rows(r).length) ec++;
+    let r: any[];
+    try { r = rows(await db.execute(sql`INSERT INTO kernel_edges (id, from_id, to_id, type, metadata, created_at)
+      VALUES (${e.id}, ${e.from_id}, ${e.to_id}, ${e.type}, ${JSON.stringify(e.metadata || {})}::jsonb, ${e.created_at || new Date().toISOString()}) ON CONFLICT (id) DO NOTHING RETURNING id`)); } catch (err) { out.failedEdges++; fail(err); continue; }
+    if (r.length) out.edges++; else out.skippedEdges++;
   }
-  return { objects: oc, edges: ec };
+  return out;
 }
-/** Live integrity report over the current kernel. */
+/** Live integrity report over the current kernel. Throws when the kernel cannot be read; it never reports an unread kernel as clean. */
 export async function integrityReport(): Promise<any> {
   const pkg = await exportKernel();
   const c = consistencyCheck(pkg.objects, pkg.edges);
