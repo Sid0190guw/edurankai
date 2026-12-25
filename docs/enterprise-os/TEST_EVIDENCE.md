@@ -134,3 +134,10 @@ Approved by the owner on 2026-12-25 as a tightening of effective access.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A signed-in applicant and a restricted console role on the live site: those need such accounts. An anonymous request is checked live after deploy. |
+
+## Onboarding moved from the person's record
+
+| Check | Result |
+|---|---|
+| `src/lib/hr/onboarding-flash.test.ts` | 13 tests pass: the sentence after each write (Complete with and without the HR workbench, Checked, an unsettled state, no linked account, a failed notification, a missing audit row, a refusal passed through); and on the record page, the gate declared before the POST handler, the write refused without `employee.manage`, sitting behind the page's own write gate, passing `from`, `requireOpen` and `notSelf`, and no control once complete, on a closed record or on your own record. The reconciliation list words the same write the same way. |
+| Not verified | Moving a real joiner on the live site: that needs the owner or an HR account and a record that is Submitted. |
