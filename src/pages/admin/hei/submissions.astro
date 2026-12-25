@@ -10,6 +10,7 @@ import {
 } from '@/lib/db/schema';
 import { eq, desc, asc, and } from 'drizzle-orm';
 import { can } from '@/lib/auth/permissions';
+import { computeHeiScore, normalizeHeiEvidenceUrl } from '@/lib/hei-scoring';
 
 const user = Astro.locals.user!;
 // Authorization from permissions.ts, never a users.role literal. admin.access is the population
@@ -63,8 +64,19 @@ if (Astro.request.method === 'POST') {
         const accepted = await db.select().from(institutionSubmissionScores).where(
           and(eq(institutionSubmissionScores.submissionId, submissionId), eq(institutionSubmissionScores.adminDecision, 'accepted'))
         );
-        if (accepted.length === 0) {
-          errorMsg = 'No accepted scores in this submission — nothing to publish.';
+        const invalidEvidence = accepted.find((row) => !normalizeHeiEvidenceUrl(row.evidenceUrl));
+        const seenDimensions = new Set<string>();
+        const hasDuplicateDimension = accepted.some((row) => {
+          if (seenDimensions.has(row.dimensionId)) return true;
+          seenDimensions.add(row.dimensionId);
+          return false;
+        });
+        if (accepted.length === 0 || invalidEvidence || hasDuplicateDimension) {
+          errorMsg = invalidEvidence
+            ? 'An accepted score has an invalid HTTPS evidence URL. No scores were published.'
+            : hasDuplicateDimension
+              ? 'More than one accepted score targets the same dimension. Resolve the duplicate before publishing.'
+              : 'No accepted scores to publish.';
         } else {
           // Flow accepted scores to hei_institution_scores (upsert).
           //
@@ -78,44 +90,39 @@ if (Astro.request.method === 'POST') {
           // The UPDATE is keyed on BOTH columns. The primary key is (institution_id, dimension_id),
           // so a one-column WHERE would overwrite every dimension of that institution with this
           // dimension's score.
-          for (const a of accepted) {
-            const provenance = 'From institution submission ' + submissionId.slice(0, 8)
-              + ' — evidence: ' + (a.evidenceUrl || 'none recorded')
-              + (a.adminNotes ? ' — reviewer note: ' + a.adminNotes : '');
-            const existing = await db.select().from(heiInstitutionScores).where(
-              and(eq(heiInstitutionScores.institutionId, sub.institutionId), eq(heiInstitutionScores.dimensionId, a.dimensionId))
-            ).limit(1);
-            if (existing.length > 0) {
-              await db.update(heiInstitutionScores).set({
-                score: a.adminAcceptedScore || '0',
-                notes: provenance,
-                updatedAt: new Date()
-              }).where(and(
-                eq(heiInstitutionScores.institutionId, sub.institutionId),
-                eq(heiInstitutionScores.dimensionId, a.dimensionId)
-              ));
-            } else {
-              await db.insert(heiInstitutionScores).values({
-                institutionId: sub.institutionId,
-                dimensionId: a.dimensionId,
-                score: a.adminAcceptedScore || '0',
-                notes: provenance
-              });
+          await db.transaction(async (tx) => {
+            for (const a of accepted) {
+              const evidenceUrl = normalizeHeiEvidenceUrl(a.evidenceUrl)!;
+              const provenance = 'Evidence URL: ' + evidenceUrl + (a.adminNotes ? '\nInternal reviewer note: ' + a.adminNotes : '');
+              const existing = await tx.select().from(heiInstitutionScores).where(
+                and(eq(heiInstitutionScores.institutionId, sub.institutionId), eq(heiInstitutionScores.dimensionId, a.dimensionId))
+              ).limit(1);
+              if (existing.length > 0) {
+                await tx.update(heiInstitutionScores).set({
+                  score: a.adminAcceptedScore || '0',
+                  notes: provenance,
+                  updatedAt: new Date()
+                }).where(and(
+                  eq(heiInstitutionScores.institutionId, sub.institutionId),
+                  eq(heiInstitutionScores.dimensionId, a.dimensionId)
+                ));
+              } else {
+                await tx.insert(heiInstitutionScores).values({
+                  institutionId: sub.institutionId,
+                  dimensionId: a.dimensionId,
+                  score: a.adminAcceptedScore || '0',
+                  notes: provenance
+                });
+              }
             }
-          }
+          });
           // Recompute weighted Truth Score
-          const allDims = await db.select().from(heiDimensions);
-          const dimMap = Object.fromEntries(allDims.map(d => [d.id, parseFloat(d.weightPercent || '0')]));
+          const allDims = await db.select().from(heiDimensions)
+            .where(eq(heiDimensions.isPublished, true))
+            .orderBy(asc(heiDimensions.sortOrder));
           const allScores = await db.select().from(heiInstitutionScores).where(eq(heiInstitutionScores.institutionId, sub.institutionId));
-          let weightedSum = 0; let totalWeight = 0;
-          for (const s of allScores) {
-            const w = dimMap[s.dimensionId] || 0;
-            if (w > 0) {
-              weightedSum += parseFloat(s.score) * w / 100;
-              totalWeight += w;
-            }
-          }
-          const finalScore = totalWeight > 0 ? (weightedSum * 100 / totalWeight).toFixed(2) : null;
+          const scoreResult = computeHeiScore(allDims, allScores);
+          const finalScore = scoreResult.eligible ? scoreResult.scoreText : null;
           await db.update(heiInstitutions).set({
             truthScore: finalScore,
             isPublished: true,
@@ -133,8 +140,9 @@ if (Astro.request.method === 'POST') {
             reviewedAt: new Date()
           }).where(eq(institutionSubmissions.id, submissionId));
 
-          okMsg = 'Published ' + accepted.length + ' accepted score(s). Truth Score recomputed: ' + (finalScore || 'n/a')
-            + (stillPending > 0 ? '. ' + stillPending + ' dimension(s) still pending — submission marked partially accepted.' : '');
+          okMsg = scoreResult.eligible
+            ? 'Accepted ' + accepted.length + ' score(s). Complete composite score: ' + finalScore + '.'
+            : 'Accepted ' + accepted.length + ' score(s), but no composite was published: ' + scoreResult.reason;
         }
       }
     } else if (action === 'reject_submission') {
