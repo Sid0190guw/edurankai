@@ -277,6 +277,9 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // can(applications.view) in its own frontmatter, so the menu and the lock agree. All three read;
       // none of them writes.
       { id: 'recruitment-seats', label: 'Seats and publication', href: '/admin/recruitment/seats', icon: 'grid', section: 'applications' },
+      // The seventeen HR internship specialisations, posted eight seats each. Same door as the seats
+      // page (can(applications.view) to read; Apply asks roles.edit again on the server).
+      { id: 'recruitment-specialisations', label: 'HR internship specialisations', href: '/admin/recruitment/specialisations', icon: 'grid', section: 'applications' },
       { id: 'recruitment-coverage', label: 'Role coverage', href: '/admin/recruitment/coverage', icon: 'chart', section: 'applications' },
       // NEWLY MAPPED, one of a batch of four /admin/hr/* pages. middleware.ts already gates /admin/hr/*
       // on 'hr', so an HR account could open it by typing the URL while the sidebar pretended it did
