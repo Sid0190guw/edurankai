@@ -27,11 +27,11 @@
 // resolves through [domain].astro, and whether 'executive' is a real domain is that page's business.
 // This gate answers one question, and answers it with certainty.
 //
-// IT DOES NOT ASSERT THAT TWO ENTRIES NEVER SHARE A PATH OR AN ID, and that is on purpose.
-// /admin/hr/bgv is cross-listed under recruitment and under HR with different labels, and the two
-// 'visvambhara-access' entries share an id under a comment saying so and calling the collapse a
-// product decision rather than a permissions one. Both are choices somebody made; neither is a
-// broken link, and a gate that fails on them would be a gate people learn to ignore.
+// IT DOES NOT ASSERT THAT TWO ENTRIES NEVER SHARE A PATH, and that is on purpose. /admin/hr/bgv is
+// cross-listed under Recruitment and under Offers and joining with different labels: a choice
+// somebody made, not a broken link, and a gate that failed on it would be a gate people learn to
+// ignore. (Ids are a different matter: since the regroup every id is unique, the old duplicate
+// 'visvambhara-access' entry is gone, and src/lib/admin-nav-groups.test.ts asserts it.)
 //
 // IF THIS FAILS, there are exactly two honest fixes: build the page, or remove the link. An
 // allowlist here would be the third, and it is the one that recreates the defect.

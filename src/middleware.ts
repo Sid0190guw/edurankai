@@ -167,7 +167,8 @@ const PATH_SECTION: [string, string][] = ([
   ['/admin/settings', 'settings'],
   ['/admin/diagnostics', 'settings'],
   // THE REVIEW DESK WAS UNMAPPED, AND UNMAPPED MEANS ALLOWED (see the header of this array).
-  // src/lib/admin-nav.ts:334 and :726 both declare this page `section: 'settings'`, which only
+  // src/lib/admin-nav.ts declares this page `section: 'settings'` (it once listed the page twice,
+  // both copies saying so), which only
   // super_admin holds — so the SIDEBAR showed it to one role while the URL admitted every other
   // non-applicant role, and the page's own guard is just `role === 'applicant'`. That desk lists
   // every applicant's name, email, CV link and full 300-word note. This entry does not change the
