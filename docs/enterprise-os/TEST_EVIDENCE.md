@@ -148,3 +148,20 @@ Approved by the owner on 2026-12-25 as a tightening of effective access.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | Moving a real joiner on the live site: that needs the owner or an HR account and a record that is Submitted. |
+
+## Nobody decides their own completion
+
+Approved by the owner on 2026-12-25 as a tightening of effective access.
+
+| Check | Result |
+|---|---|
+| `src/lib/workforce/completion-queue.test.ts` | Who may review a completion: the lead or the people desk on somebody else's; nobody else; never your own, whatever the case of the id; a viewer whose own record cannot be confirmed reads but does not decide. |
+| `src/lib/workforce/completion-self.test.ts` | Ownership of a record: own by account, own by address on an unlinked record (lower-cased), somebody else's, no such record, a failed read is unknown and logged, missing ids are unknown without a query, parameters cast and never columns. The admin completions page refuses before reading the engagement and before every per-person action, behind its write permission. The review page works out access before its POST handler, writes only when it may decide, offers the form only then, and treats a closed record of the viewer's own as unknown. 27 tests across both files. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 315 files, 6,834 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | An HR account opening its own completion on the live site: that needs an HR account with an engagement of its own. |

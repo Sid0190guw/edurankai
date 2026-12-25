@@ -10,6 +10,11 @@
 // WHO MAY OPEN IT: the person's reporting manager (resolved from the org graph, falling back to the
 // legacy column only on an empty graph - userIsReportingManagerCompat), or the People desk. Asked on
 // the server for the render AND again for the POST.
+//
+// NEVER THE PERSON THEMSELVES. Approving your own completion issues your own certificate, and writing
+// your own recommendation signs a credential about yourself. The People desk arm (employee.manage)
+// reached every record, its holder's own included; completionReviewAccess() now refuses that, and
+// refuses a decision when the viewer's own record cannot be confirmed (src/lib/workforce/completion-queue.ts).
 import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
 import { can } from '@/lib/auth/permissions';
 import { userIsReportingManagerCompat } from '@/lib/org-graph';
@@ -20,13 +25,15 @@ import {
 import { issueUniversalCertificate, getUniversalForAdmin } from '@/lib/universal-certificates';
 import { emailUniversalCertificate } from '@/lib/hr/certificate-mail';
 import { longDate } from '@/lib/hr/brand-doc';
+import { completionReviewAccess, type ReviewerSelf } from '@/lib/workforce/completion-queue';
 
 // Declared before the POST handler that reads them.
 const isUuid = (v: unknown) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
 const LOR_NOTE = '<p>Dear {{name}},</p><p>{{signatory}} has written you a letter of recommendation for your work as <strong>{{role}}</strong>. It is below, and it can be verified at the link underneath it.</p><p>EduRankAI</p>';
 
 const user = Astro.locals.user;
-const employeeId = String(Astro.params.employeeId || '');
+// Lower-cased once: the same uuid in either case, compared as one string below.
+const employeeId = String(Astro.params.employeeId || '').trim().toLowerCase();
 if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent('/portal/manager/completion/' + employeeId));
 if (!isUuid(employeeId)) return Astro.redirect('/portal/employee');
 
@@ -35,14 +42,36 @@ let isLead = false;
 try { isLead = (await userIsReportingManagerCompat(String(user.id), employeeId)).value; } catch (e: any) {
   console.error('[portal/manager/completion] lead check', e?.cause?.message || e?.message);
 }
-const allowed = isHr || isLead;
+// Who is asking, as an employee: decides whether this is their own record, and fills the signer's title.
+let self: ReviewerSelf = { kind: 'unknown' };
+let signerDefault = '';
+try {
+  const me = await requireEmployee(user, '/portal/manager/completion/' + employeeId);
+  if (me.ok) {
+    self = { kind: 'record', employeeId: String(me.workspace.employeeId || '') };
+    signerDefault = me.workspace.designation || '';
+  } else if (me.code === 'no-employee-record') {
+    // No record of their own at all (the founder, an HR admin account), so the one under review cannot
+    // be theirs. A CLOSED record of their own is not this: the refusal does not say which record it
+    // was, and a rehired person can hold a closed record and an open one, so the open one under review
+    // could still be theirs. That, an ambiguous match and a failed lookup stay 'unknown': read, not decide.
+    self = { kind: 'none' };
+  }
+} catch (e: any) {
+  console.error('[portal/manager/completion] own record', e?.cause?.message || e?.message);
+  self = { kind: 'unknown' };
+}
+const access = completionReviewAccess({ holdsEmployeeManage: isHr, isLead, targetEmployeeId: employeeId, self });
+const allowed = access.view;
 
 const list = allowed ? await listEngagements({ employeeId }) : null;
 const eng: Engagement | null = list && list.ready ? list.value[0] || null : null;
 
 let msg = '';
 let msgOk = true;
-if (Astro.request.method === 'POST' && allowed && eng) {
+if (Astro.request.method === 'POST' && allowed && !access.decide) {
+  msg = access.refusal || 'This review cannot be decided from your account.'; msgOk = false;
+} else if (Astro.request.method === 'POST' && access.decide && eng) {
   const fd = await Astro.request.formData();
   const decision = String(fd.get('decision') || '') === 'held' ? 'held' : 'approved';
   const note = String(fd.get('note') || '').trim().slice(0, 1000);
@@ -90,11 +119,6 @@ if (eng) {
     console.error('[portal/manager/completion] evaluate', e?.cause?.message || e?.message);
   }
 }
-let signerDefault = '';
-try {
-  const me = await requireEmployee(user, '/portal/manager/completion/' + employeeId);
-  if (me.ok) signerDefault = me.workspace.designation || '';
-} catch (_) { signerDefault = ''; }
 const fresh = list && list.ready && Astro.request.method === 'POST' ? (await listEngagements({ employeeId })) : null;
 const view: Engagement | null = fresh && fresh.ready ? fresh.value[0] || eng : eng;
 function tone(state: string): string {
@@ -107,7 +131,10 @@ function tone(state: string): string {
 <EmployeeShell title="Completion review" person={user.name} width={640} bottomPad={64} bare>
 <div class="wrap cr">
   {!allowed && (
-    <div class="card"><h3>This review is not yours to open</h3><p>Only the person's lead, or the People desk, can review a completion.</p></div>
+    <div class="card"><h3>This review is not yours to open</h3><p>{access.refusal}</p></div>
+  )}
+  {allowed && !access.decide && access.refusal && (
+    <div class="card"><h3>You can read this review, not decide it</h3><p>{access.refusal}</p></div>
   )}
   {allowed && list && !list.ready && (
     <div class="card"><h3>The completion engine is not set up yet</h3><p>{list.error}</p></div>
@@ -124,7 +151,7 @@ function tone(state: string): string {
       <h3>{view.fullName}</h3>
       <p>{view.designation}{view.employmentType ? ' · ' + view.employmentType : ''}</p>
       <p class="meta">{view.startDate ? longDate(view.startDate) : 'Start not recorded'} to {view.endDate ? longDate(view.endDate) : 'no end date recorded'}</p>
-      {view.leadDecision && <p class="meta">Your decision on record: <strong>{view.leadDecision}</strong>{view.leadNote ? ' - ' + view.leadNote : ''}{view.lorSerial ? ' · recommendation ' + view.lorSerial : ''}</p>}
+      {view.leadDecision && <p class="meta">Decision on record: <strong>{view.leadDecision}</strong>{view.leadNote ? ' - ' + view.leadNote : ''}{view.lorSerial ? ' · recommendation ' + view.lorSerial : ''}</p>}
       {view.outcome === 'certificate_issued' && <p class="meta">Their completion certificate has been issued ({view.certificateSerial}).</p>}
     </div>
   )}
@@ -139,7 +166,7 @@ function tone(state: string): string {
     </div>
   )}
 
-  {view && !view.outcome && (
+  {view && !view.outcome && access.decide && (
     <form method="POST" class="card">
       <h3>Your review</h3>
       <fieldset class="choice">

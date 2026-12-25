@@ -118,3 +118,47 @@ export function endsText(item: Pick<CompletionItem, 'endDate' | 'daysLeft'>): st
 export function completionReviewHref(employeeId: string): string {
   return '/portal/manager/completion/' + encodeURIComponent(String(employeeId || '').toLowerCase());
 }
+
+/**
+ * WHO MAY REVIEW THIS COMPLETION. The reporting lead (from the org graph) or the people desk
+ * (employee.manage), and never the person themselves: approving your own completion issues your own
+ * certificate, and writing your own recommendation signs a credential about yourself.
+ *
+ * `own` is what the viewer's own employee lookup said: their record id, 'none' when they have no
+ * record (so it cannot be this one), or 'unknown' when the lookup failed or was ambiguous. An unknown
+ * answer may still READ the review (it shows work facts only) but may not decide it, because whether it
+ * is their own cannot be told.
+ */
+export type ReviewerSelf = { kind: 'record'; employeeId: string } | { kind: 'none' } | { kind: 'unknown' };
+
+export interface ReviewAccess {
+  view: boolean;
+  decide: boolean;
+  /** Set when the viewer is refused something: the sentence to show. */
+  refusal: string | null;
+}
+
+export function completionReviewAccess(f: {
+  holdsEmployeeManage: boolean;
+  isLead: boolean;
+  targetEmployeeId: string;
+  self: ReviewerSelf;
+}): ReviewAccess {
+  if (!f.holdsEmployeeManage && !f.isLead) {
+    return { view: false, decide: false, refusal: 'Only the person\'s lead, or the People desk, can review a completion.' };
+  }
+  const target = String(f.targetEmployeeId || '').trim().toLowerCase();
+  if (f.self.kind === 'record' && String(f.self.employeeId || '').trim().toLowerCase() === target) {
+    return {
+      view: false, decide: false,
+      refusal: 'This is your own record. Your completion, your certificate and any recommendation about you are decided by your lead or by somebody else on the people team.',
+    };
+  }
+  if (f.self.kind === 'unknown') {
+    return {
+      view: true, decide: false,
+      refusal: 'Your own employee record could not be confirmed just now, so this review cannot be decided from your account: whether it is your own cannot be told. Reload in a moment, or ask somebody else on the people team.',
+    };
+  }
+  return { view: true, decide: true, refusal: null };
+}
