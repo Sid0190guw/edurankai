@@ -70,15 +70,44 @@ import type { WorkspaceContext } from '@/lib/workforce/widgets';
  */
 export type NavIcon = 'grid' | 'message' | 'book' | 'user' | 'calendar' | 'checklist' | 'menu';
 
-/** The bands the drawer lays out in. Order here is the order they render in. */
-export type NavGroup = 'workspace' | 'work' | 'communicate' | 'time' | 'record' | 'account';
+/**
+ * The bands the drawer lays out in. Order here is the order they render in.
+ *
+ * TEN BANDS, NOT SIX. 'Your record' used to hold twenty-three of the fifty-one destinations: pay,
+ * learning, the team pages and the HR tools all sat in one list under one heading, so a person
+ * looking for their payslip scrolled past the directory and the HR console to find it. No band now
+ * holds more than eight. The split
+ * follows the workspace home's own vocabulary (WIDGET_GROUP_LABELS in widgets.ts), so the card a
+ * person saw on the home page and the drawer row that opens the same thing sit under the same idea.
+ *
+ * 'HR work' comes second, right after Workspace, for the same reason the admin menu puts HR first:
+ * the people team spends its day there. It is empty, and therefore absent, for everybody else.
+ *
+ * A BAND IS A HEADING, NOT A GATE. Which entries a person sees is still decided only by each
+ * entry's `audience`; moving an entry between bands changes where it is listed and nothing else.
+ */
+export type NavGroup =
+  | 'workspace'
+  | 'hr'
+  | 'work'
+  | 'communicate'
+  | 'time'
+  | 'money'
+  | 'record'
+  | 'growth'
+  | 'people'
+  | 'account';
 
 export const NAV_GROUP_LABELS: readonly { group: NavGroup; label: string }[] = [
   { group: 'workspace', label: 'Workspace' },
+  { group: 'hr', label: 'HR work' },
   { group: 'work', label: 'Work' },
   { group: 'communicate', label: 'Talk to people' },
   { group: 'time', label: 'Your time' },
+  { group: 'money', label: 'Pay and money' },
   { group: 'record', label: 'Your record' },
+  { group: 'growth', label: 'Learning and growth' },
+  { group: 'people', label: 'People and teams' },
   { group: 'account', label: 'Account' },
 ];
 
@@ -522,7 +551,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Payslips',
     href: '/portal/employee/payslips',
     icon: 'book',
-    group: 'record',
+    group: 'money',
     // DRAWER ONLY. Adding a ranked entry would push an existing tab out of the four-slot bar, and pay
     // is something people open monthly, not with a thumb between meetings. Same reasoning as
     // 'organization' above.
@@ -541,7 +570,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Loans and advances',
     href: '/portal/employee/loans',
     icon: 'book',
-    group: 'record',
+    group: 'money',
     // DRAWER ONLY, for the same reason Payslips is: the bar holds four tabs at 360px, and a person
     // opens this when something prompts them to — a repayment showing on a payslip, or needing an
     // advance — not with a thumb between meetings. Taking a tab from Tasks or Messages would be a
@@ -574,7 +603,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Wallet',
     href: '/portal/employee/wallet',
     icon: 'book',
-    group: 'record',
+    group: 'money',
     // DRAWER ONLY. Pay lands monthly; this is not a thumb destination.
     bar: null,
     audience: (v) => v.ctx.hasEmployeeRecord,
@@ -608,7 +637,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Expenses and claims',
     href: '/portal/employee/expenses',
     icon: 'book',
-    group: 'record',
+    group: 'money',
     bar: null,
     // Same predicate, same reason. NOTE that this page ALSO carries an approver's own decision queue,
     // resolved through workflow.pendingForApprover() — routed and delegated steps only — and that
@@ -623,7 +652,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Learning',
     href: '/portal/courses',
     icon: 'book',
-    group: 'record',
+    group: 'growth',
     bar: 11,
     // THE CATALOGUE, and it stays pointed at the catalogue. No widget backs this: learning.assigned
     // is UNREGISTERED because training_enrollments has one writer (the learner opening a course) and
@@ -650,7 +679,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'My learning',
     href: '/portal/employee/learning',
     icon: 'book',
-    group: 'record',
+    group: 'growth',
     bar: null,
     audience: worksHere,
     gate: 'Page: signed in, then its own hr_employees lookup. Assignments and skills are scoped by employee_id; who may assign to whom is resolved per row from the Organization Graph.',
@@ -671,7 +700,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Performance',
     href: '/portal/employee/performance',
     icon: 'checklist',
-    group: 'record',
+    group: 'growth',
     bar: null,
     audience: worksHere,
     gate: 'Page: signed in, then its own hr_employees lookup. Every other-person read is scoped by src/lib/performance-scope.ts, which defers to org-graph.ts isResponsibleFor / getDirectReports — a relationship per row, never a role name.',
@@ -695,7 +724,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Feedback',
     href: '/portal/employee/feedback',
     icon: 'message',
-    group: 'record',
+    group: 'growth',
     bar: null,
     audience: worksHere,
     gate: 'Page: signed in, then its own employee lookup. Every other-person read goes through src/lib/horizon/feedback/contract.ts, which resolves a view from the Organization Graph per row, redacts by that view, and logs the access against the reader.',
@@ -766,7 +795,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Team',
     href: '/portal/team',
     icon: 'user',
-    group: 'record',
+    group: 'people',
     bar: 3,
     // team.roster carries audience leadsADepartment, which is ctx.scopeDepartmentId — the same and only
     // thing requireTeamLead() admits on. A reporting manager with direct reports is NOT a team lead
@@ -780,7 +809,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Organization',
     href: '/portal/organization',
     icon: 'user',
-    group: 'record',
+    group: 'people',
     // DRAWER ONLY. `bar: null` keeps the four ranked tabs exactly as they were: this is a reference
     // surface people open occasionally, not a thumb destination, and taking a bar slot from Tasks or
     // Messages to give it one would be a worse trade than the extra tap.
@@ -802,7 +831,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'Directory',
     href: '/portal/employee/directory',
     icon: 'user',
-    group: 'record',
+    group: 'people',
     // DRAWER ONLY, for the same reason Organization is: a reference surface people open when they
     // need it, not a thumb destination worth taking a bar slot from Tasks.
     bar: null,
@@ -827,7 +856,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'HR desk',
     href: '/portal/hr',
     icon: 'user',
-    group: 'record',
+    group: 'hr',
     bar: 11,
     // THE HR SYSTEM WITHOUT THE CONSOLE. Offered exactly when the composer kept the hr.desk widget,
     // whose audience is ctx.runsHrDesk — the compiled-matrix employee.manage test plus the internship
@@ -840,7 +869,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'HR workbench',
     href: '/portal/employee/workbench',
     icon: 'checklist',
-    group: 'record',
+    group: 'hr',
     // Drawer only: the bar's three thumbs are spoken for, and the workbench card sits near the top of
     // the dashboard for the people it belongs to.
     bar: null,
@@ -855,7 +884,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     label: 'HR console',
     href: '/admin/hr/employees',
     icon: 'user',
-    group: 'record',
+    group: 'hr',
     bar: 12,
     // THE PEOPLE TEAM'S OWN WORKSPACE. headcount.summary already requires admin.access AND the
     // employees:view section grant, resolved by the composer through canAccessSection() — the same two
@@ -873,7 +902,7 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     // different data model. Two paths, no duplicated module, and nothing that page does is moved.
     href: '/admin/analytics/workforce',
     icon: 'grid',
-    group: 'record',
+    group: 'hr',
     // DRAWER ONLY. Two accounts hold the capability; it does not need a thumb slot.
     bar: null,
     // MIRRORS THE PAGE'S OWN GATE EXACTLY, which is the rule for an entry with no widget behind it.
