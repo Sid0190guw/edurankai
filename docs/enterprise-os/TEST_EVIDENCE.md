@@ -101,3 +101,20 @@ failure that is also on `main` and is not caused by the change.
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | The page signed in on the live site, and Apply against the production register: that needs an admin session and the owner pressing Apply after the deploy. Nothing is posted at deploy time. |
+
+## HR desk paperwork: onboarding, completions and work in one place
+
+| Check | Result |
+|---|---|
+| `src/lib/workforce/completion-queue.test.ts` | Each engagement's completion state (held by HR, held by the lead, waiting on the lead, not asked, approved, certificate issued) in words; the queue lists what ends within 30 days or has passed its end, and anything held, with what needs a person first and the issued last; an approval past its end date with no certificate says a criterion is not met; the review link is lower-cased. |
+| `src/lib/workforce/hr-desk.test.ts` | 33 tests pass, including the onboarding queue read: open records only, Checked before Submitted, the total and the Checked count from the same statement, capped at 50, no forbidden column (pay, bank, identity, leave reasons, wellness) in its SQL, and a failed read reported as failed. |
+| The onboarding queue against a real Postgres | Run in an in-memory PGlite (not committed): Checked first, then Submitted; closed records and other stages left out; total 3, checked 2. Passed. |
+| Anonymous requests on a local build with no database | `/portal/hr/work`, `/portal/hr` and `/portal/hr/people/[id]` (an upper-case id comes back lower-cased in `next`) redirect to sign-in. |
+| Astro check | 79 errors, all in files this change does not touch (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 310 files, 6,715 tests pass. After rebasing on the admin menu change, the desk, completion and menu tests (78) and the menu reachability check (9) pass again. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean: `/portal/hr/work` is linked from the desk's tabs and its home. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A signed-in desk user on the live site with real engagements: that needs an HR staff account and records whose internships are ending. |

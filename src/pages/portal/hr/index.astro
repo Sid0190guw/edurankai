@@ -16,9 +16,11 @@ import { contractsDueForRenewal } from '@/lib/contracts';
 import { listOpenProbations } from '@/lib/hr-lifecycle';
 import { civilToday } from '@/lib/page-safety';
 import {
-  requireHrDesk, readActiveHeadcount, readToday, readLastWorkingDays, readJoiners,
+  requireHrDesk, readActiveHeadcount, readToday, readLastWorkingDays, readJoiners, readOnboardingQueue,
   buildDueList, ALERT_HORIZON_DAYS, type DueSource,
 } from '@/lib/workforce/hr-desk';
+import { listEngagements } from '@/lib/hr/completion-engine';
+import { completionQueue } from '@/lib/workforce/completion-queue';
 
 const user = Astro.locals.user as any;
 const gate = await requireHrDesk(user, '/portal/hr');
@@ -47,6 +49,12 @@ let duePassed: number | null = null;
 let dueErrors: string[] = [];
 let joiningSoon: number | null = null;
 let joinError = '';
+let onboardingChecked: number | null = null;
+let onboardingWaiting: number | null = null;
+let onboardingError = '';
+let completionsNeed: number | null = null;
+let completionsListed: number | null = null;
+let completionError = '';
 
 if (gate.ok) {
   // Sequential on purpose: one desk page, one connection at a time. The fan-out scheduler exists for
@@ -94,6 +102,23 @@ if (gate.ok) {
 
   const j = await readJoiners(today, 30);
   if (j.ok) joiningSoon = j.rows.length; else joinError = j.reason || 'unknown error';
+
+  const ob = await readOnboardingQueue();
+  if (ob.ok) {
+    onboardingChecked = ob.checked;
+    onboardingWaiting = ob.total - ob.checked;
+  } else {
+    onboardingError = ob.reason || 'unknown error';
+  }
+
+  const eng = await listEngagements();
+  if (eng.ready) {
+    const queue = completionQueue(eng.value);
+    completionsListed = queue.length;
+    completionsNeed = queue.filter((c) => c.needsSomeone).length;
+  } else {
+    completionError = eng.error;
+  }
 }
 
 const n = (v: number | null) => (v === null ? '' : v.toLocaleString('en-IN'));
@@ -102,6 +127,12 @@ const hasDueErrors = dueErrors.length > 0;
 const dueUnsure = hasDueErrors && dueIn30 === 0;
 const passedNote = duePassed ? ' ' + duePassed + (duePassed === 1 ? ' has' : ' have') + ' passed with nothing closed.' : '';
 const recordedNote = recorded !== null ? ', and ' + n(recorded) + ' recorded' : '';
+const onboardingNote = onboardingWaiting !== null
+  ? 'Checked and ready to finish. ' + n(onboardingWaiting) + ' more ' + (onboardingWaiting === 1 ? 'is' : 'are') + ' waiting for their details to be checked.'
+  : '';
+const completionNote = completionsListed !== null
+  ? 'Of ' + n(completionsListed) + ' internships and fixed terms ending soon or held. Reviews, certificates and recommendation letters.'
+  : '';
 ---
 <HrDeskFrame title="HR desk" active="home" decidesLeave={gate.decidesLeave} composed={composed}
   refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
@@ -149,6 +180,28 @@ const recordedNote = recorded !== null ? ', and ' + n(recorded) + ' recorded' : 
     </div>
   )}
 
+  <p class="hd-sec">Paperwork</p>
+  <div class="hd-grid">
+    <a class="hd-tile" href="/portal/hr/work#onboarding">
+      <p class="hd-k">Onboarding to finish</p>
+      {onboardingError
+        ? <p class="hd-muted">Could not be read: {onboardingError}</p>
+        : <p class="hd-num">{n(onboardingChecked)}</p>}
+      <p class="hd-muted">{onboardingNote}</p>
+    </a>
+    <a class="hd-tile" href="/portal/hr/work#completions">
+      <p class="hd-k">Completions needing someone</p>
+      {completionError
+        ? <p class="hd-muted">Could not be read: {completionError}</p>
+        : <p class="hd-num">{n(completionsNeed)}</p>}
+      <p class="hd-muted">{completionNote}</p>
+    </a>
+    <a class="hd-tile" href="/portal/tasks#assign">
+      <p class="hd-k">Assign a task</p>
+      <p class="hd-muted">To anybody in the organisation who is still engaged.</p>
+    </a>
+  </div>
+
   <p class="hd-sec">The register</p>
   <a class="hd-tile" href="/portal/hr/people">
     <p class="hd-k">Open records</p>
@@ -160,7 +213,7 @@ const recordedNote = recorded !== null ? ', and ' + n(recorded) + ' recorded' : 
 
   <p class="hd-sec">Elsewhere in your workspace</p>
   <div class="hd-card">
-    <div class="hd-row"><a href="/portal/tasks">Tasks</a><span class="hd-meta">Assign work to anybody in the organisation.</span></div>
+    <div class="hd-row"><a href="/portal/tasks">Tasks</a><span class="hd-meta">Your own board, and the work you have handed out.</span></div>
     <div class="hd-row"><a href="/portal/organization">Organisation</a><span class="hd-meta">Who reports to whom.</span></div>
     {gate.decidesLeave && <div class="hd-row"><a href="/portal/approvals">Approvals</a><span class="hd-meta">Leave requests from the whole company, and anything routed to you.</span></div>}
     <div class="hd-row"><a href="/portal/employee/workbench">HR workbench</a><span class="hd-meta">27 calculators from the HR and recruitment books. Nothing you type is stored.</span></div>

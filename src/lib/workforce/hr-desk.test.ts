@@ -35,7 +35,7 @@ vi.mock('@/lib/auth/workspace-access', async (orig) => {
 import {
   alertBand, daysBetween, monthStartOf, likeEscape, parseRegisterFilter, registerHref, buildDueList, bandCounts,
   attendanceLabel, requireHrDesk, readRegister, readRecord, readToday, readAttendanceMonth, readLeaveLines,
-  readLastWorkingDays, readJoiners, ALERT_THRESHOLDS,
+  readLastWorkingDays, readJoiners, readOnboardingQueue, ALERT_THRESHOLDS, ONBOARDING_LIST_CAP,
 } from './hr-desk';
 import { PERMS_BY_ROLE, ROLE_LABELS, defaultSectionKeysForRole, can } from '@/lib/auth/permissions';
 import { ADMIN_CAPABLE_ROLES } from '@/lib/auth/admin-access';
@@ -261,6 +261,7 @@ describe('what the desk reads', () => {
     await readLeaveLines(UUID);
     await readLastWorkingDays(TODAY);
     await readJoiners(TODAY);
+    await readOnboardingQueue();
     return world.queries.map((q) => q.text.toLowerCase()).join('\n');
   }
   it('never names a sensitive column or table', async () => {
@@ -282,6 +283,19 @@ describe('what the desk reads', () => {
     expect(r.reason).toMatch(/statement timeout/);
     const t = await readToday(TODAY);
     expect(t.ok).toBe(false);
+  });
+  it('reads the onboarding queue as stages only, open records only, capped, and says when it failed', async () => {
+    const ok = await readOnboardingQueue();
+    expect(ok).toMatchObject({ ok: true, rows: [], total: 0, checked: 0 });
+    const q = world.queries[0];
+    expect(q.text).toContain('e.is_active = true');
+    expect(q.text).toContain("IN ('verified', 'submitted')");
+    expect(q.params).toContain(ONBOARDING_LIST_CAP);
+    world.fail = { code: '42703', message: 'column e.onboarding_status does not exist' };
+    const bad = await readOnboardingQueue();
+    expect(bad.ok).toBe(false);
+    expect(bad.reason).toMatch(/onboarding_status/);
+    expect(bad.total).toBe(0);
   });
   it('does not read a record for an id that is not a uuid', async () => {
     const r = await readRecord("1 OR 1=1");

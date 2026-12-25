@@ -1,0 +1,170 @@
+---
+// /portal/hr/work — THE PEOPLE TEAM'S PAPERWORK, IN ONE PLACE: onboarding to finish, completions with
+// their certificates and recommendation letters, and assigning work.
+//
+// Gate first (requireHrDesk). This page READS ONLY. Every action it lists is taken on the page that
+// already owns it and checks it again on the server:
+//   - finishing onboarding, on the person's desk record (/portal/hr/people/<id>), from Checked only;
+//   - a completion review, the recommendation letter and the certificate, on the review page
+//     (/portal/manager/completion/<id>), which asks for the person's lead or employee.manage again;
+//     this page offers no link to the desk user's own record;
+//   - a task, on /portal/tasks, where employee.manage reaches the whole organisation.
+// Nothing here gives anybody a permission they did not already hold.
+//
+// Stages, names, titles, dates and credential serials only: never pay, identity numbers, bank details
+// or the joining details themselves. Every source reports its own failure in place of its list.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { listEngagements } from '@/lib/hr/completion-engine';
+import {
+  completionQueue, endsText, completionReviewHref, COMPLETION_HORIZON_DAYS, type CompletionItem,
+} from '@/lib/workforce/completion-queue';
+import { requireHrDesk, readOnboardingQueue, ONBOARDING_LIST_CAP, type OnboardingLine } from '@/lib/workforce/hr-desk';
+
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, '/portal/hr/work');
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Declared before the markup. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+// The desk user's own record: their own completion is never theirs to review, so it gets no link.
+const ownEmployeeId = gate.ok && gate.workspace ? String(gate.workspace.employeeId || '').trim().toLowerCase() : '';
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: '/portal/hr/work' });
+} catch (e: any) {
+  console.error('[portal/hr/work] compose', why(e));
+}
+
+let onboarding: OnboardingLine[] = [];
+let onboardingTotal = 0;
+let onboardingChecked = 0;
+let onboardingError = '';
+let completions: CompletionItem[] = [];
+let completionError = '';
+
+if (gate.ok) {
+  // Sequential: one desk page, one connection at a time.
+  const q = await readOnboardingQueue();
+  if (q.ok) {
+    onboarding = q.rows;
+    onboardingTotal = q.total;
+    onboardingChecked = q.checked;
+  } else {
+    onboardingError = q.reason || 'unknown error';
+  }
+  const list = await listEngagements();
+  if (list.ready) completions = completionQueue(list.value);
+  else completionError = list.error;
+}
+
+const checkedLines = onboarding.filter((o) => o.stage === 'verified');
+const submittedLines = onboarding.filter((o) => o.stage === 'submitted');
+const onboardingCut = onboardingTotal > onboarding.length;
+const onboardingCutNote = onboardingCut
+  ? 'Showing the first ' + ONBOARDING_LIST_CAP + ' of ' + onboardingTotal + '. Open the register to find anybody else.'
+  : '';
+const needsSomeone = completions.filter((c) => c.needsSomeone).length;
+const hasCompletions = completions.length > 0;
+const isOwn = (id: string) => ownEmployeeId !== '' && ownEmployeeId === String(id).toLowerCase();
+const pillFor = (c: CompletionItem) => (c.state === 'issued' ? 'hd-pill' : c.needsSomeone ? 'hd-pill hot' : 'hd-pill');
+const pillText = (c: CompletionItem) => (c.state === 'issued' ? 'Issued'
+  : c.state === 'held-by-hr' || c.state === 'held-by-lead' ? 'Held'
+  : c.state === 'approved' ? 'Approved'
+  : c.state === 'waiting-lead' ? 'With the lead'
+  : 'Not reviewed');
+const serialsText = (c: CompletionItem) => [
+  c.certificateSerial ? 'Certificate ' + c.certificateSerial : '',
+  c.lorSerial ? 'Recommendation ' + c.lorSerial : '',
+].filter(Boolean).join(' · ');
+---
+<HrDeskFrame title="HR work" active="work" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <p class="hd-muted" style="margin-top:4px;">
+    Everything waiting on the people team, read now. Each line opens the page where the work is done, and
+    that page checks again who may do it.
+  </p>
+
+  <p class="hd-sec" id="onboarding">Onboarding to finish</p>
+  <div class="hd-card">
+    {onboardingError
+      ? <p class="hd-muted">Onboarding could not be read just now: {onboardingError}</p>
+      : onboarding.length === 0
+        ? <p class="hd-muted">Nobody's onboarding is waiting on the people team.</p>
+        : (
+          <Fragment>
+            <p class="hd-muted" style="margin-bottom:6px;">
+              {onboardingChecked} checked and ready to finish, {onboardingTotal - onboardingChecked} waiting for their details to be checked.
+            </p>
+            {checkedLines.map((o) => (
+              <div class="hd-row">
+                <span>
+                  <a href={'/portal/hr/people/' + o.id}>{o.fullName}</a>
+                  <span class="hd-meta">{o.employeeCode ? ' · ' + o.employeeCode : ''}</span><br />
+                  <span class="hd-meta">{o.designation || 'No title recorded'} · {isOwn(o.id) ? 'Your own record: somebody else finishes it.' : 'Checked. Finish it on their record.'}</span>
+                </span>
+                <span class="hd-pill hot">Checked</span>
+              </div>
+            ))}
+            {submittedLines.map((o) => (
+              <div class="hd-row">
+                <span>
+                  <a href={'/portal/hr/people/' + o.id}>{o.fullName}</a>
+                  <span class="hd-meta">{o.employeeCode ? ' · ' + o.employeeCode : ''}</span><br />
+                  <span class="hd-meta">{o.designation || 'No title recorded'} · Bank and identity details are checked in the admin console, which this desk never shows.</span>
+                </span>
+                <span class="hd-pill">Submitted</span>
+              </div>
+            ))}
+            {onboardingCut && <p class="hd-muted" style="margin-top:8px;">{onboardingCutNote}</p>}
+          </Fragment>
+        )}
+  </div>
+
+  <p class="hd-sec" id="completions">Completions, certificates and recommendation letters</p>
+  <div class="hd-card">
+    {completionError
+      ? <p class="hd-muted">Completions could not be read just now: {completionError}</p>
+      : !hasCompletions
+        ? <p class="hd-muted">No internship or fixed-term engagement ends in the next {COMPLETION_HORIZON_DAYS} days, and none is held.</p>
+        : (
+          <Fragment>
+            <p class="hd-muted" style="margin-bottom:6px;">
+              Internships and fixed terms ending in the next {COMPLETION_HORIZON_DAYS} days, any already past, and any held. {needsSomeone} need someone now.
+              The review page is where the completion is approved or held, the recommendation letter is written, and the certificate is issued when every criterion passes.
+            </p>
+            {completions.map((c) => (
+              <div class="hd-row">
+                <span>
+                  <a href={'/portal/hr/people/' + c.employeeId}>{c.fullName}</a>
+                  <span class="hd-meta">{c.designation ? ' · ' + c.designation : ''}</span><br />
+                  <span class="hd-meta tnum">{endsText(c)}</span><br />
+                  <span class="hd-meta">{c.stateText}{serialsText(c) ? ' ' + serialsText(c) + '.' : ''}</span><br />
+                  {isOwn(c.employeeId)
+                    ? <span class="hd-meta">Your own record: your lead or somebody else on the people team reviews it.</span>
+                    : <a class="hd-meta" href={completionReviewHref(c.employeeId)}>Open the completion review</a>}
+                </span>
+                <span class={pillFor(c)}>{pillText(c)}</span>
+              </div>
+            ))}
+          </Fragment>
+        )}
+  </div>
+
+  <p class="hd-sec" id="tasks">Assigning work</p>
+  <div class="hd-card">
+    <div class="hd-row">
+      <a href="/portal/tasks#assign">Assign a task</a>
+      <span class="hd-meta">To anybody in the organisation who is still engaged. To give one person a task, open their record and use Give a task.</span>
+    </div>
+  </div>
+
+  <p class="hd-sec">Offer letters and job postings</p>
+  <div class="hd-card">
+    <p class="hd-muted">
+      These are not on the desk. Offer letters show pay and create the candidate's account, and a posting goes
+      public, so both are issued in the admin console by people who hold the offer and posting permissions.
+    </p>
+  </div>
+</HrDeskFrame>
