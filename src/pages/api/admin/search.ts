@@ -5,7 +5,6 @@ import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { canOpenAdmin } from '@/lib/auth/admin-access';
-import { getViewableSectionKeys } from '@/lib/auth/permissions';
 import { withDbTimeout, withDbRetry, isDbUnavailable } from '@/lib/db-timeout';
 
 // =================================================================================================
@@ -53,24 +52,6 @@ class SearchBudgetSpent extends Error {
 }
 
 /**
- * Thrown to skip a block whose records this person may not see. Caught by the same `catch (_) {}`.
- *
- * EVERY BLOCK NAMES THE SECTION OF THE ADMIN PAGE THAT LISTS ITS RECORDS, which is the page its
- * results link to and the section src/middleware.ts asks for at that URL (PATH_SECTION there). This
- * endpoint used to search all fifteen sources for anyone who could open the console at all, so a
- * marketing or editor account typing a name was shown applicants' names, email addresses and
- * application numbers, employees' names and codes, and payment orders with the payer's email, from
- * screens that account's own sidebar does not list and whose URLs refuse it. A result is a
- * disclosure even when its link is refused: the name and the email are on the result itself.
- *
- * It is thrown before the budget is consulted and does not mark the answer `partial`: a source this
- * person may not search is not missing from their answer, it was never part of it.
- */
-class SectionNotHeld extends Error {
-  constructor(section: string) { super('admin search section not held: ' + section); this.name = 'SectionNotHeld'; }
-}
-
-/**
  * A TYPED CHARACTER MUST NOT BECOME A WILDCARD.
  *
  * The term went into the pattern as `'%' + q + '%'` with nothing escaped. In a LIKE pattern `%`
@@ -89,8 +70,7 @@ export function likeTerm(q: string): string {
 }
 
 function json(d: any, s = 200) {
-  // Per person and per permission set, so no cache anywhere may keep it.
-  return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } });
+  return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
 }
 function rows(r: any) { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -126,38 +106,19 @@ export const GET: APIRoute = async ({ request, locals }) => {
   const term = likeTerm(q);
   const out: any[] = [];
 
-  // WHICH SOURCES THIS PERSON MAY SEARCH: the sidebar's answer, read the way the sidebar and the
-  // middleware read it. This is an authorisation read too, so it is bounded and retried rather than
-  // marked cosmetic. On failure the answer is the EMPTY set, never null: null means "no
-  // restriction", the super_admin answer, and defaulting to it would search every source for a
-  // restricted account. An empty set searches nothing, and the answer says it is partial.
-  let sectionKeys: Set<string> | null;
-  let sectionsUnreadable = false;
-  try {
-    sectionKeys = await withDbRetry(() => getViewableSectionKeys(user), 'adminSearch.sectionKeys');
-  } catch (e: any) {
-    console.error('[api/admin/search] section permissions could not be read -', e?.cause?.message || e?.message);
-    sectionKeys = new Set<string>();
-    sectionsUnreadable = true;
-  }
-  const holds = (section: string): boolean => sectionKeys === null || sectionKeys.has(section);
-
   // The budget starts when the searching does, not when the request arrived: the authorisation
-  // checks above are not part of what this is protecting the pool from.
+  // check above is not part of what this is protecting the pool from.
   const deadline = Date.now() + SEARCH_BUDGET_MS;
   let truncated = false;
-  if (sectionsUnreadable) truncated = true;
 
   /**
    * Every block's read goes through here instead of straight to db.execute.
    *
-   * It throws SectionNotHeld when the person does not hold the block's section, and SearchBudgetSpent
-   * once the budget is gone, and each block's existing `catch (_) {}` swallows both — so a skipped
-   * block sends no statement at all. The section is a required argument so that a new block cannot
-   * be added without saying who may see what it finds.
+   * It throws SearchBudgetSpent once the budget is gone, and each block's existing `catch (_) {}`
+   * swallows it — so the remaining blocks are skipped without a line of change inside any of them,
+   * and no statement is sent for them at all.
    */
-  const searchQuery = async (statement: any, section: string): Promise<any> => {
-    if (!holds(section)) throw new SectionNotHeld(section);
+  const searchQuery = async (statement: any): Promise<any> => {
     if (Date.now() >= deadline) { truncated = true; throw new SearchBudgetSpent(); }
     try {
       return await withDbTimeout(db.execute(statement), 'adminSearch', SEARCH_QUERY_MS, { cosmetic: true });
@@ -178,7 +139,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
          OR lower(email) LIKE ${term} OR lower(application_number) LIKE ${term}
          OR lower(role_title_snapshot) LIKE ${term}
       ORDER BY created_at DESC LIMIT 8
-    `, 'applications'));
+    `));
     for (const a of r) out.push({
       kind: 'application',
       title: ((a.first_name || '') + ' ' + (a.last_name || '')).trim() || a.email,
@@ -195,7 +156,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       WHERE lower(i.email) LIKE ${term} OR lower(i.first_name) LIKE ${term}
          OR lower(i.last_name) LIKE ${term} OR lower(i.role_title_snapshot) LIKE ${term}
       ORDER BY i.created_at DESC LIMIT 4
-    `, 'applications'));
+    `));
     for (const i of r) out.push({
       kind: 'intent',
       title: ((i.first_name || '') + ' ' + (i.last_name || '')).trim() || i.email,
@@ -213,7 +174,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
          OR lower(personal_email) LIKE ${term} OR lower(employee_code) LIKE ${term}
          OR lower(designation) LIKE ${term}
       ORDER BY created_at DESC LIMIT 6
-    `, 'employees'));
+    `));
     for (const e of r) out.push({
       kind: 'employee',
       title: e.full_name,
@@ -228,7 +189,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, name, email, role FROM users
       WHERE lower(name) LIKE ${term} OR lower(email) LIKE ${term}
       ORDER BY created_at DESC LIMIT 6
-    `, 'users'));
+    `));
     for (const u of r) out.push({
       kind: 'user',
       title: u.name || u.email,
@@ -244,7 +205,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       WHERE lower(title) LIKE ${term} OR lower(function) LIKE ${term}
          OR lower(slug) LIKE ${term} OR lower(about) LIKE ${term}
       ORDER BY sort_order ASC LIMIT 6
-    `, 'roles'));
+    `));
     for (const ro of r) out.push({
       kind: 'role',
       title: ro.title,
@@ -259,7 +220,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, name, description FROM departments
       WHERE lower(name) LIKE ${term} OR lower(description) LIKE ${term} OR lower(id) LIKE ${term}
       ORDER BY sort_order ASC LIMIT 4
-    `, 'departments'));
+    `));
     for (const d of r) out.push({
       kind: 'department',
       title: d.name,
@@ -274,7 +235,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, slug, title, description, test_type, is_published FROM tests
       WHERE lower(title) LIKE ${term} OR lower(slug) LIKE ${term} OR lower(description) LIKE ${term}
       ORDER BY updated_at DESC NULLS LAST LIMIT 6
-    `, 'tests'));
+    `));
     for (const t of r) {
       const desc = (t.description || '').toString();
       const looksBootcamp = /bootcamp|cohort|intensive/i.test(desc + ' ' + t.title);
@@ -294,7 +255,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       WHERE lower(title) LIKE ${term} OR lower(slug) LIKE ${term}
          OR lower(short_desc) LIKE ${term} OR lower(category) LIKE ${term}
       ORDER BY updated_at DESC NULLS LAST LIMIT 6
-    `, 'lms'));
+    `));
     for (const c of r) out.push({
       kind: 'course',
       title: c.title,
@@ -310,7 +271,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       WHERE lower(title) LIKE ${term} OR lower(slug) LIKE ${term}
          OR lower(description) LIKE ${term} OR lower(location) LIKE ${term}
       ORDER BY starts_at DESC NULLS LAST LIMIT 6
-    `, 'events'));
+    `));
     for (const e of r) out.push({
       kind: 'event',
       title: e.title,
@@ -325,7 +286,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, slug, title, description FROM ai_interview_templates
       WHERE lower(title) LIKE ${term} OR lower(slug) LIKE ${term} OR lower(description) LIKE ${term}
       LIMIT 4
-    `, 'interviews_ai'));
+    `));
     for (const t of r) out.push({
       kind: 'ai_template',
       title: t.title,
@@ -338,7 +299,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, candidate_name, candidate_email, language, status FROM ai_interview_sessions
       WHERE lower(candidate_name) LIKE ${term} OR lower(candidate_email) LIKE ${term}
       ORDER BY started_at DESC NULLS LAST LIMIT 4
-    `, 'interviews_ai'));
+    `));
     for (const s of r) out.push({
       kind: 'ai_session',
       title: s.candidate_name || s.candidate_email,
@@ -353,7 +314,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, candidate_name, candidate_email, status FROM manual_interviews
       WHERE lower(candidate_name) LIKE ${term} OR lower(candidate_email) LIKE ${term}
       ORDER BY created_at DESC LIMIT 4
-    `, 'interviews_manual'));
+    `));
     for (const m of r) out.push({
       kind: 'interview',
       title: m.candidate_name || m.candidate_email,
@@ -368,7 +329,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, slug, title, description FROM forms
       WHERE lower(title) LIKE ${term} OR lower(slug) LIKE ${term} OR lower(description) LIKE ${term}
       ORDER BY updated_at DESC NULLS LAST LIMIT 4
-    `, 'content'));
+    `));
     for (const f of r) out.push({
       kind: 'form',
       title: f.title,
@@ -383,7 +344,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       SELECT id, order_id, email, purpose, status, amount_paise FROM payments
       WHERE lower(email) LIKE ${term} OR lower(order_id) LIKE ${term} OR lower(purpose) LIKE ${term}
       ORDER BY created_at DESC LIMIT 4
-    `, 'finance'));
+    `));
     for (const p of r) out.push({
       kind: 'payment',
       title: p.order_id,
@@ -399,7 +360,7 @@ export const GET: APIRoute = async ({ request, locals }) => {
       LEFT JOIN users u ON v.user_id = u.id
       WHERE lower(u.name) LIKE ${term} OR lower(u.email) LIKE ${term}
       ORDER BY v.created_at DESC LIMIT 4
-    `, 'settings'));
+    `));
     for (const v of r) out.push({
       kind: 'visvambhara',
       title: v.name || v.email,
