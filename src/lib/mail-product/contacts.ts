@@ -11,6 +11,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { textArray } from '@/lib/pg-array';
 import { ensureMailProductSchema, CONTACT_STATUSES, type ContactStatus } from './schema';
 import { rowsOf, reasonOf, normaliseEmail, isEmail, isUuid, clampInt, str, encodeCursor, decodeCursor, type Cursor } from './common';
+import { segmentSql, segmentErrors, type SegmentNode } from '@/lib/mail-segments';
 
 export interface Contact {
   id: string;
@@ -68,6 +69,17 @@ export interface SegmentCondition {
 export interface SegmentRules {
   match: 'all' | 'any';
   conditions: SegmentCondition[];
+  /**
+   * THE OTHER SEGMENT LANGUAGE. src/lib/mail-contacts.ts saves its AND/OR/NOT tree in
+   * mail_segments.definition and leaves `rules` at its empty default. Read as flat rules such a
+   * segment has no conditions, which this module reads as "every contact": choosing one on the
+   * contacts screen listed and exported everybody while the export's audit row recorded that
+   * segment's id. When a segment carries a tree, the tree is what selects (rulesSql).
+   *
+   * Set only from a database read, by segmentFromRow(). coerceRules() never accepts one from a
+   * request body.
+   */
+  definition?: SegmentNode;
 }
 
 const OPS: SegmentOp[] = ['is', 'is_not', 'contains', 'not_contains', 'starts_with', 'ends_with', 'is_set', 'is_not_set', 'before', 'after'];
@@ -86,6 +98,23 @@ export function coerceRules(raw: unknown): SegmentRules {
       key: str(c.key, 60) || undefined,
     }));
   return { match: o.match === 'any' ? 'any' : 'all', conditions };
+}
+
+/**
+ * A stored segment as this module evaluates it: its flat rules, plus the tree when the row has one.
+ * `definition` arrives through `to_jsonb(s) -> 'definition'`, which is NULL rather than an error on a
+ * database where the column was never added, so the read works whichever schema ran first.
+ */
+export function segmentFromRow(row: { rules?: unknown; definition?: unknown } | null | undefined): SegmentRules {
+  const rules = coerceRules(row?.rules);
+  const def = row?.definition;
+  if (def && typeof def === 'object' && !Array.isArray(def)) rules.definition = def as SegmentNode;
+  return rules;
+}
+
+/** Which language a stored segment is written in. 'tree' segments are edited where they were built. */
+export function segmentKind(rules: SegmentRules): 'rules' | 'tree' {
+  return rules.definition ? 'tree' : 'rules';
 }
 
 /** One condition as a SQL predicate over the `c` alias. Returns null when it cannot be compiled. */
@@ -141,6 +170,11 @@ function conditionSql(c: SegmentCondition): SQL | null {
 
 /** The whole rule set as one predicate, or null when nothing compiled (which means "no narrowing"). */
 export function rulesSql(rules: SegmentRules): SQL | null {
+  if (rules.definition) {
+    // A tree that does not validate narrows to NOBODY. Read as "nothing compiled" it would be null,
+    // and null here means every contact.
+    return segmentErrors(rules.definition).length ? sql`FALSE` : segmentSql(rules.definition);
+  }
   const parts = rules.conditions.map(conditionSql).filter((x): x is SQL => !!x);
   if (!parts.length) return null;
   let out = parts[0];
@@ -171,7 +205,9 @@ async function filterSql(f: ContactFilter): Promise<SQL> {
     where = sql`${where} AND EXISTS (SELECT 1 FROM mail_list_members lm WHERE lm.contact_id = c.id AND lm.list_id = ${f.listId})`;
   }
   if (f.segmentRules) {
-    const compiled = rulesSql(coerceRules(f.segmentRules));
+    // The pinned rules keep their tree. Passing them through coerceRules() alone dropped it, which is
+    // the path that turned a tree segment into "every contact" for an export.
+    const compiled = rulesSql(segmentFromRow({ rules: f.segmentRules, definition: f.segmentRules.definition }));
     if (compiled) where = sql`${where} AND ${compiled}`;
   } else if (f.segmentId && isUuid(f.segmentId)) {
     const rules = await readSegmentRules(f.segmentId);
@@ -188,9 +224,10 @@ async function filterSql(f: ContactFilter): Promise<SQL> {
   return where;
 }
 
-async function readSegmentRules(id: string): Promise<SegmentRules | null> {
-  const seg = rowsOf(await db.execute(sql`SELECT rules FROM mail_segments WHERE id = ${id} LIMIT 1`))[0];
-  return seg ? coerceRules((seg as any).rules) : null;
+/** One stored segment, or null when there is no such row. Campaigns read through this too. */
+export async function readSegmentRules(id: string): Promise<SegmentRules | null> {
+  const seg = rowsOf(await db.execute(sql`SELECT s.rules, (to_jsonb(s) -> 'definition') AS definition FROM mail_segments s WHERE s.id = ${id} LIMIT 1`))[0];
+  return seg ? segmentFromRow(seg as any) : null;
 }
 
 /**
@@ -391,10 +428,16 @@ export async function listLists(): Promise<{ id: string; name: string; slug: str
   return rowsOf(r);
 }
 
-export async function listSegments(): Promise<{ id: string; name: string; description: string | null; rules: SegmentRules; created_at: string }[]> {
+export async function listSegments(): Promise<{ id: string; name: string; description: string | null; rules: SegmentRules; kind: 'rules' | 'tree'; created_at: string }[]> {
   await ensureMailProductSchema();
-  const r = await db.execute(sql`SELECT id, name, description, rules, created_at FROM mail_segments ORDER BY created_at DESC LIMIT 200`);
-  return rowsOf(r).map((s: any) => ({ ...s, rules: coerceRules(s.rules) }));
+  const r = await db.execute(sql`
+    SELECT s.id, s.name, s.description, s.rules, (to_jsonb(s) -> 'definition') AS definition, s.created_at
+    FROM mail_segments s ORDER BY s.created_at DESC LIMIT 200`);
+  return rowsOf(r).map((s: any) => {
+    const rules = segmentFromRow(s);
+    const { definition: _tree, ...rest } = s;
+    return { ...rest, rules, kind: segmentKind(rules) };
+  });
 }
 
 export async function listCustomFields(): Promise<{ id: string; key: string; label: string; kind: string }[]> {

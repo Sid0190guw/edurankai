@@ -91,6 +91,13 @@ export const POST: APIRoute = async ({ request, locals }) => {
       case 'segment-update': {
         if (!isUuid(body.id)) return fail('Unknown segment.');
         const rules = body.rules !== undefined ? coerceRules(body.rules) : null;
+        if (rules) {
+          // A segment built in the AND/OR/NOT builder selects by its tree, not by `rules`. Writing flat
+          // rules onto it would report success and change nothing about who it matches.
+          const tree = rowsOf(await db.execute(sql`
+            SELECT (to_jsonb(s) -> 'definition') AS definition FROM mail_segments s WHERE s.id = ${body.id} LIMIT 1`))[0];
+          if (tree?.definition) return fail('This segment was built in the segment builder at /admin/mail/lists and is edited there. Its conditions are not flat rules.');
+        }
         await db.execute(sql`
           UPDATE mail_segments SET
             name = COALESCE(${body.name !== undefined ? str(body.name, 160) : null}, name),

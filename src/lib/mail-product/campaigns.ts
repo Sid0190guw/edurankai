@@ -16,7 +16,7 @@ import { SITE } from '@/lib/site';
 import { sendExternal } from '@/lib/mail-transport';
 import { getMailConfig } from '@/lib/mail';
 import { ensureMailProductSchema, canTransition, CAMPAIGN_STATUSES, type CampaignStatus } from './schema';
-import { audienceSql, coerceRules, type SegmentRules } from './contacts';
+import { audienceSql, readSegmentRules, type SegmentRules } from './contacts';
 import { renderDocument, coerceDocument } from './blocks';
 import { personalizeMessage } from './personalize';
 import { rowsOf, reasonOf, isUuid, str, clampInt, htmlToText } from './common';
@@ -164,15 +164,17 @@ export async function updateCampaign(id: string, p: CampaignPatch): Promise<{ ok
 /** Who this campaign would go to, right now. The number the confirmation screen shows. */
 export async function campaignAudienceCount(c: Campaign): Promise<number> {
   const rules = await loadSegmentRules(c.segment_id);
+  // A campaign whose segment has been deleted reaches nobody. Read as "no segment", its lists alone
+  // would be the audience, which is wider than the list-and-segment the operator chose.
+  if (c.segment_id && isUuid(c.segment_id) && !rules) return 0;
   const r = await db.execute(sql`SELECT count(*)::int AS n FROM mail_contacts c WHERE ${audienceSql(c.list_ids || [], rules)}`);
   return Number(rowsOf(r)[0]?.n ?? 0);
 }
 
+/** Reads the tree as well as the flat rules: a segment built in the other builder is not "everyone". */
 async function loadSegmentRules(segmentId: string | null): Promise<SegmentRules | null> {
   if (!segmentId || !isUuid(segmentId)) return null;
-  const r = await db.execute(sql`SELECT rules FROM mail_segments WHERE id = ${segmentId} LIMIT 1`);
-  const row = rowsOf(r)[0];
-  return row ? coerceRules(row.rules) : null;
+  return readSegmentRules(segmentId);
 }
 
 /**
@@ -187,6 +189,9 @@ export async function materialiseRecipients(campaignId: string): Promise<{ total
   const c = await getCampaign(campaignId);
   if (!c) return { total: 0, error: 'Unknown campaign.' };
   const rules = await loadSegmentRules(c.segment_id);
+  if (c.segment_id && isUuid(c.segment_id) && !rules) {
+    return { total: 0, error: 'This campaign is addressed to a segment that no longer exists, so nobody was queued. Choose another segment, or remove it, and queue again.' };
+  }
   try {
     await db.execute(sql`
       INSERT INTO mail_campaign_recipients (campaign_id, contact_id, email)
