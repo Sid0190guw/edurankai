@@ -1,0 +1,435 @@
+---
+// /admin/recruitment/specialisations — POST THE SEVENTEEN HR INTERNSHIP LISTINGS, EIGHT SEATS EACH.
+//
+// The owner asked for the seventeen HR specialisations (templates R01 to R17 in
+// src/lib/hrms/catalogue-seed.ts) to be posted as internship listings where they do not exist, with
+// eight seats each, so that the people hired into them reach their dashboards like every other hire.
+// Which listing is which specialisation is the reviewed mapping HR_SPECIALISATION_LISTINGS in
+// src/lib/recruitment/internship-terms.ts; the listings themselves are role catalogue entries
+// (src/data/intern-catalog.ts and intern-catalog-phase4.ts).
+//
+// THE PAGE SHOWS BEFORE IT WRITES. For each line: the listing as it stands (state, seats and where
+// they come from, positions, mentor line, review criteria, publication blockers), then the exact
+// steps Apply would take, computed by src/lib/recruitment/specialisation-plan.ts with the desk's own
+// engines. Nothing changes until a person with roles.edit names the approver, gives a reason, ticks
+// the confirmation and presses Apply. The plan is fingerprinted: if anything changed between reading
+// it and pressing Apply, nothing is applied and the new plan is shown instead.
+//
+// APPLY (src/lib/recruitment/specialisation-post.ts) runs the lines one at a time and the steps of a
+// line one at a time: create the missing listing as a DRAFT from its catalogue entry; fill the mentor
+// line and the review criteria where the listing has none; set eight approved seats through the
+// desk's resize; show eight positions; then publish, resume or reopen through the desk. Seat and
+// publication changes are written with their line in the vacancy history, exactly as on
+// /admin/recruitment/seats/[id]; every change is in the audit log. A held or archived listing is left
+// for a person, with the reason.
+//
+// THE GATE is the site switch recruitmentPublicationGate, as on the desk: on, a listing that does not
+// pass the publication gate is not made live; off, it goes live and its blockers are written into its
+// history. Internship terms are checked against the specification's week (SPEC_HOURS_PER_WEEK), as
+// the desk checks them.
+//
+// WHO: viewing needs applications.view, like every recruitment page; Apply needs roles.edit, the
+// permission the desk and the role editor ask for. Both through can(). No candidate is shown: seat
+// counts come from offers and the HR register as ids and dates only.
+export const prerender = false;
+// Apply makes up to a few hundred short statements one after another; the handler stops starting new
+// lines after 40 seconds and says which it did not reach.
+export const maxDuration = 60;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { ROLE_CATALOG } from '@/data/role-catalog';
+import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
+import { HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
+import { normTitle } from '@/lib/role-catalog-insert';
+import {
+  specialisationInputs, planSpecialisations, planFingerprint, summarisePlan, LISTING_STATE_LABEL, STEP_LABEL, type PlanLine,
+} from '@/lib/recruitment/specialisation-plan';
+import { readSpecialisationState, applySpecialisationPlan, summariseResults, applyHadProblems, type LineResult, type SpecialisationState } from '@/lib/recruitment/specialisation-post';
+import type { Actor } from '@/lib/recruitment/store';
+
+const PAGE = '/admin/recruitment/specialisations';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!can(user, 'applications.view')) return Astro.redirect('/admin?denied=applications');
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const canEdit = can(user, 'roles.edit');
+const today = civilToday();
+const ctx = { todayIso: today, hoursRequired: SPEC_HOURS_PER_WEEK };
+const actor: Actor = { userId: String(user.id), name: String(user.name || '').trim() || 'Admin user' };
+const gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
+const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
+const clean = (v: unknown, max: number): string => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const KEY = /^R(0[1-9]|1[0-7])$/;
+const TITLE_CHECK = /^R1[3-7]$/;
+const onlyParam = String(Astro.url.searchParams.get('only') || '');
+const only = new Set(onlyParam.split(',').map((s) => s.trim().toUpperCase()).filter((s) => KEY.test(s)));
+const required = SEED_ROWS.filter((s) => KEY.test(s.role_id)).map((s) => ({ key: s.role_id, title: s.role }));
+const scoped = only.size ? required.filter((r) => only.has(r.key)) : required;
+// The dry run's words. No step depends on what the person types, so the plan read here is the plan
+// Apply runs (planFingerprint compares the two).
+const PLACEHOLDER = { approvedBy: 'the approver named at Apply', reason: 'the reason given at Apply' };
+const APPLY_BUDGET_MS = 40_000;
+const planFor = (s: SpecialisationState, words: { approvedBy: string; reason: string }): PlanLine[] =>
+  planSpecialisations(specialisationInputs(scoped, HR_SPECIALISATION_LISTINGS, ROLE_CATALOG, s.reads, normTitle), {
+    ...ctx, gateEnforced, actor: { id: actor.userId, name: actor.name, authorised: true }, approvedBy: words.approvedBy, reason: words.reason,
+  });
+
+let okMsg = '';
+let errorMsg = '';
+let results: LineResult[] = [];
+let state = await readSpecialisationState();
+
+if (Astro.request.method === 'POST') {
+  try {
+    const fd = await Astro.request.formData();
+    const approvedBy = clean(fd.get('approvedBy'), 200);
+    const reason = clean(fd.get('reason'), 1000);
+    const confirmed = String(fd.get('confirm') || '') === 'yes';
+    const chosen = new Set(fd.getAll('line').map((x) => String(x)));
+    const sent = String(fd.get('plan') || '');
+    if (!canEdit) {
+      errorMsg = 'Posting these listings needs the roles.edit permission. Nothing was changed.';
+    } else if (state.writeBlocked) {
+      errorMsg = state.writeBlocked;
+    } else if (!approvedBy) {
+      errorMsg = 'Give the name of whoever approved eight seats a listing. It is kept with every seat change. Nothing was changed.';
+    } else if (reason.length < 5) {
+      errorMsg = 'Give the reason, in a sentence. It is kept with your name on every change. Nothing was changed.';
+    } else if (!confirmed) {
+      errorMsg = 'Tick the box to say you have read the plan. Nothing was changed.';
+    } else if (!chosen.size) {
+      errorMsg = 'Choose at least one line to apply. Nothing was changed.';
+    } else {
+      const lines = planFor(state, { approvedBy, reason });
+      if (planFingerprint(lines) !== sent) {
+        errorMsg = 'The plan changed after you opened this page (somebody changed a listing, a seat was taken, or the publication gate was switched), so nothing was changed. Read the plan below again and press Apply.';
+      } else {
+        const pick = lines.filter((l) => chosen.has(l.key) && l.changes > 0);
+        if (!pick.length) {
+          errorMsg = 'None of the chosen lines has anything to do. Nothing was changed.';
+        } else {
+          results = await applySpecialisationPlan({
+            lines: pick, catalogue: ROLE_CATALOG, actor, authorised: canEdit, approvedBy, reason, gateEnforced, ctx,
+            ipAddress: Astro.clientAddress, deadline: Date.now() + APPLY_BUDGET_MS,
+          });
+          const s = summariseResults(results);
+          const tally = s.done + ' change(s) made and confirmed by the database' + (s.skipped ? ', ' + s.skipped + ' step(s) with nothing to do' : '');
+          if (applyHadProblems(s)) {
+            errorMsg = 'Applied with problems: ' + tally + '; ' + s.failed + ' failed, ' + s.refused + ' refused, ' + s.blocked + ' not attempted because an earlier step did not go as planned, ' + s.notStarted + ' line(s) not started. Each is listed below with its reason; nothing is published on a line with a problem.';
+          } else if (s.done) {
+            okMsg = 'Applied: ' + tally + '. Each step is listed below, and the listings are shown as they are now.';
+          } else {
+            errorMsg = 'Nothing was changed: every chosen step turned out to have nothing to do. See below.';
+          }
+        }
+      }
+    }
+  } catch (e: any) {
+    console.error('[admin/recruitment/specialisations] apply failed:', reasonOf(e));
+    errorMsg = 'Apply stopped with an error, and nothing is reported as done: ' + reasonOf(e).slice(0, 200) + '. The steps already made are in the vacancy history and the audit log; reload to see where things stand.';
+  }
+  // Show what is stored now, not what was asked for.
+  state = await readSpecialisationState();
+}
+
+// ---- view model: every comparison here, never in the markup ------------------------------------
+const lines = state.roles.readable ? planFor(state, PLACEHOLDER) : [];
+const fingerprint = planFingerprint(lines);
+const summary = summarisePlan(lines);
+const seatText = (n: number | null): string => (n == null ? 'None' : String(n));
+const rows = lines.map((l) => {
+  const stepRows = l.steps.map((s) => ({
+    label: STEP_LABEL[s.kind],
+    text: s.text,
+    tone: s.outcome === 'do' ? 'good' : s.outcome === 'refused' ? 'bad' : 'mute',
+    word: s.outcome === 'do' ? 'Apply does this' : s.outcome === 'refused' ? 'Refused' : 'Nothing to do',
+  }));
+  return {
+    key: l.key,
+    specialisation: l.specialisation,
+    slug: l.slug || '',
+    title: l.title || l.slug || '',
+    exists: l.exists,
+    careersHref: l.exists && l.slug ? '/careers/' + l.slug : '',
+    deskHref: l.roleId ? '/admin/recruitment/seats/' + l.roleId : '',
+    editHref: l.roleId ? '/admin/roles/' + l.roleId : '',
+    onlyHref: PAGE + '?only=' + l.key,
+    state: LISTING_STATE_LABEL[l.now.state],
+    stateTone: l.now.state === 'live' ? 'good' : l.now.state === 'missing' ? 'bad' : 'warn',
+    seats: seatText(l.now.seats),
+    seatSource: l.now.seatSource === 'requisition' ? 'approved requisition' : l.now.seatSource === 'role' ? 'set on the role' : '',
+    positions: seatText(l.now.positions),
+    mentor: l.now.mentor ? 'Yes' : 'No',
+    reviews: l.now.reviews ? 'Yes' : 'No',
+    blockers: l.now.blockers,
+    blockerCount: l.now.blockers.length,
+    hasBlockers: l.now.blockers.length > 0,
+    steps: stepRows,
+    changes: l.changes,
+    hasChanges: l.changes > 0,
+    after: LISTING_STATE_LABEL[l.after.state] + ', ' + seatText(l.after.seats) + ' seat(s), ' + seatText(l.after.positions) + ' position(s)',
+    afterBlockers: l.after.blockers.length,
+    hasAfterBlockers: l.after.blockers.length > 0,
+    afterBlockerList: l.after.blockers,
+    // R13 to R17: the operating model asks for these titles to be validated against authorised records
+    // before anything is built on them, so their lines are not ticked for Apply until a person does.
+    needsTitleCheck: TITLE_CHECK.test(l.key) && l.changes > 0,
+  };
+});
+const formOpen = canEdit && !state.writeBlocked && summary.changes > 0;
+const nothingToDo = state.roles.readable && summary.changes === 0;
+const scopedNote = only.size ? 'Showing ' + scoped.map((r) => r.key).join(', ') + ' only.' : '';
+const hasResults = results.length > 0;
+const resultRows = results.flatMap((l) => l.steps.map((s, i) => ({
+  key: i === 0 ? l.key : '',
+  title: i === 0 ? l.title || l.slug || '' : '',
+  step: STEP_LABEL[s.kind],
+  outcome: s.outcome === 'done' ? 'Done' : s.outcome === 'skipped' ? 'Nothing to do' : s.outcome === 'blocked' ? 'Not attempted' : s.outcome === 'refused' ? 'Refused' : s.outcome === 'failed' ? 'Failed' : 'Not started',
+  tone: s.outcome === 'done' ? 'good' : s.outcome === 'failed' || s.outcome === 'refused' ? 'bad' : s.outcome === 'not-started' || s.outcome === 'blocked' ? 'warn' : 'mute',
+  text: s.text,
+  first: i === 0,
+})));
+const tiles = [
+  { label: 'Specialisations shown', value: summary.lines },
+  { label: 'Listings that exist', value: summary.exist },
+  { label: 'Live on the site today', value: summary.live },
+  { label: 'With ' + SEATS_PER_SPECIALISATION + ' approved seats', value: summary.withEightSeats },
+  { label: 'Changes Apply would make', value: summary.changes },
+  { label: 'Lines with a change', value: summary.linesWithChanges },
+  { label: 'Steps refused', value: summary.refused },
+  { label: 'Live after Apply', value: summary.liveAfter },
+];
+const holdersBad = state.roles.readable && !state.holders.readable;
+const joinersBad = state.roles.readable && state.holders.readable && !state.holders.joinersReadable;
+const reqsBad = state.roles.readable && !state.requisitions.readable && !state.requisitions.absent;
+const reqsAbsent = state.roles.readable && state.requisitions.absent;
+const confirmationsBad = state.roles.readable && !state.confirmations.readable && !state.confirmations.tableMissing;
+const eventsBad = state.roles.readable && !state.events.readable && !state.events.tableMissing;
+const blockedNote = state.roles.readable && canEdit && state.writeBlocked ? state.writeBlocked : '';
+---
+<AdminLayout title="HR internship specialisations" activeNav="applications">
+<div class="wrap">
+  <p class="eyebrow"><a href="/admin/recruitment/seats">Seats and publication</a> &middot; HR internship specialisations</p>
+  <h1>HR internship specialisations</h1>
+  <p class="lede">
+    One internship listing for each of the seventeen HR specialisations, {SEATS_PER_SPECIALISATION} seats each. This page shows every
+    listing as it stands and the exact steps Apply would take; nothing is written until a person with the roles.edit permission
+    names the approver, gives a reason and presses Apply. A missing listing is created from the role catalogue as a draft, then
+    its seats are set and it is published through the same rules as each vacancy's desk, with every change in the vacancy history
+    and the audit log. Every one of these internships is unpaid. A person hired into one joins the HR register through the usual
+    hire steps, and because the role's level is Intern, the intern portal is theirs.
+  </p>
+
+  {errorMsg && <div class="flash bad" role="alert">{errorMsg}</div>}
+  {okMsg && <div class="flash good" role="status">{okMsg}</div>}
+
+  {!state.roles.readable && <div class="flash bad" role="alert">The role register could not be read, so nothing on this page is real and nothing can be applied. Reload in a minute; if it persists, the database is unreachable from this deployment.</div>}
+  {holdersBad && <div class="flash bad" role="alert">Offers and joiners could not be read. Seats already held are unknown, so nothing can be applied until they can.</div>}
+  {joinersBad && <div class="flash bad" role="alert">The HR register could not be read, so nobody shows as joined. Nothing can be applied until it can.</div>}
+  {reqsBad && <div class="flash bad" role="alert">Requisitions could not be read, so where each listing's seats come from is unknown. Nothing can be applied until they can.</div>}
+  {reqsAbsent && <div class="flash warn" role="note">There is no requisitions table on this database (Create module tables on /admin/setup makes it), so every listing's seats are the number set on the role.</div>}
+  {state.tablesMissing && <div class="flash warn" role="alert">The confirmations and the vacancy history are not set up on this database yet. Press Create module tables on <a href="/admin/setup">/admin/setup</a>. Until then nothing here can be applied, because no vacancy is changed without its logged reason.</div>}
+  {confirmationsBad && <div class="flash bad" role="alert">The recorded confirmations could not be read, so the publication gate below counts none of them and nothing can be applied.</div>}
+  {eventsBad && <div class="flash bad" role="alert">The vacancy history could not be read, so nothing can be applied.</div>}
+
+  {state.roles.readable && (
+    <section class="tiles" aria-label="Totals">
+      {tiles.map((t) => <div class="tile"><span class="tv">{t.value}</span><span class="tl">{t.label}</span></div>)}
+    </section>
+  )}
+
+  {state.roles.readable && (
+    <p class="note">
+      {gateEnforced
+        ? 'The publication gate is switched on: a listing that does not pass it is not made live, here or on its desk, and the plan says so.'
+        : 'The publication gate is switched off: a listing that does not pass it still goes live, and its blockers are written into its history. The owner switches it on at '}
+      {!gateEnforced && <a href="/admin/feature-flags">/admin/feature-flags</a>}{!gateEnforced && '.'}
+      {' '}Internship terms are checked against {SPEC_HOURS_PER_WEEK} hours a week, the specification's week, exactly as on the desk; the
+      week the careers pages state is an open owner decision, shown on <a href="/admin/recruitment/seats">Seats and publication</a>.
+      The confirmations the gate asks for (the work exists, a supervisor is assigned, the budget is approved, the terms comply, and why
+      an unpaid placement is lawful) are recorded by a person on each listing's desk; this page never records them.
+      {scopedNote && ' ' + scopedNote}{scopedNote && ' '}{scopedNote && <a href={PAGE}>Show all seventeen</a>}{scopedNote && '.'}
+    </p>
+  )}
+
+  {hasResults && (
+    <section class="block">
+      <h2>What Apply did</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Template</th><th>Listing</th><th>Step</th><th>Outcome</th><th>What happened</th></tr></thead>
+          <tbody>
+            {resultRows.map((r) => (
+              <tr class={r.first ? 'first' : ''}>
+                <td class="mono">{r.key}</td>
+                <td>{r.title}</td>
+                <td>{r.step}</td>
+                <td><span class={'pill ' + r.tone}>{r.outcome}</span></td>
+                <td>{r.text}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
+
+  {state.roles.readable && (
+    <section class="block">
+      <h2>The listings as they stand</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Template</th><th>Specialisation</th><th>Listing</th><th>State</th><th>Seats</th><th>Positions</th><th>Mentor line</th><th>How judged</th><th>Blockers</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr>
+                <td class="mono"><a href={r.onlyHref}>{r.key}</a></td>
+                <td>{r.specialisation}</td>
+                <td>
+                  {r.careersHref ? <a href={r.careersHref}>{r.title}</a> : <span>{r.title}</span>}
+                  {r.slug && <span class="rm mono">{r.slug}</span>}
+                </td>
+                <td><span class={'pill ' + r.stateTone}>{r.state}</span></td>
+                <td class="mono">{r.seats}{r.seatSource && <span class="src"> ({r.seatSource})</span>}</td>
+                <td class="mono">{r.positions}</td>
+                <td>{r.mentor}</td>
+                <td>{r.reviews}</td>
+                <td>
+                  {r.hasBlockers && (
+                    <details>
+                      <summary>{r.blockerCount}</summary>
+                      <ul class="todo">{r.blockers.map((b) => <li>{b}</li>)}</ul>
+                    </details>
+                  )}
+                  {!r.hasBlockers && r.exists && <span class="muted">None</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )}
+
+  {state.roles.readable && (
+    <section class="block">
+      <h2>The plan: what Apply would do</h2>
+      {nothingToDo && <p class="ok">Nothing to do: every listing shown is as far as this page can take it. What remains on any line, it says.</p>}
+      {!canEdit && <p class="sub">You can read the plan; applying it needs the roles.edit permission.</p>}
+      {blockedNote && <p class="flash warn">{blockedNote}</p>}
+      {rows.map((r) => (
+        <article class={'line' + (r.hasChanges ? ' todo-line' : '')}>
+          <div class="lh">
+            <div>
+              <strong class="lt">{r.key} &middot; {r.specialisation}</strong>
+              <span class="rm">{r.title}{r.slug && ' (' + r.slug + ')'}</span>
+            </div>
+            <div class="rs">
+              {formOpen && r.hasChanges && (
+                <label class="pick"><input type="checkbox" name="line" value={r.key} form="apply-plan" checked={!r.needsTitleCheck} /> Apply this line</label>
+              )}
+              {r.deskHref && <a href={r.deskHref}>Desk</a>}
+              {r.editHref && <a href={r.editHref}>Edit the role</a>}
+            </div>
+          </div>
+          {r.needsTitleCheck && (
+            <p class="flash warn" role="note">
+              Check the title first. The titles for R13 to R17 are proposals in the HR operating model: confirm this one against your
+              authorised role records before you tick the line. Publishing a listing appoints nobody.
+            </p>
+          )}
+          <ol class="steps">
+            {r.steps.map((s) => (
+              <li>
+                <span class={'pill ' + s.tone}>{s.word}</span>
+                <strong class="sl">{s.label}.</strong>
+                <span class="st">{s.text}</span>
+              </li>
+            ))}
+          </ol>
+          <p class="after">After Apply: {r.after}.{r.hasAfterBlockers && ' Publication blockers that remain: ' + r.afterBlockers + '.'}</p>
+          {r.hasAfterBlockers && (
+            <details>
+              <summary>What remains for a person</summary>
+              <ul class="todo">{r.afterBlockerList.map((b) => <li>{b}</li>)}</ul>
+            </details>
+          )}
+        </article>
+      ))}
+    </section>
+  )}
+
+  {formOpen && (
+    <section class="block">
+      <h2>Apply the plan</h2>
+      <form method="POST" id="apply-plan" class="act" onsubmit="return confirm('Apply the plan to the chosen lines? Listings are created, given eight seats and published as shown above.');">
+        <input type="hidden" name="plan" value={fingerprint} />
+        <label>Approved by (the name of whoever approved {SEATS_PER_SPECIALISATION} seats a listing)
+          <input type="text" name="approvedBy" required maxlength="200" autocomplete="off" />
+        </label>
+        <label>Reason (kept with your name on every change)
+          <input type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" />
+        </label>
+        <label class="pick"><input type="checkbox" name="confirm" value="yes" required /> I have read the plan above. Apply it to the lines ticked there.</label>
+        <button type="submit">Apply the plan</button>
+        <p class="sub">The lines run one at a time and each step is checked as it is made. If the plan changed since this page was opened, nothing is applied and the new plan is shown.</p>
+      </form>
+    </section>
+  )}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  .eyebrow a { color: inherit; text-decoration: none; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 8px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 90ch; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 0 0 12px; }
+  .tile { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+  .tv { font-size: 20px; font-weight: 700; color: var(--o-hi); font-family: var(--o-font-mono); }
+  .tl { font-size: 11.5px; color: var(--o-soft); line-height: 1.35; }
+  .note { font-size: 12.5px; color: var(--o-mid); line-height: 1.6; margin: 0 0 16px; max-width: 95ch; }
+  .block { margin: 0 0 18px; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .ok { font-size: 12.5px; color: var(--o-good); margin: 0 0 10px; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  tr.first td { border-top: 1px solid var(--o-stroke); }
+  .mono { font-family: var(--o-font-mono); }
+  .src { font-family: inherit; font-size: 11px; color: var(--o-low); }
+  .muted { color: var(--o-low); }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.good { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .pill.mute { color: var(--o-low); }
+  details summary { cursor: pointer; font-size: 12px; color: var(--o-soft); }
+  .todo { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--o-mid); line-height: 1.5; }
+  .line { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; }
+  .line.todo-line { border-color: var(--o-accent); }
+  .lh { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+  .lt { font-size: 14px; color: var(--o-hi); }
+  .rs { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; font-size: 12.5px; }
+  .steps { margin: 8px 0 4px; padding-left: 20px; display: grid; gap: 6px; font-size: 12.5px; color: var(--o-mid); line-height: 1.5; }
+  .sl { color: var(--o-hi); margin: 0 4px 0 6px; font-weight: 600; }
+  .after { font-size: 12px; color: var(--o-soft); margin: 6px 0 2px; }
+  .pick { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--o-hi); cursor: pointer; }
+  .act { display: grid; gap: 8px; max-width: 640px; font-size: 12.5px; color: var(--o-hi); }
+  .act label { display: grid; gap: 3px; font-size: 12px; color: var(--o-soft); }
+  .act label.pick { display: inline-flex; color: var(--o-hi); }
+  .act input[type='text'] { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  .act button { justify-self: start; background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+</style>
+</AdminLayout>
