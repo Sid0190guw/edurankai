@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-25.
+Last updated: 2026-12-26.
 
 ## Where things stand
 
@@ -28,6 +28,13 @@ Last updated: 2026-12-25.
   `src/lib/hrms/hr-workbench.ts`, `/portal/employee/workbench`). The HR desk can mark a checked joiner
   complete. The role editor shows what a position opens. **Create module tables** now adds the `hr_staff`
   label.
+
+- Leads and access from the portal (this pull request): an applied conversion on the promotions
+  register ends an internship everywhere access is decided (`src/lib/auth/intern-conversion.ts`); the
+  `hr_lead` role gives and takes back the HR desk at `/portal/hr/access`
+  (`src/lib/workforce/desk-access.ts`); the `ops_coordinator` role records department heads and reporting
+  lines at `/portal/organization/assign` (`src/lib/workforce/org-desk.ts`). Both roles reach nobody until
+  the owner presses **Create module tables** and gives them on `/admin/users`.
 
 ## How to resume
 

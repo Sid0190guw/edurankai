@@ -261,3 +261,24 @@ No change to access. Follows the sign-in fix: the ID card, the ID check, clock-i
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A real camera on the live site: each page needs a signed-in account (and for some, a face on file or an interview session) and a device camera. |
+
+## Leads and access from the portal
+
+Three changes the owner asked for on 2026-12-26. All three change effective access, so the pull request waits for the owner's approval before it is merged.
+
+| Check | Result |
+|---|---|
+| `src/lib/auth/intern-signals.test.ts` | 28 tests pass. An applied conversion to Full-time, Part-time or Contract ends the internship only when the record's own title and type no longer say intern; the register calling somebody an intern still wins; a reviewed "permanent" does not outrank an intern-level hire; a failed conversion read leaves the person an intern. The conversion read takes the latest applied change per record and answers null on a missing table or column. Converted people stay on their new lead's lists after the internship term ends. Every module that hands the rule a hired role also asks for the conversion, the two new desks included (the test fails on a new one that does not). |
+| `src/lib/workforce/desk-access-rule.test.ts`, `src/lib/workforce/desk-access.test.ts` | 39 tests pass. The HR lead's give and take-back decisions in order, with every unanswered read refusing; the give is one statement that moves only `applicant` to `hr_staff`, records the lead's grant with its reason and audits it, asking the record, department and account again inside the write; nothing is read for a reader without `hr_desk.grant`; refusals outside the two departments, for an internship, for the lead's own account and over another role; a take-back only of a register grant while the account reads `hr_staff`; the page runs the gate before any read or change, posts exactly two actions with a reason each and shows no address; no `/api` route asks for `hr_desk.grant`. |
+| `src/lib/workforce/org-desk-rule.test.ts`, `src/lib/workforce/org-desk.test.ts` | 53 tests pass. `ops_coordinator` holds exactly `org.assign`, which only it and `super_admin` hold, with no console. Every refusal in order: the coordinator's own line, a headship they hold, a line that runs to them, making themselves a head or a manager; any change for, onto or off a console account, by the graph or the older field; an internship as a head or a manager (an internship may be given a manager, a converted graduate may be one); no sign-in or a switched-off one; a loop, and a loop check that did not answer; no reason; any read that failed. Allowed changes reach the console's writer with the department or person, the manager or head, the coordinator and the note `Operations desk (/portal/organization/assign): ` plus the reason, and nothing on the desk writes a record itself. The lists mark who cannot be chosen and why, read conversions once for the whole list, fall back without the graph or the older field, and say a failed read. No refusal or note names the console. The page runs the gate before any read or change, posts exactly `head` and `line` with a reason each, shows no address, offers no choice the change would refuse, and is linked from `/portal/organization` and the drawer only for `org.assign`; no `/api` route asks for it. |
+| `desk-role-grant`, `desk-role-rule`, `portal-person`, `bootstrap-modules`, `navigation-groups`, `hr-desk`, `people-under` tests | 116 tests pass with the new roles, the register's new columns and the shared form-origin check. |
+| Built server, run offline (no database settings, from an empty directory) | Anonymous GET of `/portal/organization/assign`, `/portal/hr/access` and `/portal/organization`, and an anonymous POST to `/portal/organization/assign` with and without a cross-site header, each answer 302 to `/portal/login` with the page as `next`. |
+| Astro check | 79 errors in the same 13 files as before, none in the files this change touches. |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 331 files, 7,179 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A signed-in HR lead giving the desk, or a signed-in Operations coordinator recording a line, on the live site: nobody holds either role until the owner presses Create module tables and gives them on `/admin/users`. A graduate's gates opening needs their conversion applied on `/admin/hr/promotions`. Anonymous requests are checked live after deploy. |
+

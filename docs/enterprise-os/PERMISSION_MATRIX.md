@@ -4,8 +4,11 @@
 
 | Layer | Where | What it decides |
 |---|---|---|
-| Admin pages | `src/middleware.ts` | `/admin/*` needs an admin-capable role, then a VIEW of the section mapped to the path by longest prefix. A role without the console is sent to its own workspace: the three AquinTutor scopes to their panels, `hr_staff` to `/portal` (`adminBounceFor()` in `src/lib/workforce/landing.ts`). |
+| Admin pages | `src/middleware.ts` | `/admin/*` needs an admin-capable role, then a VIEW of the section mapped to the path by longest prefix. A role without the console is sent to its own workspace: the three AquinTutor scopes to their panels, `hr_staff`, `hr_lead` and `ops_coordinator` to `/portal` (`adminBounceFor()` and `PORTAL_WORKSPACE_ROLES` in `src/lib/workforce/landing.ts`). |
 | HR desk | `requireHrDesk()` in `src/lib/workforce/hr-desk.ts` | `/portal/hr/*` needs `employee.manage` in the compiled matrix, and refuses an internship record, a closed record, an ambiguous record or a lookup that did not answer. |
+| Desk access | `requireDeskAccess()` in `src/lib/workforce/desk-access.ts` | `/portal/hr/access` needs the HR desk gate above and then `hr_desk.grant` (held by `hr_lead` and `super_admin`). |
+| Operations desk | `requireOrgDesk()` in `src/lib/workforce/org-desk.ts` | `/portal/organization/assign` needs `org.assign` (held by `ops_coordinator` and `super_admin`), and refuses an internship record, a closed record, an ambiguous record or a lookup that did not answer. Somebody with no employee record (the founder) is admitted on the capability. |
+| Who is an intern | `resolveIsIntern()` in `src/lib/auth/intern-signals.ts` | One rule for every gate that refuses an internship. In order: the classification register saying intern; an applied conversion on `/admin/hr/promotions` (employment type Full-time, Part-time or Contract) with a title and type that no longer say intern, which ends the internship; the role the person was hired into; a reviewed classification; the record's own text. |
 | HR workbench | `requireHrWorkbench()` in `src/lib/workforce/hr-workbench-gate.ts`, deciding with `decideWorkbench()` in `src/lib/workforce/position-access.ts` | `/portal/employee/workbench` opens for an open employee record in People & Talent (by the role it was hired into, or by its own department) once onboarding is complete, and for an `employee.manage` holder whose record is not an internship. Worked out on every request from the record as it stands; nothing is stored, so a closed record or an onboarding moved back closes it on the next page load. |
 | Section checks | `canAccessSection()` in `src/lib/auth/permissions.ts` | View, edit or delete on a section; built-in roles and custom roles. |
 | Named permissions | `can()` and the registry's `hasPermission()` | A specific capability such as `mail.manage`. |
@@ -37,6 +40,8 @@ copied here.
 | `/portal/offer/[token]`, read by the HR desk | The candidate (owner) as before; staff with the console's `offers` section as before; and now `deskMayReadOffer()`: the desk opens for them, `offers.edit`, the application at the offer stage, not their own | Read only, as for any staff viewer: the sign and decline forms are not shown and the page's POST runs for the owner alone. Lets the desk read the letter it writes, a draft included, so nothing is issued unseen. |
 | `/admin/applications/[id]/offer-letter` | Unchanged: the console's door, and `offers.edit` for every action | Its handler moved to `src/lib/hr/offer-actions.ts` so the desk runs the same code. Two behaviour changes for everybody: each finished action now writes an audit row (`offer.extended`, `offer.letter.issued`, `offer.letter.draft_saved`, `offer.letter.withdrawn`, with the surface it came from), and a hand-built POST can no longer save a sent or signed letter back to a draft. |
 | `/admin/roles/[id]`, What the person hired into this role gets | The page's existing gate, unchanged (a read-only card) | The permission preview the directive asks for in section 8: what the platform opens for the eventual holder of the position, and when, and what the position never opens. Grants nothing. |
+| `/portal/hr/access` | `requireDeskAccess()` on every request; each give or take-back runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Who holds the HR desk and how they came to hold it (at onboarding, by a lead, or set by the owner), and the HR lead giving or taking back the desk: `hr_staff` and nothing else, for open records in People & Talent (`people`) or the Founder's & Executive Office (`executive-office`) that are not internships and whose sign-in holds `applicant`, never the lead's own, each with a written reason of at least 15 characters. The role change, the grant row and the audit row (`user.role_change`) are one statement that asks every condition again. A take-back reaches only a desk the register gave, and only while the account still reads `hr_staff`. A desk the owner moved off by hand is not given again from here. Shows names, titles and departments; never an address. |
+| `/portal/organization/assign` | `requireOrgDesk()` on every request; each change runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Records who heads a department and who reports to whom through `setDepartmentHead()` and `setReportingLine()` in `src/lib/org-assignment.ts`, the writer the console uses, with the reason on the graph edge and in the audit row (`org.department_head.set` or `.cleared`, `org.reporting_line.set` or `.cleared`). Refuses: anything about the coordinator themselves (their own line, making themselves a head or a manager, a headship they hold, a line that runs to them); any change for, onto or off an account that opens the admin console; an internship as a head or a manager (an internship may be given a manager); a reporting loop at any depth; a change without a reason; and any read that did not answer. Shows every open record's name, employee code, title, department and manager. Never an address, pay or leave, and never says who holds the console. |
 
 ## The `hr_staff` role
 
@@ -82,6 +87,43 @@ them. Course audience and pricing treat `hr_staff` as they treat every other hir
 candidate's name and email), posting a course announcement (`/api/discuss/thread`) and the ID-card face
 check button (its endpoint already refused). All three now refuse `hr_staff`; the ten older roles keep
 what they had.
+
+## The `hr_lead` role
+
+The HR lead on the portal (the owner's decision of 2026-12-26). It holds what `hr_staff` holds
+(`employee.manage`, `leave.approve`, `roles.edit`, `offers.edit`) plus `hr_desk.grant`, and nothing else:
+no `admin.access`, no `users.edit`, no `access.manage`. `hr_desk.grant` opens `/portal/hr/access`, its tab
+on the desk and its tile on `/portal/hr`, and nothing else: no `/api` route asks for it (a test lists
+them).
+
+It is the owner's bounded exception to Spec 35, which keeps access administration with `super_admin`:
+one role (`hr_staff`), two departments, never the lead's own account, never an internship, never over an
+account that holds any role but `applicant`, always with a written reason, on a register the owner reads
+(`hr_desk_role_grants`, which gains `grant_source`, `grant_reason` and `revoke_surface`). A lead cannot
+make another lead: `hr_lead` is set only on `/admin/users`. A desk given by a lead is kept while the
+record stays open, not an internship, and in one of the two departments, and is taken back by the same
+recheck as an onboarding grant. Leave decided by a lead is recorded under its own `hr_lead` label.
+
+The label comes from **Create module tables** (module `hr-staff-role`, which now adds `hr_staff`,
+`hr_lead` and `ops_coordinator` and reads `pg_enum` afterwards) or `db/portal-roles.sql`. Block 1 of
+`db/portal-roles-rollback.sql` moves every `hr_lead` back to `hr_staff`.
+
+## The `ops_coordinator` role
+
+Operations coordinators on the portal (the owner's decision of 2026-12-26). It holds `org.assign` and
+nothing else: no `admin.access`, no `employee.manage` (so no HR desk and no employee records), no
+`leave.approve`. `org.assign` opens `/portal/organization/assign`, its drawer entry and the link on
+`/portal/organization`, and nothing else; no `/api` route asks for it (a test lists them). The role reaches
+the portal as `hr_staff` does: `/admin` sends it to `/portal`, and the person keeps their own portal pages.
+
+What a recorded line or headship gives, because that is what the coordinator decides: the person named as
+somebody's manager decides that person's leave, reads their daily reports and the manager reports built on
+the line, assigns them tasks, and reviews an internship's completion and its recommendation letter; a
+recorded head gets their department on the lead page and in task assignment. `/portal/team` still asks the
+`department_head` role, which the coordinator cannot give.
+
+Same label sources as `hr_lead`. Block 2 of `db/portal-roles-rollback.sql` moves every `ops_coordinator`
+back to `applicant`; the heads and lines they recorded stay, each in the audit log with its reason.
 
 ## What a position opens, and when
 
@@ -154,3 +196,44 @@ its temporary password is shown only in the console, as before, and never on the
 it with "Forgot password", which the covering message tells them to do); and a desk user sees the pay line
 the candidate will be offered.
 
+### Access change: an applied conversion ends the internship (2026-12-26)
+
+**Current:** `resolveIsIntern()` read the role somebody was hired into before anything that could end an
+internship, and the hired role never changes, so somebody who graduated into a new role stayed an intern
+everywhere: the HR desk and its automatic grant refused them, a lead appointment refused them, and once the
+internship term ended they were taken off their new lead's lists and task assignment refused them.
+**Proposed (built):** an applied designation change on `/admin/hr/promotions` that sets the employment type
+to Full-time, Part-time or Contract ends the internship, provided the record's own title and type no longer
+say intern. The register calling somebody an intern still wins. Every reader that hands the rule a hired
+role asks for the conversion (the workspace gate, the intern guard, the desk grant, `/admin/hr/portals`,
+both new desks), and a read that fails leaves the person an intern. **Affected:** from deploy, everybody
+with such an applied conversion on record; from then on, each graduate once HR applies their conversion.
+They are treated as the role they now hold wherever an internship is refused: the HR desk and its grant
+for People & Talent, the lead pages, task assignment and the team lists. **Business impact:** graduates
+work in their new role without the owner overriding each gate, and only a deliberate, approved act ends an
+internship.
+
+### Access change: the HR lead gives the HR desk (2026-12-26)
+
+**Current:** only the owner gives `hr_staff` by hand on `/admin/users`, or it is given automatically when
+onboarding finishes for a People & Talent record that is not an internship; nobody can give it to the
+Founder's & Executive Office. **Proposed (built):** the new `hr_lead` role, given only by the owner, holds
+the HR desk and `/portal/hr/access`, where the lead gives and takes back `hr_staff` as described above.
+**Affected:** whoever the owner makes HR lead (nobody until then); open, non-intern records in People &
+Talent and the Founder's & Executive Office whose sign-in holds `applicant`, who can be given the desk and
+with it every record on the register, leave decisions, postings and offer letters. **Business impact:**
+the talent acquisition lead staffs the HR and executive desks without waiting on the owner, inside one
+role and two departments, with a reason on every change. This is the owner's bounded exception to Spec 35.
+
+### Access change: Operations coordinators assign leads (2026-12-26)
+
+**Current:** department heads and reporting lines are recorded only on the admin console, by holders of
+`employee.manage` with the console. **Proposed (built):** the new `ops_coordinator` role, given only by the
+owner, records them on `/portal/organization/assign` through the console's own writer, under the refusals
+described above. **Affected:** whoever the owner makes Operations coordinator (nobody until then), who also
+gains a read of every open record's name, employee code, title, department and manager; every open record
+that is not a console account and does not report to one, whose head or manager they can change, and the
+people they name, who gain what a line or headship gives (leave decisions, daily reports, manager reports,
+tasks, internship completion reviews, the lead page). **Business impact:** Operations keeps the
+organisation's lines current without the console, every change carries a reason and a name in the audit
+log, and nothing about the coordinator's own position or a console account can be changed from there.

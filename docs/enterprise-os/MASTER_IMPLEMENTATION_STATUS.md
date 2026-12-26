@@ -3,15 +3,15 @@
 States: **Done** (verified live or by a named test), **Partial** (some parts verified, the rest listed
 in REMAINING_WORK.md), **Not started**, **Owner** (waits on a decision only the owner can make).
 
-Last updated: 2026-12-25.
+Last updated: 2026-12-26.
 
 | Phase | Scope | State | Evidence |
 |---|---|---|---|
 | 0 | Finish earlier authorised work | Done | Pull requests #58, #59, #60 and #61 merged; #1 closed after its useful part was integrated in #59. One local SAMARTH rewrite is held because it conflicts with live content and owner rules (Owner). |
 | 1 | Audit of the existing system | Partial | Seven audits, kept outside the repository because they name open defects. Public summary: `docs/audit-2026-12-04-market-readiness.md`. |
 | 2 | Universal role and capability framework | Partial | `src/lib/hrms/catalogue.ts`: 22 proposed role templates with skills, duties and request-only features, and an access diff in which a duty never grants access. Shown at `/admin/hr/operating-model`. Not yet stored in the database. Enforcement stays with `src/lib/auth/permissions.ts` and `registry.ts`. |
-| 3 | Organisational hierarchy and authority | Partial | Existing organisation graph with effective dates (`src/lib/org-graph.ts`). Authority types are not yet modelled. |
-| 4 | People and Culture workspaces | Partial | The HR desk in the portal (`/portal/hr`): register, working record, today's attendance and what is coming due, banded at 90/60/30/15/7/1 days, with leave decided on `/portal/approvals`. Opened by `employee.manage`; the new `hr_staff` role holds it without the admin console. Tests: `src/lib/workforce/hr-desk.test.ts`. The role templates R01 to R17 are still proposals; titles R13 to R17 need an authorised record before use. |
+| 3 | Organisational hierarchy and authority | Partial | Existing organisation graph with effective dates (`src/lib/org-graph.ts`). Operations coordinators (`ops_coordinator`, `org.assign`) record department heads and reporting lines from `/portal/organization/assign` through the console's writer, with refusals in `src/lib/workforce/org-desk-rule.ts`. Tests: `org-desk-rule.test.ts`, `org-desk.test.ts`. Authority types are not yet modelled. |
+| 4 | People and Culture workspaces | Partial | The HR desk in the portal (`/portal/hr`): register, working record, today's attendance and what is coming due, banded at 90/60/30/15/7/1 days, with leave decided on `/portal/approvals`. Opened by `employee.manage`; the new `hr_staff` role holds it without the admin console. The HR lead (`hr_lead`, `hr_desk.grant`) gives and takes back the desk at `/portal/hr/access`. An applied conversion on `/admin/hr/promotions` ends an internship (`src/lib/auth/intern-signals.ts`). Tests: `src/lib/workforce/hr-desk.test.ts`, `desk-access-rule.test.ts`, `desk-access.test.ts`, `src/lib/auth/intern-signals.test.ts`. The role templates R01 to R17 are still proposals; titles R13 to R17 need an authorised record before use. |
 | 5 | Supervisory workspaces | Partial | Engagement portals and people-under scoping (`src/lib/workforce/`). |
 | 6 | Consent-based availability | Partial | A candidate's availability in their own words, totals validated, and separate unticked versioned acknowledgements (`src/lib/recruitment/availability.ts`, `acknowledgements.ts`; tools at `/admin/recruitment/tools`). Not yet stored. |
 | 7 | Task fields and independent timestamps | Partial | `src/lib/hrms/time.ts` separates waiting from in-shift response and merges overlaps. Not yet wired to task records. |
