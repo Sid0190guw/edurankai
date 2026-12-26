@@ -43,7 +43,8 @@ import { holdsCapability, leadsDepartment } from '@/lib/auth/capability';
 // idEq() is the index-usable form of `column = id`. It replaces the `column::text = $1` casts that
 // used to be written here by hand — see the note on employeeFilter() for what those cost.
 import { idEq } from '@/lib/workforce/scale';
-import { resolveIsIntern } from '@/lib/auth/intern-signals';
+import { resolveIsIntern, needsConversionSignal, type InternSignals } from '@/lib/auth/intern-signals';
+import { readConversion } from '@/lib/auth/intern-conversion';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared before everything that
 // uses it: `const` is not hoisted, and a handler reaching a later declaration has taken pages down
@@ -400,11 +401,18 @@ async function lookupWorkspaceUncached(user: WorkspaceUser): Promise<WorkspaceLo
   // carries. What is new is that two structured values are asked first.
   const employmentType = asText(row.employment_type);
   const designation = asText(row.designation);
-  const isIntern = resolveIsIntern({
+  const signals: InternSignals = {
     ...(await internSignals(String(row.id))),
     employmentType,
     designation,
-  });
+  };
+  // A CONVERSION OUT OF THE INTERNSHIP, read only when it could change the answer: an intern-level
+  // hire whose own record no longer names an internship. See arm 2 of resolveIsIntern(). A read that
+  // does not answer is null, which leaves them an intern exactly as before.
+  if (needsConversionSignal(signals)) {
+    signals.convertedToEmploymentType = await readConversion(String(row.id));
+  }
+  const isIntern = resolveIsIntern(signals);
 
   // Deactivation writes both flags (src/pages/admin/hr/employees/index.astro:67), so both are
   // checked. Anything other than an explicit 'inactive' counts as working, so a value like

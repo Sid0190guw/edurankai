@@ -16,7 +16,13 @@ export const userRoleEnum = pgEnum('user_role', [
   // HR staff who work from the portal and hold no admin console. The DATABASE value is added by hand
   // with db/hr-staff-role.sql; until it is, no account can be given this role and nothing changes.
   // What it may do is PERMS_BY_ROLE.hr_staff in src/lib/auth/permissions.ts and nothing else.
-  'hr_staff'
+  'hr_staff',
+  // The HR lead on the portal: the HR desk plus giving it to others (PERMS_BY_ROLE.hr_lead). The
+  // DATABASE label comes from "Create module tables" (src/lib/auth/role-labels.ts) or db/portal-roles.sql.
+  'hr_lead',
+  // The Operations coordinator on the portal: department heads and reporting lines, from
+  // /portal/organization/assign (PERMS_BY_ROLE.ops_coordinator). Label from the same two places.
+  'ops_coordinator'
 ]);
 
 export const levelEnum = pgEnum('role_level', [

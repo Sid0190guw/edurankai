@@ -795,6 +795,18 @@ export const BUILTIN_PERMISSIONS: Record<Permission, PermissionMeta> = {
     description: 'See which upstream inputs produced each professional dimension and the arithmetic that combined them - the explainability record and the fingerprint that links an interpretation back to the input it came from. SENSITIVE, and deliberately the narrowest of the three: this is the internal computation detail, and a role without this key does not merely get a screen that declines to render it - the fields are absent from the object that role receives. It is the key that makes an interpretation auditable, so a grant of it must be provably on the record.',
     sensitive: true,
   },
+  'hr_desk.grant': {
+    label: 'Give the HR desk from the portal',
+    group: 'Access',
+    description: 'Give and take back the HR desk (the hr_staff role, and nothing else) on /portal/hr/access, for open records in People & Talent and the Founder\'s & Executive Office that are not internships, never the holder\'s own, each with a written reason kept on the grant register and in the audit log. The owner\'s bounded exception to keeping access administration with super_admin: it reads and changes who else can do what, so a grant of it must be provably on the record.',
+    sensitive: true,
+  },
+  'org.assign': {
+    label: 'Assign department heads and reporting lines from the portal',
+    group: 'People',
+    description: 'Record who heads a department and who reports to whom on /portal/organization/assign, through the same writer the console uses, each change with a written reason in the audit log. Never for the holder themselves, never for or onto an account that opens the admin console, never an internship as a head or a manager, and never a reporting loop. A head or a manager decides leave and assigns work, so this changes who can act for whom and a grant of it must be provably on the record.',
+    sensitive: true,
+  },
 };
 
 /** Every built-in permission key, at runtime. Derived — it cannot drift from the union. */

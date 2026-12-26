@@ -163,6 +163,15 @@ describe('grantDeskRoleOnCompletion', () => {
     expect((await grant()).outcome).toBe('taken-back');
   });
 
+  it('does not undo it once that grant has closed, by the register\'s mark', async () => {
+    qualifyingWorld();
+    world.routes.unshift({ match: /SELECT EXISTS \( SELECT 1 FROM hr_desk_role_grants/, answer: [{ open: false, last_revoke_surface: '/admin/users' }] });
+    expect((await grant()).outcome).toBe('taken-back');
+    // Any other surface on a closed row (a recheck, the daily check) is no decision about the desk.
+    world.routes.unshift({ match: /SELECT EXISTS \( SELECT 1 FROM hr_desk_role_grants/, answer: [{ open: false, last_revoke_surface: 'daily check' }] });
+    expect((await grant()).outcome).toBe('granted');
+  });
+
   it('is never given by the person it is for', async () => {
     qualifyingWorld();
     const r = await grantDeskRoleOnCompletion({ employeeId: REC, actorUserId: PERSON, inHrDepartment: true });
@@ -190,7 +199,7 @@ describe('recheckDeskGrant', () => {
   });
 
   it('ends the grant at once for a caller that just closed the record, without reading it back', async () => {
-    route(/SELECT 1 AS hit FROM hr_desk_role_grants/, [{ hit: 1 }]);
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
     route(/^WITH ended AS/, [{ ended: 1, returned: 1, user_id: PERSON }]);
     const r = await recheckDeskGrant(REC, { actorUserId: HR_ADMIN, closed: true, reason: 'relieved', surface: 'test' });
     expect(r).toMatchObject({ hadGrant: true, verdict: 'record-closed', ended: 1, returned: 1 });
@@ -203,10 +212,35 @@ describe('recheckDeskGrant', () => {
     expect(end.params).toContain('relieved');
     expect(world.audits[0]).toMatchObject({ action: 'user.role_change', entityId: PERSON });
     expect(world.audits[0].diff).toMatchObject({ role: 'applicant', from: 'hr_staff', automatic: 'hr-desk-grant-ended' });
+    // A row that ends to find the role already moved off hr_staff is marked as taken back by hand,
+    // judged on the role as it was before this statement moved anything.
+    expect(end.text).toContain("revoke_surface = CASE WHEN EXISTS (SELECT 1 FROM users h WHERE h.id = g.user_id AND h.role::text = 'hr_staff') THEN NULL ELSE $");
+    expect(end.params).toContain('/admin/users');
+  });
+
+  it('marks a grant that ended after the role was moved by hand, and says so in the audit row', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
+    route(/^WITH ended AS/, [{ ended: 1, returned: 0, by_hand: 1, user_id: PERSON }]);
+    const r = await recheckDeskGrant(REC, { actorUserId: HR_ADMIN, closed: true, reason: 'relieved', surface: 'test' });
+    expect(r).toMatchObject({ ended: 1, returned: 0 });
+    expect(world.audits[0]).toMatchObject({ action: 'hr.desk_grant.ended' });
+    expect(world.audits[0].diff).toMatchObject({ roleMoved: false, takenBackByHand: true });
+  });
+
+  it('ends a grant on a register made before revoke_surface existed, without the mark', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
+    route(/^WITH ended AS.*revoke_surface = CASE/, { code: '42703', message: 'column "revoke_surface" of relation "hr_desk_role_grants" does not exist' });
+    route(/^WITH ended AS/, [{ ended: 1, returned: 1, by_hand: 0, user_id: PERSON }]);
+    const r = await recheckDeskGrant(REC, { closed: true });
+    expect(r).toMatchObject({ ended: 1, returned: 1, error: null });
+    const runs = world.queries.filter((q) => q.text.startsWith('WITH ended AS'));
+    expect(runs).toHaveLength(2);
+    expect(runs[1].text).not.toContain('revoke_surface = CASE');
+    expect(runs[1].text).toContain('NULL::text AS revoke_surface');
   });
 
   it('ends a grant whose record left People & Talent, with that reason', async () => {
-    route(/SELECT 1 AS hit FROM hr_desk_role_grants/, [{ hit: 1 }]);
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
     route(/SELECT is_active, employment_status/, [{ is_active: true, employment_status: 'active', user_id: PERSON }]);
     route(/^WITH ended AS/, [{ ended: 1, returned: 1, user_id: PERSON }]);
     world.inHr = false;
@@ -217,7 +251,7 @@ describe('recheckDeskGrant', () => {
   });
 
   it('keeps a grant whose record still qualifies, and one whose record could not be read', async () => {
-    route(/SELECT 1 AS hit FROM hr_desk_role_grants/, [{ hit: 1 }]);
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
     route(/SELECT is_active, employment_status/, [{ is_active: true, employment_status: 'active', user_id: PERSON, employment_type: 'full_time', designation: 'People Partner' }]);
     route(/SELECT e\.classification/, [{ classification: null, classification_reviewed_at: null, seniority: 'mid' }]);
     expect((await recheckDeskGrant(REC)).verdict).toBe('keeps');
@@ -226,8 +260,35 @@ describe('recheckDeskGrant', () => {
     expect(world.queries.some((q) => q.text.startsWith('WITH ended AS'))).toBe(false);
   });
 
-  it('never throws when ending fails; the error is in the result for the daily check', async () => {
+  it('reads a register made before grant_source existed as automatic grants only', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, { code: '42703', message: 'column "grant_source" does not exist' });
     route(/SELECT 1 AS hit FROM hr_desk_role_grants/, [{ hit: 1 }]);
+    route(/SELECT is_active, employment_status/, [{ is_active: true, employment_status: 'active', user_id: PERSON }]);
+    route(/^WITH ended AS/, [{ ended: 1, returned: 1, user_id: PERSON }]);
+    world.inHr = false;
+    const r = await recheckDeskGrant(REC);
+    expect(r.verdict).toBe('left-hr');
+  });
+
+  it('keeps a lead\'s grant by the record\'s own department: the executive office stays, anywhere else ends it', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'lead' }]);
+    route(/SELECT is_active, employment_status/, [{ is_active: true, employment_status: 'active', user_id: PERSON, employment_type: 'full_time', designation: 'Executive Assistant', department_id: 'executive-office' }]);
+    route(/SELECT e\.classification/, [{ classification: null, classification_reviewed_at: null, seniority: 'mid' }]);
+    route(/^WITH ended AS/, [{ ended: 1, returned: 1, user_id: PERSON }]);
+    // Not in People & Talent by the workbench's rule, and that rule is not the one a lead's grant keeps by.
+    world.inHr = false;
+    expect((await recheckDeskGrant(REC)).verdict).toBe('keeps');
+    expect(world.queries.some((q) => q.text.startsWith('WITH ended AS'))).toBe(false);
+
+    world.routes.unshift({ match: /SELECT is_active, employment_status/, answer: [{ is_active: true, employment_status: 'active', user_id: PERSON, employment_type: 'full_time', designation: 'Executive Assistant', department_id: 'operations' }] });
+    const moved = await recheckDeskGrant(REC);
+    expect(moved.verdict).toBe('left-scope');
+    const end = world.queries.find((q) => q.text.startsWith('WITH ended AS'))!;
+    expect(end.params).toContain('the employee record left People & Talent and the Founder\u2019s & Executive Office');
+  });
+
+  it('never throws when ending fails; the error is in the result for the daily check', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
     route(/^WITH ended AS/, { code: '40P01', message: 'deadlock detected' });
     const r = await recheckDeskGrant(REC, { closed: true });
     expect(r.error).toBe('deadlock detected');
@@ -239,7 +300,7 @@ describe('sweepDeskGrants', () => {
   it('rechecks every open grant and counts what it took back', async () => {
     const OTHER = '2b3c4d5e-6f70-4a8b-9c0d-1e2f3a4b5c6d';
     route(/SELECT DISTINCT employee_id::text AS employee_id FROM hr_desk_role_grants/, [{ employee_id: REC }, { employee_id: OTHER }]);
-    route(/SELECT 1 AS hit FROM hr_desk_role_grants/, [{ hit: 1 }]);
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
     route(/SELECT is_active, employment_status/, [{ is_active: false, employment_status: 'exited', user_id: PERSON }]);
     route(/^WITH ended AS/, [{ ended: 1, returned: 1, user_id: PERSON }]);
     const r = await sweepDeskGrants();
@@ -264,6 +325,12 @@ describe('the register DDL', () => {
     for (const col of ['user_id', 'employee_id', 'granted_at', 'granted_by', 'grant_surface', 'revoked_at', 'revoked_by', 'revoke_reason']) {
       expect(DESK_GRANT_DDL[0]).toContain(col);
       expect(file).toContain(col);
+    }
+    // The columns added for the lead's grants, in both, and only ever added.
+    for (const col of ['grant_source', 'grant_reason', 'revoke_surface']) {
+      const stmt = 'ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS ' + col;
+      expect(DESK_GRANT_DDL.some((d) => d.startsWith(stmt))).toBe(true);
+      expect(file).toContain(stmt);
     }
   });
 });

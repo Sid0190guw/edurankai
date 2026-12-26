@@ -10,6 +10,7 @@ The matrix is not copied into this file, so it cannot drift from the code.
 | The registers built from them, the consistency check and the access diff | `src/lib/hrms/catalogue.ts` |
 | Every role with its skill, evidence test, duty and feature, and an access preview | `/admin/hr/operating-model` |
 | What is actually enforced today | `src/lib/auth/permissions.ts` and `src/lib/auth/registry.ts` |
+| The roles that work from the portal and never the console (`hr_staff`, `hr_lead`, `ops_coordinator`) | `PORTAL_WORKSPACE_ROLES` in `src/lib/workforce/landing.ts`; what each holds is in `docs/enterprise-os/PERMISSION_MATRIX.md` |
 
 ## Rules the catalogue follows
 

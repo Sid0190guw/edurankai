@@ -1,0 +1,307 @@
+---
+// /portal/organization/assign — WHO HEADS EACH DEPARTMENT AND WHO REPORTS TO WHOM, FOR THE OPERATIONS
+// COORDINATORS.
+//
+// The owner's decision of 2026-12-26: the Operations coordinators assign leads from the portal only,
+// with the access checks the console has and every action restricted. The rule is in
+// src/lib/workforce/org-desk-rule.ts; the reads and the two changes are in src/lib/workforce/org-desk.ts,
+// which hands an allowed change to src/lib/org-assignment.ts, the writer the console uses.
+//
+// THE GATE, every request, before any read or POST: requireOrgDesk() (org.assign in the compiled
+// matrix, held by the Operations coordinator and the founder; the reader's own record open and not an
+// internship). Each of the two actions runs that gate again inside the library.
+//
+// WHAT IS SHOWN: names, employee codes, titles, departments and who heads or manages whom, and, as the
+// reason somebody cannot be chosen, that they are an internship, have no working sign-in, sit under or
+// above the reader, work in the reader's department, or are changed only by the owner. The page never
+// uses the word console; a reader who looks can still work out from those notes which people only the
+// owner may change (src/lib/workforce/org-desk-rule.ts says so, and the owner is told). Never an email
+// address, pay, leave or anything personal.
+import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { orgGraphReady } from '@/lib/workforce/people-under';
+import {
+  requireOrgDesk, readActorReach, readDepartmentHeads, readOrgPeople, assignHead, assignLine, ORG_LIST_LIMIT,
+  type ActorReach, type OrgRead, type DepartmentRow, type OrgPersonRow,
+} from '@/lib/workforce/org-desk';
+import { ORG_SURFACE, REASON_MIN, REASON_MAX } from '@/lib/workforce/org-desk-rule';
+
+const PAGE = ORG_SURFACE;
+const user = Astro.locals.user as any;
+const gate = await requireOrgDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const refusal = gate.ok ? null : { title: gate.title, reason: gate.reason };
+const viewerId = String(user?.id || '');
+const q = String(Astro.url.searchParams.get('q') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+const SHOWN = 200;
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/organization/assign] compose', why(e));
+}
+
+let errorMsg = '';
+let successMsg = '';
+if (gate.ok && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    errorMsg = 'That form did not come from this site, so nothing was changed.';
+  } else {
+    let fd: FormData | null = null;
+    try {
+      fd = await Astro.request.formData();
+    } catch (e: any) {
+      console.error('[portal/organization/assign] form', why(e));
+      errorMsg = 'The form could not be read, so nothing was changed. Reload and try again.';
+    }
+    if (fd) {
+      const action = String(fd.get('action') || '');
+      const out = action === 'head'
+        ? await assignHead({ user, departmentId: fd.get('department_id'), headEmployeeId: fd.get('head_employee_id'), reason: fd.get('reason') })
+        : action === 'line'
+          ? await assignLine({ user, employeeId: fd.get('employee_id'), managerEmployeeId: fd.get('manager_employee_id'), reason: fd.get('reason') })
+          : { ok: false, message: 'That is not an action this page knows, so nothing was changed.' };
+      if (out.ok) successMsg = out.message;
+      else errorMsg = out.message;
+    }
+  }
+}
+
+// Read after any change, so the lists show what the change did. Where the reader stands (who is under
+// and above them, the departments they work in) is read only when the graph is there to change.
+const graphReady = gate.ok ? await orgGraphReady() : false;
+const reach: ActorReach | null = gate.ok && graphReady ? await readActorReach(viewerId) : null;
+const departments: OrgRead<DepartmentRow> = gate.ok
+  ? await readDepartmentHeads(graphReady, viewerId, reach)
+  : { ok: true, rows: [], reason: null, capped: false };
+const people: OrgRead<OrgPersonRow> = gate.ok
+  ? await readOrgPeople(viewerId, graphReady, reach)
+  : { ok: true, rows: [], reason: null, capped: false };
+const reachFailed = !!reach && !reach.ok;
+
+// Who may be chosen where. The change reads everybody again and refuses on its own; these only keep
+// a choice off the list that would be refused.
+const leadChoices = people.rows.filter((p) => !p.isIntern && p.hasSignIn && !p.console && !p.own);
+const managerChoices = leadChoices.filter((p) => !p.underViewer);
+const lineSubjects = people.rows.filter((p) => !p.console && !p.own && !p.managerLocked && !p.managerIsViewer && !p.underViewer && !p.aboveViewer);
+const headChoices = departments.rows.filter((d) => !d.headLocked && !d.headIsViewer && !d.viewerWorksHere);
+const labelOf = (p: OrgPersonRow) => p.name
+  + (p.employeeCode ? ' (' + p.employeeCode + ')' : '')
+  + (p.designation ? ', ' + p.designation : '')
+  + (p.departmentName ? ', ' + p.departmentName : '');
+const deptLabel = (d: DepartmentRow) => d.name + (d.headName ? ', head: ' + d.headName : ', no head recorded');
+const headNoteFor = (d: DepartmentRow) => d.headIsViewer
+  ? 'You head this: somebody else changes it.'
+  : d.viewerWorksHere
+    ? 'You work here, and its head approves your own requests: somebody else changes it.'
+    : d.headLocked
+      ? 'Only the owner changes this headship.'
+      : '';
+const needle = q.toLowerCase();
+const matching = needle
+  ? people.rows.filter((p) => [p.name, p.employeeCode, p.designation, p.departmentName].some((v) => String(v || '').toLowerCase().includes(needle)))
+  : people.rows;
+const listed = matching.slice(0, SHOWN);
+const moreListed = matching.length > SHOWN;
+const headed = departments.rows.filter((d) => !!d.headName).length;
+const noteFor = (p: OrgPersonRow) => p.own
+  ? 'Your own record: somebody else changes your line.'
+  : p.console
+    ? 'Only the owner changes their line or makes them a lead.'
+    : p.managerIsViewer
+      ? 'Reports to you: somebody else changes their line.'
+      : p.underViewer
+        ? 'Under you further down: somebody else changes their line or puts people under them.'
+        : p.aboveViewer
+          ? 'Above you in your own line: somebody else changes their line.'
+          : p.managerLocked
+            ? 'Only the owner moves them off this line.'
+            : p.isIntern
+              ? 'Internship: can be given a manager, never made a lead.'
+              : !p.hasSignIn
+                ? 'No working sign-in: cannot be made a lead yet.'
+                : '';
+---
+<!doctype html>
+<html lang="en" style="background:#F8F8F6;">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>Assign leads - EduRankAI</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#F8F8F6;color:#1B1813;padding-bottom:96px;
+      font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;-webkit-text-size-adjust:100%;}
+    html,body{overflow-x:hidden;}
+    .topbar{position:sticky;top:0;z-index:20;background:#FDFDFC;border-bottom:1px solid #DFDCD8;padding:14px 16px 10px;}
+    .topbar h1{margin:0;font-size:1rem;font-weight:700;letter-spacing:-0.01em;}
+    .topbar p{margin:4px 0 0;font-size:0.75rem;line-height:1.5;color:#564E43;}
+    .topbar a{color:#224E91;}
+    .wrap{max-width:760px;margin:0 auto;padding:12px 12px 0;}
+    .sec{margin:20px 0 8px;font-size:0.6875rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#70685C;}
+    .card{padding:12px 13px;border:1px solid #DFDCD8;border-radius:12px;background:#FDFDFC;margin-bottom:10px;}
+    .card.warn{border-left:3px solid #c2410c;}
+    .muted{margin:0;font-size:0.8125rem;line-height:1.55;color:#564E43;}
+    .flash{border-radius:10px;padding:11px 14px;font-size:0.8125rem;margin:12px 0 0;line-height:1.5;}
+    .flash.err{background:#fdf2f2;border:1px solid #f0d0d0;color:#a33;}
+    .flash.ok{background:#F1F5FB;border:1px solid #CDD8EA;color:#224E91;}
+    form.act{display:flex;flex-direction:column;gap:8px;}
+    form.act label{font-size:0.75rem;font-weight:600;color:#564E43;}
+    .field{width:100%;min-width:0;min-height:44px;padding:10px 12px;border:1px solid #DFDCD8;border-radius:8px;
+      background:#FDFDFC;color:#1B1813;font:inherit;font-size:0.875rem;}
+    textarea.field{resize:vertical;}
+    .go{align-self:flex-start;min-height:44px;padding:10px 16px;border:1px solid #1B1813;border-radius:8px;
+      background:#1B1813;color:#FFFFFF;font:inherit;font-size:0.875rem;font-weight:650;cursor:pointer;}
+    .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:10px 0;border-top:1px solid #EFECE7;}
+    .row:first-child{border-top:0;}
+    .row b{font-weight:650;}
+    .meta{margin:2px 0 0;font-size:0.75rem;line-height:1.5;color:#70685C;overflow-wrap:anywhere;}
+    form.find{display:flex;gap:8px;margin:0 0 8px;}
+    form.find .field{flex:1 1 auto;}
+    .field:focus-visible,.go:focus-visible,.topbar a:focus-visible{outline:2px solid #6F52E5;outline-offset:2px;}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Assign leads</h1>
+    <p>Who heads each department, and who reports to whom. <a href="/portal/organization">See the organisation</a></p>
+  </header>
+  <main class="wrap">
+    {refusal ? (
+      <div class="card warn" role="alert">
+        <p style="font-size:15px;font-weight:600;margin:0 0 6px;">{refusal.title}</p>
+        <p class="muted">{refusal.reason}</p>
+      </div>
+    ) : (
+      <Fragment>
+        <p class="muted">
+          Every change needs your reason, goes through the same writer the admin console uses, and is kept in the
+          audit log with your name. Your own place is arranged by somebody else: you cannot change your own line,
+          the line of anybody under you or above you, or the head of a department you work in or head, and you
+          cannot make yourself anybody's lead or put somebody under a person who is under you. Some lines and
+          headships are changed only by the owner. An internship can be given a manager but is never made a lead.
+        </p>
+
+        {errorMsg && <div class="flash err" role="alert">{errorMsg}</div>}
+        {successMsg && <div class="flash ok" role="status">{successMsg}</div>}
+        {!graphReady && (
+          <div class="flash err" role="alert">
+            The Organization Graph is not set up on this database yet, so nothing can be recorded here. The owner
+            presses Create module tables on /admin/setup, and the page works on the next visit.
+          </div>
+        )}
+        {!departments.ok && (
+          <div class="flash err" role="alert">The departments could not be read just now ({departments.reason}). Reload in a minute.</div>
+        )}
+        {!people.ok && (
+          <div class="flash err" role="alert">The people could not be read just now ({people.reason}). Reload in a minute.</div>
+        )}
+        {reachFailed && (
+          <div class="flash err" role="alert">
+            Your own place in the reporting lines could not be read just now, and every change depends on it, so
+            nothing can be recorded from here until it can. Reload in a minute.
+          </div>
+        )}
+
+        {graphReady && departments.ok && people.ok && !reachFailed && (
+          <Fragment>
+            <p class="sec">Record a department head</p>
+            <div class="card">
+              {headChoices.length === 0 && <p class="muted">No department's headship can be changed from this page.</p>}
+              <form method="post" class="act">
+                <input type="hidden" name="action" value="head" />
+                <label for="hd-dept">Department</label>
+                <select id="hd-dept" class="field" name="department_id" required>
+                  {headChoices.map((d) => <option value={d.id}>{deptLabel(d)}</option>)}
+                </select>
+                <label for="hd-who">New head</label>
+                <select id="hd-who" class="field" name="head_employee_id">
+                  <option value="">No recorded head (clear it)</option>
+                  {leadChoices.map((p) => <option value={p.employeeId}>{labelOf(p)}</option>)}
+                </select>
+                <label for="hd-why">Why, in at least {REASON_MIN} characters</label>
+                <textarea id="hd-why" class="field" name="reason" required minlength={REASON_MIN} maxlength={REASON_MAX} rows="2"></textarea>
+                <button class="go" type="submit">Save the head</button>
+              </form>
+            </div>
+
+            <p class="sec">Record who somebody reports to</p>
+            <div class="card">
+              {lineSubjects.length === 0 && <p class="muted">Nobody's reporting line can be changed from this page.</p>}
+              <form method="post" class="act">
+                <input type="hidden" name="action" value="line" />
+                <label for="ln-who">Person</label>
+                <select id="ln-who" class="field" name="employee_id" required>
+                  {lineSubjects.map((p) => <option value={p.employeeId}>{labelOf(p) + (p.managerName ? ', reports to ' + p.managerName : ', no manager recorded')}</option>)}
+                </select>
+                <label for="ln-mgr">Reports to</label>
+                <select id="ln-mgr" class="field" name="manager_employee_id">
+                  <option value="">Nobody (clear the line)</option>
+                  {managerChoices.map((p) => <option value={p.employeeId}>{labelOf(p)}</option>)}
+                </select>
+                <label for="ln-why">Why, in at least {REASON_MIN} characters</label>
+                <textarea id="ln-why" class="field" name="reason" required minlength={REASON_MIN} maxlength={REASON_MAX} rows="2"></textarea>
+                <button class="go" type="submit">Save the reporting line</button>
+              </form>
+            </div>
+          </Fragment>
+        )}
+
+        {departments.ok && departments.rows.length > 0 && (
+          <Fragment>
+            <p class="sec">Department heads now ({headed} of {departments.rows.length} recorded)</p>
+            <div class="card">
+              {departments.rows.map((d) => (
+                <div class="row">
+                  <div style="min-width:0;">
+                    <b>{d.name}</b>
+                    <p class="meta">{d.headName ? d.headName + (d.headDesignation ? ', ' + d.headDesignation : '') : 'No head recorded'}</p>
+                    {headNoteFor(d) && <p class="meta">{headNoteFor(d)}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Fragment>
+        )}
+
+        {people.ok && (
+          <Fragment>
+            <p class="sec">Who reports to whom</p>
+            <form class="find" method="get" action={PAGE}>
+              <label for="find-q" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);">Find somebody</label>
+              <input id="find-q" class="field" type="search" name="q" value={q} maxlength="80" placeholder="Name, code, title or department" />
+              <button class="go" type="submit">Find</button>
+            </form>
+            {listed.length === 0 && <div class="card"><p class="muted">{q ? 'Nobody matches that search.' : 'No open employee records.'}</p></div>}
+            {listed.length > 0 && (
+              <div class="card">
+                {listed.map((p) => (
+                  <div class="row">
+                    <div style="min-width:0;">
+                      <b>{p.name}</b>{p.employeeCode && <span class="meta"> {p.employeeCode}</span>}
+                      <p class="meta">{p.designation || 'Title not recorded'}{p.departmentName ? ', ' + p.departmentName : ''}</p>
+                      <p class="meta">
+                        {p.managerName ? 'Reports to ' + p.managerName + (p.managerFromOlderField ? ' (older field only, not yet in the Organization Graph)' : '') : 'No reporting manager recorded'}
+                      </p>
+                      {noteFor(p) && <p class="meta">{noteFor(p)}</p>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {moreListed && <p class="muted">Showing the first {SHOWN}. Search to find anybody further down.</p>}
+            {people.capped && <p class="muted">The organisation has more than {ORG_LIST_LIMIT} open records; only the first {ORG_LIST_LIMIT} by name are on this page.</p>}
+          </Fragment>
+        )}
+      </Fragment>
+    )}
+  </main>
+  {composed && <WorkspaceNav composed={composed} active="org-assign" />}
+</body>
+</html>

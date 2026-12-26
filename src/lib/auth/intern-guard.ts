@@ -23,7 +23,8 @@
 // the same decision seen from opposite sides, and they now share the one implementation of it.
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
-import { resolveIsIntern } from '@/lib/auth/intern-signals';
+import { resolveIsIntern, needsConversionSignal, type InternSignals } from '@/lib/auth/intern-signals';
+import { readConversion, readConversions } from '@/lib/auth/intern-conversion';
 
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
@@ -54,7 +55,7 @@ async function internEditorPairs(): Promise<any[]> {
                     OR e.work_email = u.email OR e.personal_email = u.email)`;
   try {
     return rows(await db.execute(sql`
-      SELECT u.id AS user_id, e.employment_type, e.designation,
+      SELECT u.id AS user_id, e.id::text AS employee_id, e.employment_type, e.designation,
              e.classification, e.classification_reviewed_at, ro.level AS seniority
         FROM users u
         JOIN hr_employees e ON ${link}
@@ -65,7 +66,7 @@ async function internEditorPairs(): Promise<any[]> {
   } catch (e: any) {
     console.warn('[intern-guard] structured intern signals unavailable', e?.cause?.message || e?.message);
     return rows(await db.execute(sql`
-      SELECT u.id AS user_id, e.employment_type, e.designation
+      SELECT u.id AS user_id, e.id::text AS employee_id, e.employment_type, e.designation
         FROM users u
         JOIN hr_employees e ON ${link}
        WHERE u.role = 'editor'
@@ -94,19 +95,27 @@ async function internEditorPairs(): Promise<any[]> {
 export async function demoteAllInternEditors(): Promise<number> {
   try {
     const pairs = await internEditorPairs();
+    const signalsOf = (p: any): InternSignals => ({
+      classification: p.classification,
+      classificationReviewedAt: p.classification_reviewed_at,
+      seniority: p.seniority,
+      employmentType: p.employment_type,
+      designation: p.designation,
+    });
+    // Conversions out of an internship, read in ONE query for the pairs where one could change the
+    // answer (arm 2 of resolveIsIntern). Null when it did not answer: nobody is then treated as
+    // converted, which is the answer this sweep gave before conversions were read at all.
+    const askConversion = pairs.filter((p) => needsConversionSignal(signalsOf(p))).map((p) => String(p.employee_id || ''));
+    const conversions = askConversion.length ? await readConversions(askConversion) : null;
 
     const ids: string[] = [];
     const seen = new Set<string>();
     for (const p of pairs) {
       const id = String(p.user_id || '').trim();
       if (!id || seen.has(id)) continue;
-      const isIntern = resolveIsIntern({
-        classification: p.classification,
-        classificationReviewedAt: p.classification_reviewed_at,
-        seniority: p.seniority,
-        employmentType: p.employment_type,
-        designation: p.designation,
-      });
+      const sig = signalsOf(p);
+      sig.convertedToEmploymentType = conversions ? (conversions.get(String(p.employee_id || '').toLowerCase()) ?? null) : null;
+      const isIntern = resolveIsIntern(sig);
       if (!isIntern) continue;
       seen.add(id);
       ids.push(id);
@@ -179,13 +188,17 @@ export async function checkInternAccess(user: { id?: string; email?: string; rol
     // ONE RULE, SHARED WITH THE WORKSPACE GATE. 'Internship' is the value the HR form writes and
     // 'full_time' is what the auto-hire path writes for everyone, which is why designation is read
     // too — and why the register's classification and the hired role's level are read first.
-    const isIntern = resolveIsIntern({
+    const signals: InternSignals = {
       classification,
       classificationReviewedAt,
       seniority,
       employmentType: emp.employment_type,
       designation: emp.designation,
-    });
+    };
+    // An applied conversion out of the internship, read only when it could change the answer.
+    // readConversion() answers null on any failure, which keeps the strict answer.
+    if (needsConversionSignal(signals)) signals.convertedToEmploymentType = await readConversion(String(emp.id));
+    const isIntern = resolveIsIntern(signals);
     if (!isIntern) return { isIntern: false, demoted: false };
 
     // Repair the row so the escalation ends here rather than on every future request.

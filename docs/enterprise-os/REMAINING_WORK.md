@@ -17,6 +17,13 @@ In the order it will be done. Each item names what proves it finished.
    asks for configuration, and this pull request builds only the preview); (c) bundles for the other
    departments.
 
+   **Leads and access from the portal (this pull request).** An applied conversion on the promotions
+   register now ends an internship everywhere access is decided. The HR lead gives and takes back the HR
+   desk at `/portal/hr/access` for People & Talent and the Founder's & Executive Office. Operations
+   coordinators record department heads and reporting lines at `/portal/organization/assign`. Next:
+   `/portal/team` still opens only for the `department_head` role; whether a head recorded in the graph
+   should open it too is the owner's decision.
+
 1. **Recruitment B: engines and read-only surfaces.** Done in this pull request: `src/lib/recruitment/`,
    `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
 2. **Recruitment C: stored state and wiring.** C1 done in this pull request: the desk at
@@ -61,3 +68,11 @@ In the order it will be done. Each item names what proves it finished.
   decides only for a record whose department is blank or not a readable id.
 - Whether HR interns should ever use the HR desk. Today the desk refuses an internship record, the same
   way the admin console does.
+- Pressing **Create module tables** again: it adds the `hr_lead` and `ops_coordinator` labels and the
+  grant register's new columns (and creates the register itself if `hr-desk-grants` has still not run).
+- Recording each graduate's move on `/admin/hr/promotions` (the employment type they now hold, and a
+  title without "intern"), approving it and letting it apply. Until then they are still interns to every
+  gate.
+- Giving `hr_lead` and `ops_coordinator` on `/admin/users` to the people who are to hold them.
+- Whether a department head recorded in the graph should also open `/portal/team`, which today asks the
+  `department_head` role.

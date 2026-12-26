@@ -205,7 +205,7 @@ export async function requireHrDesk(user: (WorkspaceUser & { role?: string | nul
   }
   if (!holdsCapability(user, 'employee.manage')) {
     return refuse('The HR desk is for the people team',
-      'Your account does not hold HR permissions. Your own workspace is at /portal/employee. If you work in HR and should have this desk, ask the owner to give your account the HR staff role.');
+      'Your account does not hold HR permissions. Your own workspace is at /portal/employee. If you work in HR or the executive office and should have this desk, the HR lead can give it to you from Desk access on the HR desk, or ask the owner.');
   }
   let own: Awaited<ReturnType<typeof requireEmployee>>;
   try {
@@ -218,7 +218,7 @@ export async function requireHrDesk(user: (WorkspaceUser & { role?: string | nul
   if (own.ok) {
     if (own.workspace.isIntern) {
       return refuse('The HR desk is not open to internships',
-        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, whatever role the account carries. If your record is wrong, ask HR to correct it.');
+        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, whatever role the account carries. If your internship has ended and you now hold a new role, HR records the move on the promotions register with the employment type you now have (Full-time, Part-time or Contract) and a title that no longer says intern; the desk opens on your next visit after it is applied. If your record is wrong in some other way, ask HR to correct it.');
     }
     return { ok: true, workspace: own.workspace, decidesLeave: decidesEveryRequest(user, 'leave.approve'), title: null, reason: null, redirect: null };
   }
