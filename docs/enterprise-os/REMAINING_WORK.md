@@ -42,7 +42,8 @@ In the order it will be done. Each item names what proves it finished.
    new spending: interviews, approval deadlines and hiring deadlines on the personal calendar with week,
    month and agenda views (XX-7); the availability engine over the calendar's sources (XX-8); one slot
    booking engine with reservation under a lock (XX-10), then interview scheduling on it (XX-13 to XX-15);
-   form versioning (XX-29). Conferencing media (XX-2) and transcription (XX-3) wait on the owner.
+   form versioning (XX-29). Calls of two to five people are done (this pull request). A forwarding server
+   for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 
 ## Waiting on the owner
@@ -87,5 +88,11 @@ In the order it will be done. Each item names what proves it finished.
   High and Urgent figure are proposals), set a priority on any posting that is not Normal, then switch it
   on. Until then it closes nothing and shows what it would close. Whether HR may set priorities or grant
   extra days is an access change for the owner to decide.
-- Conferencing media infrastructure (a selective forwarding server and a TURN relay) and a transcription
-  engine: each costs money to run, so each waits on the owner (Directive XX, AD-4).
+- A selective forwarding server for calls above five people, and a transcription engine: each costs money
+  to run, so each waits on the owner (Directive XX, AD-4).
+- Optional: a relay for participants on networks that block direct calls (many offices, some campus and
+  hotel Wi-Fi). Without one they appear in the room but get no picture or sound, and their tile says
+  "No connection". To add one, run a relay server of your own or use a hosted one, then set on Vercel
+  (Production): `MEET_TURN_URLS` (for example `turn:relay.example.org:3478 turns:relay.example.org:5349`)
+  and `MEET_TURN_SECRET` (the relay's shared secret), or `MEET_TURN_USERNAME` and `MEET_TURN_CREDENTIAL`
+  if the provider issues fixed ones. Redeploy after setting them.

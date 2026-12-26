@@ -41,7 +41,16 @@ Last updated: 2026-12-26.
   deadline in working days, by position level and posting priority, at `/admin/recruitment/deadlines`
   and on each application's page. A daily run (`/api/cron/hiring-deadlines`) closes overdue applications
   only after the owner switches it on, telling each candidate it was for time and not merit. Directive
-  XX's text and its first traceability are in this folder.
+  XX's text and its first traceability are in this folder. Merged as #81 on 2026-12-26.
+- Meetings for two to five people (this pull request, Directive XX-1 and XX-2): `public/meet-mesh.js`
+  version 2 and the room page `/portal/meet/<code>`. One side of each pair offers; a page-load id and a
+  generation number keep a reload or a rebuilt connection from being fed the old one's messages; a blip
+  gets a grace period, a failure an ICE restart, then a fresh connection with back-off; tracks are
+  swapped without renegotiating, so screen share, blur and a camera turned on later reach everyone. The
+  room page joins without devices, keeps video elements across redraws, plays sound through its own
+  elements, shows call state on each tile, and wires the device pickers. A relay is an optional connector
+  (`src/lib/meet-ice.ts`, `/api/portal/meet/ice`). `scripts/meet-browser-check.mjs` runs it all in
+  headless Chrome; it needs no database.
 
 ## How to resume
 
