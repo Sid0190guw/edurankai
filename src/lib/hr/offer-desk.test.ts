@@ -157,6 +157,9 @@ describe('the pages', () => {
   const admin = read('src/pages/admin/applications/[id]/offer-letter.astro');
   const token = read('src/pages/portal/offer/[token].astro');
   const handler = read('src/lib/hr/offer-actions.ts');
+  // The seats and waitlist panel both offer pages render (Recruitment C2): its two forms post to the
+  // same handler from either page, so they are read as part of both.
+  const seatPanel = read('src/components/recruitment/OfferSeatPanel.astro');
   const names = (s: string) => new Set([...s.matchAll(/\bname="([A-Za-z]+)"/g)].map((x) => x[1]));
   const actions = (s: string) => new Set([...s.matchAll(/name="action" value="([a-z_]+)"/g)].map((x) => x[1]));
 
@@ -194,14 +197,19 @@ describe('the pages', () => {
 
   it('the desk form posts exactly the fields the console form does, and the handler reads no other', () => {
     expect([...names(detail)].sort()).toEqual([...names(admin)].sort());
+    const posted = new Set([...names(detail), ...names(seatPanel)]);
     const read = new Set([...handler.matchAll(/fd\.get\('([A-Za-z]+)'\)/g)].map((x) => x[1]));
     // templateType is read but posted by neither form: no template is ever asked for by omission.
-    for (const key of read) if (key !== 'templateType') expect(names(detail).has(key), key).toBe(true);
+    for (const key of read) if (key !== 'templateType') expect(posted.has(key), key).toBe(true);
   });
 
   it('the desk offers every action but extending an offer', () => {
     expect([...actions(admin)].sort()).toEqual(['email_offer', 'extend_offer', 'generate', 'withdraw']);
     expect([...actions(detail)].sort()).toEqual(['email_offer', 'generate', 'withdraw']);
+    // Both pages render the same seats panel, and every action it posts is one the desk takes.
+    expect([...actions(seatPanel)].sort()).toEqual(['waitlist_add', 'waitlist_leave']);
+    expect(admin).toContain('<OfferSeatPanel panel={seatPanel} deskHref={seatDeskHref} />');
+    expect(detail).toContain('{seatPanel && <OfferSeatPanel panel={seatPanel} deskHref={seatDeskHref} />}');
   });
 
   it('the desk fixes the address a letter is written and emailed to', () => {

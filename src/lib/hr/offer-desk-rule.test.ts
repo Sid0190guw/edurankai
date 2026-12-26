@@ -63,7 +63,7 @@ describe('opening a candidate on the desk', () => {
 
 describe('what the desk takes on a POST', () => {
   it('takes writing, emailing and withdrawing a letter, and never extending an offer', () => {
-    expect([...DESK_OFFER_ACTIONS].sort()).toEqual(['email_offer', 'generate', 'withdraw']);
+    expect([...DESK_OFFER_ACTIONS].sort()).toEqual(['email_offer', 'generate', 'waitlist_add', 'waitlist_leave', 'withdraw']);
     expect(deskPostRefusal({ action: 'extend_offer', get: form({}), app: app(), offer: null })).toMatch(/does not take that action/);
     expect(deskPostRefusal({ action: '', get: form({}), app: app(), offer: null })).toMatch(/does not take that action/);
     expect(deskPostRefusal({ action: 'withdraw', get: form({}), app: app(), offer: letter() })).toBeNull();

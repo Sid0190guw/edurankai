@@ -18,6 +18,7 @@
 // succeed; this file is the rule the lock protects.
 //
 // Pure: no database and no clock except the date passed in.
+import { offerEndState, offerStatusWord } from '../offer-end-state';
 
 export type VacancyStatus = 'draft' | 'open' | 'paused' | 'filled' | 'closed' | 'held';
 
@@ -52,13 +53,19 @@ export interface SeatOffer {
 
 const day = (iso: string) => String(iso).slice(0, 10);
 
-/** What an offer means for a seat today. Explicit withdrawal or decline beats everything else. */
+/**
+ * What an offer means for a seat today. How it ended (signed, withdrawn, declined) is read as every
+ * other screen reads it, by offerEndState() in src/lib/offer-end-state.ts: the status first, then the
+ * dates under a status that names no ending.
+ */
 export function offerState(o: SeatOffer, todayIso: string): OfferState {
-  const status = String(o.status || '').trim().toLowerCase();
-  if (o.withdrawnAt || status === 'withdrawn' || status === 'revoked' || status === 'cancelled') return 'withdrawn';
-  if (o.declinedAt || status === 'declined' || status === 'rejected') return 'declined';
-  if (o.signedAt || status === 'signed' || status === 'accepted') return 'signed';
+  const ended = offerEndState(o);
+  if (ended) return ended;
+  const status = offerStatusWord(o);
   if (status === '' || status === 'draft') return 'draft';
+  // Written by expireOffer() (src/lib/hire-completion.ts) when a lapsed offer is closed. Read as stored,
+  // so a row marked expired never holds a seat whatever its date column says.
+  if (status === 'expired') return 'expired';
   if (o.expiresOn && day(o.expiresOn) < day(todayIso)) return 'expired';
   return 'sent';
 }
@@ -80,12 +87,28 @@ export interface SeatCounts {
   released: { expired: number; withdrawn: number; declined: number };
 }
 
+/**
+ * Somebody who joined and left early gave their seat back. A letter on that application holds a seat
+ * again only when it is a new offer: one sent and not yet signed (a re-offer, or a signed letter
+ * reissued), or one signed after the day they left. The letter they joined on does not.
+ */
+export function heldAfterLeaving(o: SeatOffer, todayIso: string): boolean {
+  if (!o.joinedAt || !o.leftEarlyAt) return false;
+  const s = offerState(o, todayIso);
+  if (s === 'sent') return true;
+  return s === 'signed' && !!o.signedAt && day(o.signedAt) > day(o.leftEarlyAt);
+}
+
 export function seatCounts(total: number | null, offers: SeatOffer[], todayIso: string): SeatCounts {
   const headcount = total != null && Number.isInteger(total) && total >= 0 ? total : null;
   let joined = 0, reserved = 0;
   const released = { expired: 0, withdrawn: 0, declined: 0 };
   for (const o of offers) {
-    if (o.joinedAt) { if (!o.leftEarlyAt) joined++; continue; }
+    if (o.joinedAt) {
+      if (!o.leftEarlyAt) joined++;
+      else if (heldAfterLeaving(o, todayIso)) reserved++;
+      continue;
+    }
     const s = offerState(o, todayIso);
     if (s === 'sent' || s === 'signed') reserved++;
     else if (s === 'expired' || s === 'withdrawn' || s === 'declined') released[s]++;

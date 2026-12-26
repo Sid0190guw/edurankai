@@ -9,6 +9,16 @@
 //                         resume, close, reopen, hold, seats, cohort) planned by desk.ts and committed
 //                         with its logged reason by applyVacancyChange(). It writes the audit row too.
 //   vacancyDeskView()     the view model both pages render. Every comparison is here, never in markup.
+//   deskWaitlistView()    the vacancy's waitlist as both pages draw it (Recruitment C2). Taking somebody
+//                         off it is the intent waitlist-remove, with a reason, like every other change.
+//                         The waitlist keeps its own history (its closed places, with who, when and
+//                         why), so nothing about a candidate is copied into the vacancy history.
+//
+// THE HR DESK SEES ONLY THE PLACES IT HANDLES. The desk never lists the applicant pool or the viewer's
+// own application (src/lib/hr/offer-desk-rule.ts). Its waitlist shows the places of applications at
+// the offer stage that are not the viewer's, in the order they were added and without numbers (a
+// number would count the places it does not show); the rest are counted, not described, and a removal
+// of one of them is refused here (`mayTouchWaitlistEntry`).
 //
 // WHO MAY CHANGE A VACANCY is decided by the CALLER and passed in as `canEdit` (roles.edit through
 // can(), on both pages). This module refuses without it and reads no authorization engine itself.
@@ -23,6 +33,7 @@ import {
   recordVacancyEvent, statusBeforeHold, applyVacancyChange, type Actor, type StoreRead, type StoredEvent,
 } from './store';
 import { availableIntents, isDeskIntent, parseDeskAction, planDeskChange, deskState, eventLabel, INTENT_LABEL, INTENT_FIELDS } from './desk';
+import { closeWaitlistEntry, waitlistView, type WaitlistEntry, type WaitlistRead } from './waitlist';
 
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
 
@@ -40,6 +51,12 @@ export interface DeskPostInput {
   ipAddress?: string;
   /** For the server log only. */
   surface: string;
+  /**
+   * May this desk touch the waitlist place of that application (and, when the form named it, that
+   * place)? The HR desk passes deskMayTouchWaitlistEntry() over the waitlist it read; the console passes
+   * nothing, and may.
+   */
+  mayTouchWaitlistEntry?: (applicationId: string, entryId: string) => boolean;
 }
 
 export interface DeskPostResult { okMsg: string; errorMsg: string }
@@ -90,6 +107,25 @@ export async function runVacancyDeskPost(i: DeskPostInput): Promise<DeskPostResu
           + (ev.ok ? '' : ' Its line in the vacancy history was not written.')
           + (au.ok ? '' : ' The audit entry was not written.');
       }
+    } else if (intent === 'waitlist-remove') {
+      const applicationId = String(fd.get('application') || '');
+      // The place the page showed. A page from before it was posted names only the application.
+      const entryId = String(fd.get('entry') || '').trim();
+      const reason = String(fd.get('reason') || '');
+      if (i.mayTouchWaitlistEntry && !i.mayTouchWaitlistEntry(applicationId, entryId)) {
+        errorMsg = 'That place on the waitlist is handled in the admin console, so it was not taken off here. Nothing was changed.';
+      } else {
+        const w = await closeWaitlistEntry({ roleId: id, applicationId, entryId, status: 'removed', reason, actor });
+        if (!w.ok) {
+          errorMsg = w.error;
+        } else if (!w.closed) {
+          errorMsg = 'That place is no longer waiting on this vacancy, so nothing was changed. Reload the page.';
+        } else {
+          const au = await logAudit({ userId: i.auditUserId, action: 'recruitment.waitlist.remove', entity: 'application', entityId: applicationId, diff: { roleId: id, waitlistId: entryId, reason: reason.trim(), surface: i.surface }, ipAddress: i.ipAddress });
+          okMsg = 'Taken off the waitlist, with your reason, which is kept with the place. The candidate is not told by this, and their application status is unchanged.'
+            + (au.ok ? '' : ' The audit entry was not written.');
+        }
+      }
     } else if (isDeskIntent(intent)) {
       const parsed = parseDeskAction(intent, {
         reason: fd.get('reason'), seats: fd.get('seats'), approvedBy: fd.get('approvedBy'), startsOn: fd.get('startsOn'),
@@ -134,6 +170,46 @@ export async function runVacancyDeskPost(i: DeskPostInput): Promise<DeskPostResu
     errorMsg = 'The action failed, and nothing is reported as done: ' + reasonOf(e).slice(0, 200);
   }
   return { okMsg, errorMsg };
+}
+
+/** May the HR desk show, and act on, this waitlist entry? At the offer stage and not the viewer's own. */
+export function deskMayHandleEntry(e: WaitlistEntry): boolean {
+  return e.applicationStatus === 'offer' && !e.viewerOwns;
+}
+
+/**
+ * For runVacancyDeskPost on the HR desk: is this application's waiting place (the one named, when the
+ * form named one) a place the desk handles?
+ */
+export function deskMayTouchWaitlistEntry(read: WaitlistRead | null, applicationId: string, entryId = ''): boolean {
+  if (!read || !read.readable) return false;
+  return read.rows.some((e) => e.applicationId === applicationId && (!entryId || e.id === entryId) && e.status === 'waiting' && deskMayHandleEntry(e));
+}
+
+/**
+ * The waitlist of one vacancy as a desk draws it. Pure. `scope` 'desk' is the HR desk: only the
+ * places it handles are described (see the header).
+ */
+export function deskWaitlistView(read: WaitlistRead | null, opts: { seatsFree: number | null; open: boolean; canEdit: boolean; scope: 'console' | 'desk' }) {
+  const missing = !!read && read.tableMissing;
+  const unreadable = !!read && !read.readable && !read.tableMissing;
+  const readable = !!read && read.readable;
+  const v = waitlistView(readable ? read!.rows : [], {
+    seatsFree: opts.seatsFree, open: opts.open,
+    closedTotal: readable ? read!.closedTotal : 0, truncated: readable ? read!.truncated : false,
+    visible: opts.scope === 'desk' ? deskMayHandleEntry : undefined,
+  });
+  return {
+    ...v,
+    missing,
+    unreadable,
+    canRemove: opts.canEdit && readable,
+    hiddenNote: v.hiddenWaiting > 0
+      ? (v.hiddenWaiting === 1 ? 'One more place is' : v.hiddenWaiting + ' more places are') + ' waiting for applications handled in the admin console: not at the offer stage, or your own. '
+        + 'They are not shown here, so this list is not the whole order.'
+      : '',
+    emptyNote: readable && !v.hasWaiting && !v.hasStale && v.hiddenWaiting === 0 ? 'Nobody is waiting. A candidate is put on the waitlist from their offer page when every seat is held.' : '',
+  };
 }
 
 /** The view model of one vacancy desk. Pure. */

@@ -21,7 +21,7 @@ import { applications, offerLetters, users, applicationMessages, roles } from '@
 // The offer path had NO compensation guard at all - see the doc comment on offerCompensationFor.
 import { offerCompensationFor } from '@/lib/compensation-text';
 import { generateInternalHandle } from '@/lib/auth/handle';
-import { eq } from 'drizzle-orm';
+import { eq, and, desc } from 'drizzle-orm';
 import { resolveEngagementPolicy, hoursForEditing } from '@/lib/engagement-policy';
 // The stamp that says which clauses a letter carries. A letter without it keeps its earlier terms.
 import { OFFER_TERMS_VERSION } from '@/lib/hr/offer-letter-doc';
@@ -31,7 +31,7 @@ import { advanceStage } from '@/lib/application-stages';
 import { civilToday } from '@/lib/page-safety';
 // One place decides how much time is left and whether a revoke may be offered. The candidate's
 // page has counted these dates down since the table was written; this side showed nothing.
-import { offerClock } from '@/lib/offer-clock';
+import { offerClock, isCivilDate } from '@/lib/offer-clock';
 // A work mode was written into every offer letter as "Remote" by default. The company does not
 // offer remote work: permanent roles are on site, and hybrid exists only for internships and
 // apprenticeships. The same module the careers pages use decides it here, so an offer letter cannot
@@ -45,6 +45,18 @@ import { sendLetterEmail } from '@/lib/hr/letter-mail';
 // letter - the signable copy at the token URL stays the only copy of the terms. See brand-doc.ts.
 import { offerSummaryHtml } from '@/lib/hr/brand-doc';
 import { publicUrl } from '@/lib/public-origin';
+// AN OFFER TAKES A SEAT (Recruitment C2). Whether a letter takes a seat, whether one is free, and the
+// row lock under which the letter is written when the site switch recruitmentSeatGate is on. The switch
+// is read strictly: one that cannot be read is treated as on (featureSwitchState in feature-flags.ts).
+import { featureSwitchState } from '@/lib/feature-flags';
+import {
+  seatFromLetter, seatPrecheck, writeUnderSeatLock, readOfferSeat, waitlistHint, applicationHoldsSeat, seatGateAudit,
+  NO_SEAT_CHECK, type SeatPrecheck,
+} from '@/lib/recruitment/seat-guard';
+import { offerState } from '@/lib/recruitment/seats';
+// The waitlist keeps its own history (who, when, why, and how each place closed), so nothing about a
+// candidate is written into the vacancy history from here.
+import { addToWaitlist, closeWaitlistEntry, applicationIsOpen } from '@/lib/recruitment/waitlist';
 
 /** What the handler is refused with when the caller does not hold offers.edit. */
 export const NOT_ALLOWED_OFFER = 'You do not hold the authority to issue or send offer letters. '
@@ -53,6 +65,19 @@ export const NOT_ALLOWED_OFFER = 'You do not hold the authority to issue or send
 // Terminal states an offer may not be emailed in. A plain list, written when this lived in an .astro
 // page, where a typed Record is not safe to read; src/lib/offer-send-guards.test.ts pins it.
 export const DEAD_OFFER_STATES = ['withdrawn', 'declined', 'expired'];
+
+/** What the candidate reads on their application thread when they are put on a waitlist. */
+// It promises nothing the waitlist does not decide: an application can still be closed for other
+// reasons (the hiring clock among them), so it says only that the waitlist does not close it.
+export const WAITLIST_THREAD_MESSAGE = 'Every seat for this role is held at the moment, so you have been placed on its waitlist. '
+  + 'Being on the waitlist does not close your application. If a seat comes back and it is offered to you, you will be told.';
+
+/**
+ * A refusal found under the seat lock, after the form was accepted. Thrown so that nothing after the
+ * write runs (no stage move, no notice, no email), and caught at the foot of the handler, which shows
+ * its sentence as it is. The write it interrupted was rolled back.
+ */
+class OfferRefused extends Error {}
 
 // The application-status wording used on /admin/applications/[id], repeated here as pairs (the shape
 // it had in the .astro page this came from).
@@ -193,7 +218,10 @@ export async function loadOfferCase(id: string): Promise<OfferCase | null> {
     title: app.roleTitleSnapshot, slug: payRoleSlug,
   };
 
-  const existing = await db.select().from(offerLetters).where(eq(offerLetters.applicationId, id)).limit(1);
+  // The newest letter, which is the one the seat count reads (vacancy-register.ts, latest_offer). One
+  // application has one letter; if a second was ever written, both read the same one.
+  const existing = await db.select().from(offerLetters).where(eq(offerLetters.applicationId, id))
+    .orderBy(desc(offerLetters.createdAt)).limit(1);
   return { app, payRole, existingOffer: existing.length > 0 ? existing[0] : null };
 }
 
@@ -271,6 +299,60 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
   const showsPassword = input.surface !== 'desk';
   // Set where an action has finished; written once, after the handler.
   let audit: { action: string; entity: string; entityId: string; diff: Record<string, unknown> } | null = null;
+  // THE SEAT. What this write does to the role's seats, decided before anything is written (see
+  // seatPrecheck in src/lib/recruitment/seat-guard.ts). `issuedNow` is set where a write leaves a letter
+  // holding a seat it did not hold, so a waitlist place for this application is closed as offered after.
+  let seatCheck: SeatPrecheck = NO_SEAT_CHECK;
+  let issuedNow = false;
+  let seatWarning = '';
+  // Set when a portal account was made after the letter but could not be linked to it.
+  let accountNotLinked = '';
+  // Set when a letter was issued but its application could not be moved to the offer stage.
+  let applicationNotMoved = '';
+  const seatToday = civilToday();
+  const seatRoleId = app && app.roleId ? String(app.roleId) : '';
+  const seatActor = { userId: String(user.id || ''), name: String(user.name || user.email || 'People desk') };
+  // A closed application (closed, withdrawn or hired) is never offered the waitlist.
+  const appOpen = applicationIsOpen(app?.status);
+  /** Write through the lock when the gate is on; as before when it is off. */
+  const underSeat = async <T>(write: (ex: any) => Promise<T>, expectNoLetter: boolean): Promise<T> => {
+    if (!seatCheck.enforced) return write(db);
+    const w = await writeUnderSeatLock({ roleId: seatCheck.roleId, applicationId: id, todayIso: seatToday, expectNoLetter, write });
+    if (!w.ok) throw new OfferRefused(w.error + await waitlistHint(w.decision, appOpen, seatRoleId, id));
+    return w.value;
+  };
+  /** The seat gate's switch, read strictly: null when it cannot be read, which the precheck treats as on. */
+  const seatGate = () => featureSwitchState('recruitmentSeatGate');
+  /**
+   * Move the application to the offer stage once a letter is issued. Reported, never thrown: the letter
+   * is already written, and a failure here used to fall to the foot of the handler as "Failed: ...",
+   * which read as the letter not having been issued.
+   */
+  const moveToOfferStage = async () => {
+    try {
+      await db.update(applications).set({ status: 'offer', updatedAt: new Date() }).where(eq(applications.id, id));
+      app.status = 'offer';
+    } catch (e: any) {
+      const why = e?.cause?.message || e?.message || 'unknown reason';
+      console.error('[offer-letter] the application was not moved to the offer stage for', id, '-', why);
+      applicationNotMoved = 'The letter is issued, but the application was not moved to the offer stage (' + why
+        + '), so it still reads "' + appStatusWord(app.status) + '" in the funnel. '
+        + (input.surface === 'desk'
+          ? 'Its status is set in the admin console by whoever runs applications.'
+          : 'Set it on the application page (Status panel at /admin/applications/' + id + ').');
+    }
+  };
+  /** Link an account made after the letter was written. Reported, never thrown: the letter stands. */
+  const linkAccount = async (where: any, userId: string) => {
+    try {
+      await db.update(offerLetters).set({ createdUserId: userId }).where(where);
+    } catch (e: any) {
+      const why = e?.cause?.message || e?.message || 'unknown reason';
+      console.error('[offer-letter] account not linked to the letter for application', id, '-', why);
+      accountNotLinked = 'The portal account was made, but linking it to the letter failed (' + why
+        + '), so the candidate may be refused when they open the letter. Tell whoever runs the console.';
+    }
+  };
 
   const action = fd.get('action') as string;
 
@@ -280,7 +362,18 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
     errorMsg = NOT_ALLOWED;
   } else
   try {
-    if (action === 'extend_offer') {
+    if (action === 'extend_offer' && (seatCheck = await seatPrecheck({
+      // AN OFFER EXTENDED IS AN OFFER. With the seat gate on it is refused when no seat is free, as a
+      // letter is. It reserves nothing (a seat is held by a letter), so nothing is locked here: the letter
+      // that follows is counted again, under the lock.
+      roleId: seatRoleId, applicationId: id, todayIso: seatToday,
+      before: existingOffer ? seatFromLetter(existingOffer) : null,
+      after: seatFromLetter({ status: 'sent', expiryDate: null }),
+      gateEnforced: seatGate,
+      verb: 'extended',
+    })).refusal) {
+      errorMsg = seatCheck.refusal + await waitlistHint(seatCheck.decision, appOpen, seatRoleId, id);
+    } else if (action === 'extend_offer') {
       // Milestone only: mark the application stage as "offer extended" without
       // sending the formal letter. The letter is a separate step below.
       await db.update(applications).set({ status: 'offer', updatedAt: new Date() }).where(eq(applications.id, id));
@@ -361,7 +454,8 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
       }
       app.status = 'offer';
       successMsg = 'Offer extension confirmed. Application stage is now "Offer". Send the formal letter below when ready.';
-      audit = { action: 'offer.extended', entity: 'application', entityId: id, diff: {} };
+      if (seatCheck.note) seatWarning = seatCheck.note;
+      audit = { action: 'offer.extended', entity: 'application', entityId: id, diff: { seatGate: seatGateAudit(seatCheck), seatCounted: seatCheck.takesSeat } };
     } else if (action === 'email_offer') {
       // Only ever for a letter that already exists and has already been issued. Emailing a DRAFT
       // would hand somebody a link to a document the desk has not finished writing.
@@ -473,16 +567,47 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
       // and in the audit log, and shown on this page.
       const editNote = ((fd.get('editNote') as string) || '').trim().slice(0, 1000);
       const isRevision = !!existingOffer && existingOffer.status !== 'draft';
+      // A WITHDRAWN OR DECLINED LETTER SENT AGAIN IS A NEW OFFER. A correction used to set it back to
+      // `sent` with the withdrawal or decline still on the row, so the candidate's page offered it for
+      // signing while every seat count read it as withdrawn. The correction now clears them, keeps what
+      // they said on the letter's own record (content.revivals), and the letter takes a seat again:
+      // counted, and with the gate on written under the lock, like any new offer.
+      const beforeSeat = existingOffer ? seatFromLetter(existingOffer) : null;
+      const beforeState = beforeSeat ? offerState(beforeSeat, seatToday) : null;
       // A SIGNED LETTER IS A CONTRACT. Saving this form over one used to flip it back to "sent" with the
       // old signature still attached to new terms. Changing it now means reissuing it: the signed copy is
-      // kept on the record, the signature is cleared, and the person signs again.
-      const wasSigned = !!existingOffer && existingOffer.status === 'signed';
+      // kept on the record, the signature is cleared, and the person signs again. Signed is read as the
+      // form reads it (offerState, src/lib/offer-end-state.ts), so the form offers the reissue exactly
+      // where this asks for it.
+      const wasSigned = beforeState === 'signed';
       const reissue = fd.get('reissueSigned') === '1';
       const prevContent: any = (existingOffer as any)?.content || {};
       const signedHistory: any[] = Array.isArray(prevContent.signedHistory) ? prevContent.signedHistory : [];
       const priorLog: any[] = Array.isArray((existingOffer as any)?.content?.editLog) ? (existingOffer as any).content.editLog : [];
+      const revivesDead = !saveDraft && (beforeState === 'withdrawn' || beforeState === 'declined');
+      // A withdrawal or decline date left on a letter whose status says otherwise (a signed letter that
+      // was withdrawn and corrected before corrections cleared the date) is cleared by any send too, and
+      // kept in content.revivals: left on the row, it would read the letter sent now as withdrawn.
+      const leftoverEnding = !saveDraft && !revivesDead && (!!(existingOffer as any)?.withdrawnAt || !!(existingOffer as any)?.declinedAt);
+      const clearsEnded = revivesDead || leftoverEnding;
+      // A letter signed before it was withdrawn is signed again, as a reissue is: the signature is kept
+      // in signedHistory and cleared from the row.
+      const clearsSignature = wasSigned || (revivesDead && !!(existingOffer as any)?.signedAt);
+      const priorRevivals: any[] = Array.isArray(prevContent.revivals) ? prevContent.revivals : [];
+      const isoOrBlank = (v: any): string => { try { return v ? new Date(v).toISOString() : ''; } catch { return ''; } };
       if (!candidateName || !candidateEmail || !roleTitle || !signatoryName) {
         errorMsg = 'Required: candidate name, email, role, and signatory.';
+      } else if ((expiryDate && !isCivilDate(expiryDate)) || (responseDeadline && !isCivilDate(responseDeadline))) {
+        // The two dates the clock, the seat count and the candidate's page all read. Anything that is not a
+        // calendar date would be read as no date at all, and a letter with no expiry never lapses.
+        errorMsg = 'The ' + (expiryDate && !isCivilDate(expiryDate) ? 'expiry date' : 'reply-by date')
+          + ' must be a calendar date written YYYY-MM-DD. Nothing was saved.';
+      } else if (!saveDraft && expiryDate && expiryDate < seatToday) {
+        // A LETTER THAT HAS LAPSED IS NOT SENT. Sending, correcting or reissuing one with an expiry date in
+        // the past told the candidate their letter was ready to sign when their page refuses to let them.
+        // A draft keeps whatever date it was given; the date is asked again when it is sent.
+        errorMsg = 'The expiry date has passed (' + expiryDate + '), so the candidate would receive a letter they cannot sign. '
+          + 'Set an expiry date from today on, or withdraw the offer instead. Nothing was saved.';
       } else if (saveDraft && !!existingOffer && existingOffer.status !== 'draft') {
         // A LETTER THAT HAS GONE OUT IS NEVER A DRAFT AGAIN. The form offers "Save as draft" only
         // before a letter is sent, but the handler took the flag from any POST, so a hand-built one
@@ -493,6 +618,21 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
         errorMsg = 'This letter is already signed, so it was not changed. To change its terms, tick "Reissue for a new signature" and say what changed.';
       } else if (isRevision && editNote.length < 5) {
         errorMsg = 'This offer has already been sent. Write what you changed and why in "What changed" - it is kept with the letter. Nothing was saved.';
+      } else if ((seatCheck = await seatPrecheck({
+        // What the letter is now, and what this write leaves: a revival clears the withdrawal or decline,
+        // and a reissue clears the signature, exactly as the write below does.
+        roleId: seatRoleId, applicationId: id, todayIso: seatToday,
+        before: beforeSeat,
+        after: seatFromLetter({
+          ...(existingOffer || {}), status: saveDraft ? 'draft' : 'sent', expiryDate: expiryDate || null,
+          signedAt: clearsSignature ? null : (existingOffer as any)?.signedAt,
+          ...(clearsEnded ? { withdrawnAt: null, declinedAt: null } : {}),
+        }),
+        gateEnforced: seatGate,
+      })).refusal) {
+        // The seat gate is on and no seat is free (or none could be counted). Nothing is written, no
+        // account is made, nobody is told.
+        errorMsg = seatCheck.refusal + await waitlistHint(seatCheck.decision, appOpen, seatRoleId, id);
       } else {
         const integrityHash = integrityHmac([refNumber, candidateName, roleTitle, department, offerDate, employmentType]);
         const contentBlob = {
@@ -512,8 +652,8 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
           editLog: isRevision
             ? priorLog.concat([{ at: new Date().toISOString(), byName: user.name || user.email || 'People desk', note: editNote }]).slice(-50)
             : priorLog,
-          ...(wasSigned || signedHistory.length
-            ? { signedHistory: (wasSigned ? signedHistory.concat([{
+          ...(clearsSignature || signedHistory.length
+            ? { signedHistory: (clearsSignature ? signedHistory.concat([{
                 signedAt: existingOffer!.signedAt ? new Date(existingOffer!.signedAt as any).toISOString() : '',
                 signedName: prevContent.signedName || '', doc: prevContent.signedDoc || null,
                 content: prevContent.signedDoc ? undefined : { ...prevContent, signedHistory: undefined },
@@ -521,26 +661,20 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
                 reissuedAt: new Date().toISOString(), reissuedBy: user.name || user.email || 'People desk', reason: editNote,
               }]) : signedHistory).slice(-5) }
             : {}),
+          ...(clearsEnded || priorRevivals.length
+            ? { revivals: (clearsEnded ? priorRevivals.concat([{
+                at: new Date().toISOString(), byName: user.name || user.email || 'People desk',
+                from: revivesDead ? beforeState : ((existingOffer as any)?.withdrawnAt ? 'withdrawn' : 'declined'),
+                ...(leftoverEnding ? { leftover: 'The ' + ((existingOffer as any)?.withdrawnAt ? 'withdrawal' : 'decline') + ' date was still on the letter under the status ' + String(existingOffer?.status || '') + '.' } : {}),
+                withdrawnAt: isoOrBlank((existingOffer as any)?.withdrawnAt), withdrawnReason: String((existingOffer as any)?.withdrawnReason || ''),
+                declinedAt: isoOrBlank((existingOffer as any)?.declinedAt), declinedReason: String((existingOffer as any)?.declinedReason || ''),
+                note: editNote,
+              }]) : priorRevivals).slice(-10) }
+            : {}),
         };
-        if (isRevision) {
-          try {
-            const { logAudit } = await import('@/lib/audit');
-            await logAudit({ userId: user.id, action: 'offer.letter.edited', entity: 'offer_letter', entityId: String(existingOffer!.id), diff: { note: editNote } });
-          } catch (e: any) {
-            console.error('[offer-letter] edit audit', e?.cause?.message || e?.message);
-          }
-        }
-
         if (existingOffer) {
           const wasDraft = existingOffer.status === 'draft';
           const sendingNow = !saveDraft;
-          // Draft -> Send transition: create the account now if it wasn't yet.
-          let acct: any = null;
-          let tempPw = '';
-          if (wasDraft && sendingNow && !existingOffer.createdUserId) {
-            tempPw = genPassword();
-            acct = await createUserAccount(candidateEmail, candidateName, tempPw, templateType);
-          }
           const newStatus = sendingNow ? 'sent' : 'draft';
           const setVals: any = {
             templateType, content: contentBlob,
@@ -553,14 +687,41 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
             status: newStatus,
             updatedAt: new Date()
           };
-          if (acct?.userId) setVals.createdUserId = acct.userId;
-          if (wasSigned) Object.assign(setVals, { signedAt: null, signatureDataUrl: null, signatureIp: null, signatureUserAgent: null });
-          await db.update(offerLetters).set(setVals).where(eq(offerLetters.id, existingOffer.id));
-          if (wasDraft && sendingNow) {
-            if (app.status !== 'hired' && app.status !== 'offer') {
-              await db.update(applications).set({ status: 'offer', updatedAt: new Date() }).where(eq(applications.id, id));
-              app.status = 'offer';
+          if (clearsSignature) Object.assign(setVals, { signedAt: null, signatureDataUrl: null, signatureIp: null, signatureUserAgent: null });
+          if (clearsEnded) Object.assign(setVals, { withdrawnAt: null, withdrawnReason: null, declinedAt: null, declinedReason: null });
+          // Under the seat lock when this send takes a seat and the gate is on: refused there, nothing
+          // below runs and the update is rolled back.
+          //
+          // ONLY OVER THE LETTER AS IT WAS READ. Everything above was decided from its status: a letter
+          // signed, declined or withdrawn between that read and this write would otherwise be overwritten
+          // (a signature cleared without the reissue being asked for, a decline reopened). Matched on the
+          // status read, and refused when the row no longer has it.
+          const seenStatus = String(existingOffer.status);
+          await underSeat(async (ex) => {
+            const r = await ex.update(offerLetters).set(setVals)
+              .where(and(eq(offerLetters.id, existingOffer!.id), eq(offerLetters.status, seenStatus)))
+              .returning({ id: offerLetters.id });
+            if (!(Array.isArray(r) ? r : []).length) {
+              throw new OfferRefused('This letter changed while you were working on it (it may have just been signed, declined or withdrawn), so nothing was saved. Reload the page to see it as it is now.');
             }
+            return r;
+          }, false);
+          if (seatCheck.note) seatWarning = seatCheck.note;
+          // The letter is written. When it went out holding a seat it did not hold (a draft sent, or a
+          // correction that took a seat), a waitlist place for this application closes as offered, whatever
+          // happens to the steps below.
+          if (sendingNow && (wasDraft || seatCheck.takesSeat)) issuedNow = true;
+          // Draft -> Send transition: create the account now if it wasn't yet. AFTER the write, so a send
+          // refused under the seat lock leaves no account behind; linked to the letter by a second write.
+          let acct: any = null;
+          let tempPw = '';
+          if (wasDraft && sendingNow && !existingOffer.createdUserId) {
+            tempPw = genPassword();
+            acct = await createUserAccount(candidateEmail, candidateName, tempPw, templateType);
+            if (acct?.userId) await linkAccount(eq(offerLetters.id, existingOffer!.id), acct.userId);
+          }
+          if (wasDraft && sendingNow) {
+            if (app.status !== 'hired' && app.status !== 'offer') await moveToOfferStage();
             // AND THE CANDIDATE'S OWN TRACKER MOVES WITH IT.
             //
             // Issuing the letter wrote applications.status and stopped. applications.stage — the six
@@ -668,21 +829,42 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
                 ? 'Offer issued. TEMPORARY PASSWORD (copy now, shown once): ' + tempPw + ' — email ' + candidateEmail + (acct.handle ? ' OR handle ' + acct.handle : '') + '. Token: ' + existingOffer.token + '.'
                 : 'Offer issued. ' + NEW_ACCOUNT_ON_DESK(candidateEmail) + ' Token: ' + existingOffer.token + '.')
               : 'Offer issued. Token: ' + existingOffer.token + '.';
-            audit = { action: 'offer.letter.issued', entity: 'offer_letter', entityId: String(existingOffer.id), diff: { refNumber, accountCreated: !!acct?.isNew } };
+            audit = { action: 'offer.letter.issued', entity: 'offer_letter', entityId: String(existingOffer.id), diff: { refNumber, accountCreated: !!acct?.isNew, seatGate: seatGateAudit(seatCheck), seatTaken: seatCheck.takesSeat } };
           } else {
+            // A revival leaves the application where it was: what the application becomes is decided
+            // where applications are run, as it is after a withdrawal. Said, when it still reads closed.
+            const stillClosed = revivesDead && !applicationIsOpen(app.status)
+              ? (input.surface === 'desk'
+                ? ' The application is still marked "' + appStatusWord(app.status) + '". Its status is set in the admin console by whoever runs applications.'
+                : ' The application is still marked "' + appStatusWord(app.status) + '": set its status on the application page (Status panel at /admin/applications/' + id + ') so it matches the letter.')
+              : '';
             successMsg = saveDraft ? 'Draft saved. It has not been sent.'
+              : revivesDead ? 'Letter reissued. The offer had been ' + beforeState + ' and is open again; the '
+                + (beforeState === 'declined' ? 'decline' : 'withdrawal') + ' is kept on the letter record'
+                + (clearsSignature ? ', with the signature it had' : '') + '.' + stillClosed
               : wasSigned ? 'Letter reissued for a new signature. The earlier signed copy is kept on the record.'
               : 'Offer letter updated.';
-            // A revision is recorded above as offer.letter.edited, with its note. A draft save is not.
-            if (saveDraft) audit = { action: 'offer.letter.draft_saved', entity: 'offer_letter', entityId: String(existingOffer.id), diff: { refNumber } };
+            // Recorded after the write, so a correction refused under the seat lock (or one whose write
+            // failed) leaves no row saying it was made. A draft save is recorded as one.
+            audit = saveDraft
+              ? { action: 'offer.letter.draft_saved', entity: 'offer_letter', entityId: String(existingOffer.id), diff: { refNumber } }
+              : { action: 'offer.letter.edited', entity: 'offer_letter', entityId: String(existingOffer.id), diff: {
+                  note: editNote, seatGate: seatGateAudit(seatCheck), seatTaken: seatCheck.takesSeat,
+                  ...(revivesDead ? { revived: beforeState } : {}), ...(leftoverEnding ? { leftoverEndingCleared: true } : {}),
+                  ...(clearsSignature ? { signatureCleared: true } : {}),
+                } };
+            // A correction that took a seat (a revived letter, an expired one given a new date, a reissue
+            // for somebody who had left early) is an offer issued: its waitlist place was marked for
+            // closing as offered when the letter was written, above.
             const _who = existingOffer.createdUserId || app.applicantUserId;
             if (!saveDraft && _who) {
               try {
                 const { sendPushToUser } = await import('@/lib/push');
                 await sendPushToUser(_who, {
                   type: 'applicant_offer',
-                  title: wasSigned ? 'Your offer letter needs a new signature' : 'Your offer letter was updated',
-                  body: 'Read the updated letter' + (wasSigned ? ' and sign it again.' : ' before you sign it.'),
+                  title: revivesDead ? 'Your offer is open again' : wasSigned ? 'Your offer letter needs a new signature' : 'Your offer letter was updated',
+                  body: revivesDead ? 'Your offer letter was reissued. Read it before you sign it.'
+                    : 'Read the updated letter' + (wasSigned ? ' and sign it again.' : ' before you sign it.'),
                   url: '/portal/offer/' + existingOffer.token,
                   tag: 'offer-letter-' + id,
                 });
@@ -698,16 +880,10 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
           let internalHandle: string | null = null;
           let accountIsNew = false;
           let plaintextPw = '';
-          // Only provision an account + advance + notify when actually sending.
-          if (!saveDraft) {
-            plaintextPw = genPassword();
-            const accountResult = await createUserAccount(candidateEmail, candidateName, plaintextPw, templateType);
-            createdUserId = accountResult?.userId || null;
-            internalHandle = accountResult?.handle || null;
-            accountIsNew = accountResult?.isNew || false;
-          }
 
-          const _inserted = await db.insert(offerLetters).values({
+          // Under the seat lock when this letter takes a seat and the gate is on, which also refuses a
+          // second letter for the same application written a moment earlier.
+          const _inserted = await underSeat((ex) => ex.insert(offerLetters).values({
             token,
             applicationId: id,
             generatedByUserId: user.id,
@@ -725,19 +901,31 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
             expiryDate: expiryDate || null,
             responseDeadline: responseDeadline || null,
             // plaintextPassword intentionally omitted - do not store plaintext passwords
-            createdUserId: createdUserId
-          }).returning({ id: offerLetters.id });
+            // The account is linked below, once the letter is written.
+            createdUserId: null
+          }).returning({ id: offerLetters.id }), true);
+          if (seatCheck.note) seatWarning = seatCheck.note;
+          // The letter is written: a waitlist place for this application closes as offered, whatever
+          // happens to the steps below.
+          if (!saveDraft) issuedNow = true;
           const _newOfferId = String((Array.isArray(_inserted) ? _inserted : [])[0]?.id || '');
+          // Only provision an account + advance + notify when actually sending. AFTER the letter is
+          // written, so a letter refused under the seat lock leaves no account behind.
+          if (!saveDraft) {
+            plaintextPw = genPassword();
+            const accountResult = await createUserAccount(candidateEmail, candidateName, plaintextPw, templateType);
+            createdUserId = accountResult?.userId || null;
+            internalHandle = accountResult?.handle || null;
+            accountIsNew = accountResult?.isNew || false;
+            if (createdUserId) await linkAccount(_newOfferId ? eq(offerLetters.id, _newOfferId) : eq(offerLetters.token, token), createdUserId);
+          }
           if (saveDraft) {
             successMsg = 'Draft saved (not sent). Review it, then click "Generate & send" to issue. Token: ' + token + '.';
             audit = { action: 'offer.letter.draft_saved', entity: 'offer_letter', entityId: _newOfferId, diff: { refNumber } };
           } else {
             // Sending the formal letter implies the offer is extended - advance
             // the application stage so status reflects it everywhere.
-            if (app.status !== 'hired' && app.status !== 'offer') {
-              await db.update(applications).set({ status: 'offer', updatedAt: new Date() }).where(eq(applications.id, id));
-              app.status = 'offer';
-            }
+            if (app.status !== 'hired' && app.status !== 'offer') await moveToOfferStage();
             // AND THE CANDIDATE'S OWN TRACKER MOVES WITH IT.
             //
             // Issuing the letter wrote applications.status and stopped. applications.stage — the six
@@ -841,18 +1029,114 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
             } else {
               successMsg = 'Offer letter issued. Token: ' + token + '. Existing account — the candidate keeps their current password (handle ' + (internalHandle || candidateEmail) + ').';
             }
-            audit = { action: 'offer.letter.issued', entity: 'offer_letter', entityId: _newOfferId, diff: { refNumber, accountCreated: accountIsNew } };
+            audit = { action: 'offer.letter.issued', entity: 'offer_letter', entityId: _newOfferId, diff: { refNumber, accountCreated: accountIsNew, seatGate: seatGateAudit(seatCheck), seatTaken: seatCheck.takesSeat } };
           }
         }
       }
+    } else if (action === 'waitlist_add') {
+      // THE WAITLIST, WHEN EVERY SEAT IS HELD. Offered only then: with a seat free, the answer is an
+      // offer; with the vacancy paused, closed or without approved seats, there is nothing to wait for.
+      const note = String(fd.get('waitlistNote') || '').trim().slice(0, 1000);
+      if (!seatRoleId) {
+        errorMsg = 'This application is not for a listed role, so there is no waitlist to join. Nothing was saved.';
+      } else if (!appOpen) {
+        // A waitlist place for an application that is closed, withdrawn or hired would be a place
+        // nobody can be offered: the hiring clock and the offer page both skip it.
+        errorMsg = (String(app?.status || '') === 'hired' ? 'This candidate is already hired' : 'This application is ' + appStatusWord(app?.status).toLowerCase())
+          + ', so they were not put on the waitlist. Nothing was saved.';
+      } else {
+        const seat = await readOfferSeat(seatRoleId, id, seatToday);
+        const d = seat.decision;
+        if (!seat.readable || !d) {
+          errorMsg = 'The seats could not be counted, so nobody was put on the waitlist: ' + String(seat.reason || (seat.roleMissing ? 'the role no longer exists' : 'unknown reason')).slice(0, 200);
+        } else if (!seat.countsExact) {
+          // Every seat held is a claim about the whole count. With the register or the requisitions
+          // unread, a seat may be free (a joiner who left, a requisition that approved more seats).
+          errorMsg = 'The seats could not be counted exactly, so nobody was put on the waitlist: ' + seat.inexactReason;
+        } else if (d.ok && d.joined) {
+          errorMsg = 'This candidate has joined, so they hold a seat as a joiner and were not put on the waitlist.';
+        } else if (applicationHoldsSeat(d)) {
+          // By the count, not the letter alone: a signed letter whose holder joined and left early holds
+          // nothing, so somebody who left early can wait for a seat again.
+          errorMsg = 'This candidate already holds a seat with a live offer, so they were not put on the waitlist.';
+        } else if (d.ok) {
+          errorMsg = 'A seat is free on this role, so the candidate was not put on the waitlist. Issue the offer instead.';
+        } else if (!d.waitlist) {
+          errorMsg = d.reason + ' The waitlist is for a vacancy whose every seat is held, so nobody was put on it.';
+        } else {
+          const w = await addToWaitlist({ roleId: seatRoleId, applicationId: id, note, actor: seatActor });
+          if (!w.ok) {
+            errorMsg = w.error + (w.tableMissing ? '' : ' Nothing was saved.');
+          } else if (w.already) {
+            successMsg = 'Already on the waitlist for this role. Nothing changed.';
+          } else {
+            // The note is written whether or not anybody can read it: it is the record on the thread. Only
+            // an application with a portal account can be read by its candidate (the thread page asks for
+            // the applicant's own account), so without one nobody is told by it.
+            let noteWritten = true;
+            try {
+              await db.insert(applicationMessages).values({
+                applicationId: id, senderUserId: user.id, senderRole: 'system', senderName: 'System',
+                body: WAITLIST_THREAD_MESSAGE, isSystem: true,
+              });
+            } catch (e: any) {
+              noteWritten = false;
+              console.error('[offer-letter] waitlist thread message not written for', id, '-', e?.cause?.message || e?.message);
+              candidateNotTold = 'They are on the waitlist, but the note telling them so was NOT added to their thread. Tell them yourself.';
+            }
+            if (noteWritten && !app?.applicantUserId) {
+              candidateNotTold = 'This application has no portal account attached, so the candidate cannot read the note on their thread. Tell them yourself.';
+            }
+            successMsg = 'Put on the waitlist for this role. Their application status is unchanged'
+              + (candidateNotTold ? '.' : ', and they are told on their application thread.');
+            audit = { action: 'recruitment.waitlist.add', entity: 'application', entityId: id, diff: { roleId: seatRoleId, waitlistId: w.id || '' } };
+          }
+        }
+      }
+    } else if (action === 'waitlist_leave') {
+      const reason = String(fd.get('reason') || '').trim();
+      // The place the page showed, so a page opened before the candidate was taken off and put back
+      // cannot close the newer place. A page from before it was posted names only the application.
+      const entryId = String(fd.get('entry') || '').trim();
+      if (!seatRoleId) {
+        errorMsg = 'This application is not for a listed role, so it is on no waitlist. Nothing was changed.';
+      } else {
+        const w = await closeWaitlistEntry({ roleId: seatRoleId, applicationId: id, entryId, status: 'removed', reason, actor: seatActor });
+        if (!w.ok) {
+          errorMsg = w.error;
+        } else if (!w.closed) {
+          errorMsg = 'That place is no longer waiting on this role, so nothing was changed. Reload the page.';
+        } else {
+          successMsg = 'Taken off the waitlist, with your reason, which is kept with the place. The candidate is not told by this, and their application status is unchanged.';
+          audit = { action: 'recruitment.waitlist.remove', entity: 'application', entityId: id, diff: { roleId: seatRoleId, waitlistId: entryId, reason } };
+        }
+      }
+    } else if (action === 'withdraw' && existingOffer && !offerClock(existingOffer as any, civilToday()).canRevoke) {
+      // The page offers Revoke only where offerClock() says a letter can be revoked: not a draft nobody
+      // was sent, and not a letter already withdrawn or declined. A hand-built or repeated POST is
+      // refused the same way, so the candidate is not told twice, or told about a letter they never had.
+      errorMsg = 'This letter cannot be revoked: it is ' + offerClock(existingOffer as any, civilToday()).label.toLowerCase() + '. Nothing was changed.';
+    } else if (action === 'withdraw' && existingOffer
+      && String(fd.get('seenStatus') ?? '').trim() !== '' && String(fd.get('seenStatus')).trim() !== String(existingOffer.status)) {
+      // THE LETTER CHANGED AFTER THE PAGE WAS OPENED. The revoke form says what it withdraws (a live
+      // offer, or one the candidate has signed) and asks for that acknowledgement; it carries the status
+      // it was shown with, so a letter signed while the page sat open is not rescinded under the words
+      // for a live one.
+      errorMsg = 'This letter changed after you opened the page (it may have just been signed), so nothing was withdrawn. Reload the page, read where it stands, and revoke it from there if you still mean to.';
     } else if (action === 'withdraw' && existingOffer) {
       const reason = ((fd.get('reason') as string) || '').trim();
-      await db.update(offerLetters).set({
+      // Only over the letter as it was read: a signature or a decline that lands between that read and
+      // this write is not overwritten by a withdrawal decided without it.
+      const withdrawn = await db.update(offerLetters).set({
         status: 'withdrawn',
         withdrawnAt: new Date(),
         withdrawnReason: reason || null,
         updatedAt: new Date()
-      }).where(eq(offerLetters.id, existingOffer.id));
+      }).where(and(eq(offerLetters.id, existingOffer.id), eq(offerLetters.status, String(existingOffer.status))))
+        .returning({ id: offerLetters.id });
+      if (!(Array.isArray(withdrawn) ? withdrawn : []).length) {
+        throw new OfferRefused('This letter changed after you opened the page (it may have just been signed), so nothing was withdrawn. Reload the page, read where it stands, and revoke it from there if you still mean to.');
+      }
 
       // THE PERSON WHOSE JOB IT WAS IS TOLD.
       //
@@ -912,11 +1196,32 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
       audit = { action: 'offer.letter.withdrawn', entity: 'offer_letter', entityId: String(existingOffer.id), diff: { reason: reason || '' } };
     }
   } catch (err: any) {
-    // `.message` on a drizzle error is only the failed SQL; the reason lives on `.cause`.
-    const real = err?.cause?.message || err?.message;
-    console.error('[offer-letter] action failed for application', id, '-', real);
-    errorMsg = 'Failed: ' + (real || 'Unknown');
+    if (err instanceof OfferRefused) {
+      // Refused under the seat lock: the write was rolled back and nothing after it ran.
+      errorMsg = err.message;
+      successMsg = '';
+      audit = null;
+    } else {
+      // `.message` on a drizzle error is only the failed SQL; the reason lives on `.cause`.
+      const real = err?.cause?.message || err?.message;
+      console.error('[offer-letter] action failed for application', id, '-', real);
+      errorMsg = 'Failed: ' + (real || 'Unknown');
+    }
   }
+
+  // A LETTER ISSUED TO SOMEBODY WHO WAS WAITING CLOSES THEIR PLACE ON THE WAITLIST, as offered. No table
+  // means no waitlist, so nothing to close; any other failure is said beside the result.
+  if (issuedNow && seatRoleId) {
+    const wl = await closeWaitlistEntry({ roleId: seatRoleId, applicationId: id, status: 'offered', reason: 'Offer letter issued.', actor: seatActor });
+    if (!wl.ok && !wl.tableMissing) {
+      errorMsg = (errorMsg ? errorMsg + ' ' : '') + 'The offer is issued, but its waitlist entry was not marked as offered: ' + wl.error;
+    } else if (wl.ok && wl.closed) {
+      successMsg = (successMsg ? successMsg + ' ' : '') + 'Their place on the waitlist is closed as offered.';
+      if (audit) audit = { ...audit, diff: { ...audit.diff, waitlistClosed: true } };
+    }
+  }
+  // Set only after a letter was written beyond the seats with the gate off: true whatever followed.
+  if (seatWarning) errorMsg = (errorMsg ? errorMsg + ' ' : '') + seatWarning;
 
   // EVERY ACTION THAT FINISHED IS RECORDED. Issuing, saving a draft, extending and withdrawing an offer
   // wrote no audit row before this moved here: only an edit to a sent letter and the email itself
@@ -948,13 +1253,16 @@ export async function runOfferAction(input: OfferActionInput): Promise<OfferActi
   // reported separately when it did not happen.
   if (candidateNotTold) errorMsg = (errorMsg ? errorMsg + ' ' : '') + candidateNotTold;
   if (stageNotMoved) errorMsg = (errorMsg ? errorMsg + ' ' : '') + stageNotMoved;
+  if (accountNotLinked) errorMsg = (errorMsg ? errorMsg + ' ' : '') + accountNotLinked;
+  if (applicationNotMoved) errorMsg = (errorMsg ? errorMsg + ' ' : '') + applicationNotMoved;
   // Kept as its OWN pair rather than folded into successMsg/errorMsg: "the offer was issued" and
   // "the candidate has it in their inbox" are different facts, and this page's history is entirely
   // about the second one being assumed from the first.
   if (letterSendOk) successMsg = (successMsg ? successMsg + ' ' : '') + letterSendOk;
   if (letterSendErr) errorMsg = (errorMsg ? errorMsg + ' ' : '') + letterSendErr;
 
-  const refresh = await db.select().from(offerLetters).where(eq(offerLetters.applicationId, id)).limit(1);
+  const refresh = await db.select().from(offerLetters).where(eq(offerLetters.applicationId, id))
+    .orderBy(desc(offerLetters.createdAt)).limit(1);
   existingOffer = refresh.length > 0 ? refresh[0] : null;
 
   return { errorMsg, successMsg, letterSendRemoved, offer: existingOffer };
@@ -1080,9 +1388,6 @@ export function offerFormModel(input: OfferFormInput) {
   const editLog: any[] = Array.isArray(defaults.editLog) ? defaults.editLog : [];
   const fmtEditWhen = (iso: string) => { try { return new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return String(iso || ''); } };
   const refNum = (currentOffer && currentOffer.refNumber) ? currentOffer.refNumber : defaultRef;
-  const isWithdrawn = currentOffer && currentOffer.status === 'withdrawn';
-  const isSigned = currentOffer && currentOffer.status === 'signed';
-  const isDeclined = currentOffer && currentOffer.status === 'declined';
 
   // Two independent milestones surfaced as status:
   //  1. Offer extension - the application stage ('offer' or 'hired')
@@ -1101,10 +1406,17 @@ export function offerFormModel(input: OfferFormInput) {
   // two columns the candidate's page has always counted down, so the two surfaces can no longer
   // disagree about whether an offer is still open.
   const clock = offerClock(currentOffer as any, civilToday());
+  // Signed, withdrawn and declined are read from the clock, which reads them as every other screen does
+  // (src/lib/offer-end-state.ts): a letter withdrawn after it was signed is withdrawn here too, and the
+  // reissue the form offers for a signed letter is the one the handler asks for.
+  const isSigned = !!currentOffer && clock.state === 'signed';
+  const isWithdrawn = !!currentOffer && clock.state === 'withdrawn';
+  const isDeclined = !!currentOffer && clock.state === 'declined';
   const letterStatusLabel = !currentOffer ? 'Not sent'
     : isSigned ? 'Signed by candidate'
     : isWithdrawn ? 'Revoked'
     : isDeclined ? 'Declined'
+    : clock.state === 'draft' ? 'Draft - not sent'
     : clock.state === 'expired' ? 'Expired - no longer signable'
     : clock.state === 'overdue' ? 'Sent - reply overdue'
     : 'Sent - awaiting signature';

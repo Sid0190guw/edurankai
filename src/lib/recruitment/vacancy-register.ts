@@ -39,6 +39,15 @@ import { confirmationsForGate, readConfirmations, type StoredConfirmation, type 
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
 
+/**
+ * The statement failed because a table it names does not exist (42P01). For the HR register and the
+ * requisitions that is a fact about the data, not a failed read: no table, no rows. Any other failure
+ * (a missing column, a timeout, a dropped connection) leaves the count unknown.
+ */
+export function isMissingRelation(e: any): boolean {
+  return String(e?.cause?.code || e?.code || '') === '42P01' || /relation "[^"]+" does not exist/i.test(reasonOf(e));
+}
+
 /** Text values out of a jsonb array, a Postgres array or a JSON string of either. Blank items dropped. */
 export function textList(v: unknown): string[] {
   if (Array.isArray(v)) return v.map((x) => (x == null ? '' : String(x).trim())).filter(Boolean);
@@ -448,11 +457,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A role filter that is either absent or a valid id. A malformed id reads nothing rather than failing. */
 const badRoleId = (roleId?: string) => roleId != null && !UUID.test(roleId);
 
-/** Every role (or one), with the optional columns through to_jsonb. Departments are certain to exist. */
-export async function readRoleRegister(roleId?: string): Promise<Read<RegisterRole>> {
-  if (badRoleId(roleId)) return { readable: true, rows: [], reason: null };
-  try {
-    const r = await db.execute(sql`
+/**
+ * The role register statement, for one role or every role. Exported so the seat lock
+ * (src/lib/recruitment/seat-guard.ts) reads the role inside its transaction with the SAME columns the
+ * screens read. A fresh fragment per call: one fragment shared between statements can mis-bind.
+ */
+export function roleRegisterQuery(roleId?: string) {
+  return sql`
       SELECT r.id::text AS id, r.slug, r.title, r.level::text AS level, r.engagement_type::text AS engagement_type,
              r.duration, r.department_id, d.name AS department_name, r.is_open,
              to_char(r.application_deadline AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS deadline_on,
@@ -478,7 +489,14 @@ export async function readRoleRegister(roleId?: string): Promise<Read<RegisterRo
         LEFT JOIN departments d ON d.id = r.department_id
         CROSS JOIN LATERAL (SELECT to_jsonb(r) AS x) j
        ${roleId != null ? sql`WHERE r.id = ${roleId}::uuid` : sql``}
-       ORDER BY d.sort_order NULLS LAST, d.name NULLS LAST, r.sort_order, r.title`);
+       ORDER BY d.sort_order NULLS LAST, d.name NULLS LAST, r.sort_order, r.title`;
+}
+
+/** Every role (or one), with the optional columns through to_jsonb. Departments are certain to exist. */
+export async function readRoleRegister(roleId?: string): Promise<Read<RegisterRole>> {
+  if (badRoleId(roleId)) return { readable: true, rows: [], reason: null };
+  try {
+    const r = await db.execute(roleRegisterQuery(roleId));
     return { readable: true, rows: rowsOf(r).map(roleFromRow), reason: null };
   } catch (e: any) {
     console.error('[recruitment/vacancy-register] roles', reasonOf(e));
@@ -487,13 +505,11 @@ export async function readRoleRegister(roleId?: string): Promise<Read<RegisterRo
 }
 
 /**
- * The latest offer and the register row for every application that has either. When the HR register
- * cannot be read, the offers are read alone and `joinersReadable` says so: reservations without
- * joiners undercount joined seats, and the screen must not present that as a fact.
+ * The seat holder statement: the latest offer and the register row for every application to a role
+ * (or to the one named). `withJoiners` false reads the offers alone, for a database whose HR register
+ * cannot be read. Exported for the seat lock, like roleRegisterQuery(). Fresh fragments every call.
  */
-export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> & { joinersReadable: boolean }> {
-  if (badRoleId(roleId)) return { readable: true, joinersReadable: true, rows: [], reason: null };
-  // Fresh fragments for each statement: one fragment shared between two statements can mis-bind.
+export function seatHoldersQuery(roleId: string | undefined, withJoiners: boolean) {
   const forRole = () => (roleId != null ? sql`AND a.role_id = ${roleId}::uuid` : sql``);
   const offerCte = () => sql`
     latest_offer AS (
@@ -504,8 +520,8 @@ export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> 
         FROM offer_letters ol
        ORDER BY ol.application_id, ol.created_at DESC
     )`;
-  try {
-    const r = await db.execute(sql`
+  if (withJoiners) {
+    return sql`
       WITH ${offerCte()},
       emp AS (
         SELECT DISTINCT ON (he.application_id) he.application_id, he.joining_date::text AS joining_date,
@@ -522,42 +538,67 @@ export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> 
         JOIN applications a ON a.id = ids.application_id
         LEFT JOIN latest_offer lo ON lo.application_id = ids.application_id
         LEFT JOIN emp ON emp.application_id = ids.application_id
-       WHERE a.role_id IS NOT NULL ${forRole()}`);
-    return { readable: true, joinersReadable: true, rows: rowsOf(r).map(holderFromRow), reason: null };
-  } catch (e: any) {
-    console.error('[recruitment/vacancy-register] holders', reasonOf(e));
-    try {
-      const r = await db.execute(sql`
+       WHERE a.role_id IS NOT NULL ${forRole()}`;
+  }
+  return sql`
         WITH ${offerCte()}
         SELECT a.role_id::text AS role_id, a.id::text AS application_id,
                lo.id::text AS offer_id, lo.status AS offer_status, lo.expiry_date, lo.signed_on, lo.withdrawn_on, lo.declined_on,
                NULL AS joining_date, NULL AS employment_status, NULL AS exit_date, FALSE AS employed
           FROM latest_offer lo
           JOIN applications a ON a.id = lo.application_id
-         WHERE a.role_id IS NOT NULL ${forRole()}`);
-      return { readable: true, joinersReadable: false, rows: rowsOf(r).map(holderFromRow), reason: reasonOf(e) };
+         WHERE a.role_id IS NOT NULL ${forRole()}`;
+}
+
+/**
+ * The latest offer and the register row for every application that has either. When the HR register
+ * cannot be read, the offers are read alone and `joinersReadable` says so: reservations without
+ * joiners undercount joined seats, and the screen must not present that as a fact.
+ *
+ * `joinersAbsent` is set when the register read failed only because a table does not exist and the
+ * offers alone were then read. The offers statement names every table but hr_employees, so that table
+ * is the one missing: nobody has a register row, and the offers alone are the whole count.
+ */
+export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> & { joinersReadable: boolean; joinersAbsent?: boolean }> {
+  if (badRoleId(roleId)) return { readable: true, joinersReadable: true, joinersAbsent: false, rows: [], reason: null };
+  try {
+    const r = await db.execute(seatHoldersQuery(roleId, true));
+    return { readable: true, joinersReadable: true, joinersAbsent: false, rows: rowsOf(r).map(holderFromRow), reason: null };
+  } catch (e: any) {
+    console.error('[recruitment/vacancy-register] holders', reasonOf(e));
+    try {
+      const r = await db.execute(seatHoldersQuery(roleId, false));
+      return { readable: true, joinersReadable: false, joinersAbsent: isMissingRelation(e), rows: rowsOf(r).map(holderFromRow), reason: reasonOf(e) };
     } catch (e2: any) {
       console.error('[recruitment/vacancy-register] offers', reasonOf(e2));
-      return { readable: false, joinersReadable: false, rows: [], reason: reasonOf(e2) };
+      return { readable: false, joinersReadable: false, joinersAbsent: false, rows: [], reason: reasonOf(e2) };
     }
   }
 }
 
-/** Requisitions linked to a role (or to the one named). The table exists only once the bootstrap has created it. */
-export async function readLinkedRequisitions(roleId?: string): Promise<Read<LinkedRequisition>> {
-  if (badRoleId(roleId)) return { readable: true, rows: [], reason: null };
-  try {
-    const r = await db.execute(sql`
+/** The requisition statement for a role (or every role). Exported for the seat lock. */
+export function requisitionsQuery(roleId?: string) {
+  return sql`
       SELECT id::text AS id, opened_role_id::text AS opened_role_id, status, headcount,
              to_char(finance_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS finance_on, finance_approved_by::text AS finance_by,
              to_char(leadership_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS leadership_on, leadership_approved_by::text AS leadership_by
         FROM hiring_requisitions
        WHERE opened_role_id IS NOT NULL ${roleId != null ? sql`AND opened_role_id = ${roleId}::uuid` : sql``}
-       ORDER BY created_at`);
-    return { readable: true, rows: rowsOf(r).map(requisitionFromRow), reason: null };
+       ORDER BY created_at`;
+}
+
+/**
+ * Requisitions linked to a role (or to the one named). The table exists only once the bootstrap has
+ * created it; `tableMissing` says the read failed for that reason alone, so there are none.
+ */
+export async function readLinkedRequisitions(roleId?: string): Promise<Read<LinkedRequisition> & { tableMissing?: boolean }> {
+  if (badRoleId(roleId)) return { readable: true, tableMissing: false, rows: [], reason: null };
+  try {
+    const r = await db.execute(requisitionsQuery(roleId));
+    return { readable: true, tableMissing: false, rows: rowsOf(r).map(requisitionFromRow), reason: null };
   } catch (e: any) {
     console.error('[recruitment/vacancy-register] requisitions', reasonOf(e));
-    return { readable: false, rows: [], reason: reasonOf(e) };
+    return { readable: false, tableMissing: isMissingRelation(e), rows: [], reason: reasonOf(e) };
   }
 }
 

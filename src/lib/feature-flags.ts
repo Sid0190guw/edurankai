@@ -10,9 +10,9 @@ export interface FlagDef { key: string; env: string; label: string; desc: string
 
 // Catalog — add a row here to expose a new flag in the admin panel.
 //
-// A ROW HERE IS A PROMISE THAT SOMETHING ASKS isFeatureEnabled() FOR IT. `storyReading` was in this
-// list, so /admin/feature-flags rendered it with a working toggle and a source badge — and
-// isFeatureEnabled('storyReading') is called NOWHERE in the repository. Toggling it wrote a row to
+// A ROW HERE IS A PROMISE THAT SOMETHING ASKS isFeatureEnabled() (or featureSwitchState()) FOR IT.
+// `storyReading` was in this list, so /admin/feature-flags rendered it with a working toggle and a
+// source badge — and isFeatureEnabled('storyReading') is called NOWHERE in the repository. Toggling it wrote a row to
 // feature_flags, reported success, and changed nothing on any surface. Its two siblings are read for
 // real (aiTutor at /aquintutor/converse and /aquintutor/dashboard; dailyChallenge at
 // /aquintutor/daily and the same dashboard), which is exactly why the dead one was invisible: it sat
@@ -37,6 +37,14 @@ export const FLAG_CATALOG: FlagDef[] = [
   // and written into the event, and nothing is refused. Off until the owner decides, because turning it
   // on blocks every role that has no recorded confirmations yet.
   { key: 'recruitmentPublicationGate', env: 'RECRUITMENT_PUBLICATION_GATE', label: 'Recruitment publication gate', desc: 'Refuse to publish, resume or reopen a vacancy until the work, supervisor, budget and compliance are confirmed and its seats approved (/admin/recruitment/seats). Off: blockers are shown and nothing is refused.', def: false, group: 'Recruitment' },
+  // Read by the offer handler (src/lib/hr/offer-actions.ts, through src/lib/recruitment/seat-guard.ts),
+  // which both offer pages run: /admin/applications/[id]/offer-letter and /portal/hr/offers/[id]. On: an
+  // offer that would take a seat is written under a row lock on its role, and refused when no approved
+  // seat is free, the role has no approved seats, or the vacancy is not open; the candidate can be put on
+  // the waitlist instead. Off, the default: offers are written as before, and the page says when one goes
+  // beyond the approved seats. Off until the owner decides, because most roles have no approved seats
+  // recorded yet and every offer on them would be refused.
+  { key: 'recruitmentSeatGate', env: 'RECRUITMENT_SEAT_GATE', label: 'Recruitment seat gate', desc: 'Refuse an offer (a letter issued, sent again or extended) when every approved seat of its role is held by a joiner or a live offer, when the role has no approved seats, when the vacancy is not open, or when the seats cannot be counted. Only when every seat is held can the candidate be put on the waitlist instead. Off: offers are issued as before and the offer page says when one goes beyond the seats.', def: false, group: 'Recruitment' },
   { key: 'samarthEngagementCheckout', env: 'SAMARTH_ENGAGEMENT_CHECKOUT', label: 'SAMARTH engagement checkout', desc: 'Online payment of accepted SAMARTH quotations whose payment method is online. Off: engagements are invoiced.', def: true, group: 'SAMARTH' },
 ];
 
@@ -67,13 +75,28 @@ function ensureSchema(): Promise<void> {
   return ready;
 }
 
-async function dbFlags(): Promise<Record<string, boolean>> {
+const missingTable = (e: any): boolean => String(e?.cause?.code || e?.code || '') === '42P01'
+  || /relation "[^"]+" does not exist/i.test(String(e?.cause?.message || e?.message || ''));
+
+/**
+ * The admin overrides, or null when they could not be read. A missing table holds no override, so it
+ * reads as none; any other failure is unknown, which is not the same as "no override".
+ */
+async function readOverrides(): Promise<Record<string, boolean> | null> {
   try {
     await ensureSchema();
     const out: Record<string, boolean> = {};
     for (const r of rows(await db.execute(sql`SELECT key, enabled FROM feature_flags`))) out[r.key] = !!r.enabled;
     return out;
-  } catch { return {}; }
+  } catch (e: any) {
+    if (missingTable(e)) return {};
+    console.error('[feature-flags] the switches could not be read -', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+async function dbFlags(): Promise<Record<string, boolean>> {
+  return (await readOverrides()) || {};
 }
 
 /** Resolve one flag (async). DB override > env > default. */
@@ -81,6 +104,24 @@ export async function isFeatureEnabled(key: string): Promise<boolean> {
   const cat = FLAG_CATALOG.find((f) => f.key === key);
   if (!cat) return false;
   const overrides = await dbFlags();
+  if (key in overrides) return overrides[key];
+  const env = envOverride(cat.env);
+  if (env !== null) return env;
+  return cat.def;
+}
+
+/**
+ * One flag, or null when it cannot be known: the admin overrides could not be read, so an override
+ * that the environment and the default would contradict may be in force. For a switch that refuses
+ * something when it is on (the recruitment seat gate), the caller treats null as on, so a failed read
+ * never lets through what the switch would have refused. isFeatureEnabled() answers the environment or
+ * the default instead, which is right for a switch that only shows something.
+ */
+export async function featureSwitchState(key: string): Promise<boolean | null> {
+  const cat = FLAG_CATALOG.find((f) => f.key === key);
+  if (!cat) return false;
+  const overrides = await readOverrides();
+  if (overrides === null) return null;
   if (key in overrides) return overrides[key];
   const env = envOverride(cat.env);
   if (env !== null) return env;

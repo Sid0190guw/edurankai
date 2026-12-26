@@ -28,10 +28,13 @@ In the order it will be done. Each item names what proves it finished.
    `/admin/recruitment/seats`, `/admin/recruitment/coverage` and `/admin/recruitment/tools`.
 2. **Recruitment C: stored state and wiring.** C1 done in this pull request: the desk at
    `/admin/recruitment/seats/[id]`, stored confirmations and vacancy events, the publication-gate switch,
-   reasons on the role editor's stopping statuses. Next, C2: offers reserve seats under a row lock, the
-   waitlist, automatic filled and reopen, seat counts on careers pages, and one distribution decision
-   read by JobPosting markup, the jobs feed and the sitemap. Then C3: acknowledgements and pay sources.
-   Proof: concurrency test for offers, live check of a closed role leaving every surface.
+   reasons on the role editor's stopping statuses. C2a done in this pull request: offers take seats under
+   a row lock behind the switch `recruitmentSeatGate`, the stored waitlist on both offer pages and both
+   vacancy desks, the seats on both offer pages, and reverse scripts (proof: the concurrency test in
+   `src/lib/recruitment/seat-guard.test.ts`). Next, C2b: seat counts and the waitlist on careers pages,
+   one distribution decision read by the careers pages, JobPosting markup, the jobs feed and the
+   sitemap, and automatic filled and reopen behind a switch with a dry run. Then C3: acknowledgements
+   and pay sources. Proof: live check of a closed role leaving every surface.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -42,7 +45,7 @@ In the order it will be done. Each item names what proves it finished.
    new spending: interviews, approval deadlines and hiring deadlines on the personal calendar with week,
    month and agenda views (XX-7); the availability engine over the calendar's sources (XX-8); one slot
    booking engine with reservation under a lock (XX-10), then interview scheduling on it (XX-13 to XX-15);
-   form versioning (XX-29). Calls of two to five people are done (this pull request). A forwarding server
+   form versioning (XX-29). Calls of two to five people are done (#82). A forwarding server
    for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 
@@ -64,6 +67,31 @@ In the order it will be done. Each item names what proves it finished.
   tables), or running `db/recruitment-schema.sql`.
 - Whether to switch on the publication gate (`recruitmentPublicationGate` at `/admin/feature-flags`).
   On, every role without recorded confirmations can no longer be published, resumed or reopened.
+- Whether to switch on the seat gate (`recruitmentSeatGate` at `/admin/feature-flags`). On, an offer is
+  refused when every approved seat of its role is held, when the role has no approved seats recorded,
+  or when the vacancy is not open (paused, closed, filled, held or a draft). Most roles have no approved
+  seats yet, so record them first (the vacancy desk's Change the approved seats, or an approved
+  requisition). Pressing **Create module tables** also creates the waitlist (`recruitment-waitlist`).
+  Four things to know before switching it on:
+  - On, an offer is also refused while the seats cannot be counted exactly: when the HR register or the
+    approved requisitions fail to read for any reason other than the table not existing (a timeout, a
+    dropped connection). The page says which part failed. Off, nothing is refused for this.
+  - The hiring clock can close an application that is on a waitlist. Its place is then shown on the
+    vacancy desk as still marked waiting but not counted, for a person to take off with a reason; the
+    clock does not close it.
+  - A change to a role's seats on the vacancy desk is planned from the counts read when it was posted,
+    not under the offers' lock. An offer issued at that moment is still counted correctly, but the role
+    can end with more holders than seats. The seats pages then say "More people hold seats than there
+    are seats", for a person to resolve.
+  - Every reader of a letter now applies one rule (`src/lib/offer-end-state.ts`): the stored status
+    decides first, and the withdrawal, decline and signature dates decide only under a status that
+    names no ending. One consequence for old rows: a letter corrected before this change that still
+    carries a withdrawal date under the status `sent` now reads as withdrawn everywhere, where the
+    candidate's page used to show it as open. Sending it again from the offer page clears the date
+    and keeps the old one in the letter's revival history.
+- Whether an HR desk member who is themselves a candidate for a role should also be kept off that
+  role's other offers and waitlist places. Today the desk refuses only their own application; they can
+  still act on other candidates for the same role. Changing that is an access change for the owner.
 - Pressing **Create module tables** (it now also adds the `hr_staff` role label), then choosing who gets
   the HR staff role. Moving somebody from `hr` to `hr_staff` removes their admin console.
 - Confirming that People & Talent is the department with id `people` on the live database. This matters
@@ -96,3 +124,22 @@ In the order it will be done. Each item names what proves it finished.
   (Production): `MEET_TURN_URLS` (for example `turn:relay.example.org:3478 turns:relay.example.org:5349`)
   and `MEET_TURN_SECRET` (the relay's shared secret), or `MEET_TURN_USERNAME` and `MEET_TURN_CREDENTIAL`
   if the provider issues fixed ones. Redeploy after setting them.
+
+## Known limits, recorded and not yet fixed
+
+From the checks on the seat gate and the waitlist (C2a). None of them is made worse by that change.
+
+- Two "Save as draft" presses for the same application at the same moment, with no letter yet, can
+  write two letters. Only a letter that takes a seat is written under the lock that checks for an
+  existing one. The offer pages read the newest letter, so the older draft is left unused.
+- Four pages read "the" letter of an application with no order, so with two letters they may show the
+  older one: `/admin/applications/[id]`, both reads on `/admin/offer/blank`, and
+  `/portal/applications/[id]`. The offer pages, the seat count and the HR desk read the newest.
+- The public letter check at `/offer/verify/[token]` compares the expiry as an instant at midnight UTC,
+  so it calls a letter closed from 05:30 India time on its last day. The candidate's page, signing and
+  the seat count treat the whole India day as open.
+- The publication gate reads its switch the old way: if the switch cannot be read, the gate counts as
+  off for that request. The seat gate reads its switch strictly and treats an unread switch as on.
+- A correction saved in the same instant as a signature can still be overwritten by it. A page opened
+  before a correction can no longer sign (the form carries the letter's version), but the signing write
+  itself checks only that the letter is still unsigned.
