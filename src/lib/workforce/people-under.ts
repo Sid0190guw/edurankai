@@ -187,6 +187,11 @@ export function assignableScopeSql(i: AssignScopeInput): SQL {
 export interface EndedEngagement {
   reason: 'certificate' | 'end-date';
   endDate: string | null;
+  /**
+   * Where the end date came from, as the completion engine says: a date HR set by hand ('override'),
+   * the offer's duration ('offer'), or neither. Absent when the caller did not say.
+   */
+  source?: 'override' | 'offer' | 'none';
 }
 
 /**
@@ -200,6 +205,38 @@ export function engagementEnded(
   if (e.outcome === 'certificate_issued') return { reason: 'certificate', endDate: e.endDate || null };
   if (e.endDate && e.endDate < today && e.outcome !== 'held') return { reason: 'end-date', endDate: e.endDate };
   return null;
+}
+
+/**
+ * Pure: does a conversion out of the internship mean this person is still engaged, although the term
+ * the completion engine knows about has ended?
+ *
+ * An intern who graduates into a new role on /admin/hr/promotions keeps the same employee record, and
+ * the completion engine keeps measuring the INTERNSHIP term on it: its end date comes from the original
+ * offer's duration, and its certificate is the internship's. Without this, every graduate dropped off
+ * their new lead's list the day the internship ended, and stayed off it.
+ *
+ * `conv` is the LATEST applied change that set an employment type. In order:
+ *   - 'Intern' (a further term) or anything unknown converts nothing: the ended term stands.
+ *   - An end no later than the day of the conversion belongs to the internship before it: still engaged.
+ *   - After the conversion, an OPEN-ENDED role (Full-time, Part-time) has no end of its own, so a later
+ *     end computed from the old offer is still the internship's: still engaged. Only an end date HR set
+ *     by hand ('override') after the conversion means the person is leaving.
+ *   - A Contract carries its own end date (startNewTerm), and when that passes the person has left.
+ */
+export function conversionKeepsEngaged(
+  conv: { type?: string | null; appliedOn?: string | null } | null | undefined,
+  ended: EndedEngagement | null | undefined,
+): boolean {
+  if (!conv || !ended) return false;
+  const type = String(conv.type ?? '').trim().toLowerCase();
+  const openEnded = type === 'full-time' || type === 'part-time';
+  if (!openEnded && type !== 'contract') return false;
+  const on = String(conv.appliedOn ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(on)) return false;
+  const end = String(ended.endDate ?? '').trim();
+  if (!end || end <= on) return true;
+  return openEnded && ended.source !== 'override';
 }
 
 /**
@@ -217,7 +254,19 @@ export async function endedEngagements(onlyEmployeeId?: string): Promise<{ ok: b
     if (!res.ready) return { ok: false, ended };
     for (const e of res.value) {
       const hit = engagementEnded(e, today);
-      if (hit) ended.set(e.employeeId, hit);
+      if (hit) ended.set(e.employeeId, { ...hit, source: e.endSource });
+    }
+    // A person converted out of the internship is still engaged: see conversionKeepsEngaged(). One
+    // read for every ended record. If it does not answer, nobody is kept on these grounds, which is
+    // the list exactly as it was before conversions were read.
+    if (ended.size) {
+      const { readConversionFacts } = await import('@/lib/auth/intern-conversion');
+      const facts = await readConversionFacts(Array.from(ended.keys()));
+      if (facts) {
+        for (const [id, hit] of Array.from(ended.entries())) {
+          if (conversionKeepsEngaged(facts.get(String(id).toLowerCase()), hit)) ended.delete(id);
+        }
+      }
     }
     return { ok: true, ended };
   } catch (e: any) {

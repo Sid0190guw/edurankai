@@ -20,7 +20,8 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { operatorRun } from '@/lib/schema-bootstrap';
-import { resolveIsIntern } from '@/lib/auth/intern-signals';
+import { resolveIsIntern, needsConversionSignal, type InternSignals } from '@/lib/auth/intern-signals';
+import { readConversion } from '@/lib/auth/intern-conversion';
 import {
   DESK_ROLE, PERSON_ROLE, RECHECK_REASON, decideDeskGrant, recheckVerdict, recordIsOpen,
   type DeskGrantOutcome, type DeskGrantResult, type DeskRecheckVerdict, type GrantRecordState,
@@ -134,12 +135,16 @@ async function readIsIntern(employeeId: string, rec: RecordRead): Promise<boolea
         LEFT JOIN roles ro ON ro.id = a.role_id
        WHERE e.id = ${employeeId}::uuid
        LIMIT 1`))[0];
-    return resolveIsIntern({
+    const signals: InternSignals = {
       classification: sig?.classification ?? null,
       classificationReviewedAt: sig?.classification_reviewed_at ?? null,
       seniority: sig?.seniority ?? null,
       ...own,
-    });
+    };
+    // The same conversion arm the workspace gate reads (resolveIsIntern arm 2), so the desk role is
+    // given and kept on the same answer the desk itself opens on. Null on any failure: still an intern.
+    if (needsConversionSignal(signals)) signals.convertedToEmploymentType = await readConversion(employeeId);
+    return resolveIsIntern(signals);
   } catch (e: any) {
     if (codeOf(e) === '42703') return resolveIsIntern(own);
     logFail('intern signals', e);

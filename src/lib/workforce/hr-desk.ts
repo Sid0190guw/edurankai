@@ -218,7 +218,7 @@ export async function requireHrDesk(user: (WorkspaceUser & { role?: string | nul
   if (own.ok) {
     if (own.workspace.isIntern) {
       return refuse('The HR desk is not open to internships',
-        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, whatever role the account carries. If your record is wrong, ask HR to correct it.');
+        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, whatever role the account carries. If your internship has ended and you now hold a new role, HR records the move on the promotions register with the employment type you now have (Full-time, Part-time or Contract) and a title that no longer says intern; the desk opens on your next visit after it is applied. If your record is wrong in some other way, ask HR to correct it.');
     }
     return { ok: true, workspace: own.workspace, decidesLeave: decidesEveryRequest(user, 'leave.approve'), title: null, reason: null, redirect: null };
   }
