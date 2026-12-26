@@ -222,6 +222,9 @@ export const CONFIGURED_CRONS: { path: string; schedule: string }[] = [
   { path: '/api/aquintutor/league-settle', schedule: '0 1 * * 1' },
   { path: '/api/hiring/draft-reminders', schedule: '45 4 * * *' },
   { path: '/api/cron/hr-sweep', schedule: '10 4 * * *' },
+  // The hiring clock: closes applications left undecided past their window, once the owner has
+  // switched it on (src/lib/recruitment/hiring-deadlines.ts). Until then it only counts.
+  { path: '/api/cron/hiring-deadlines', schedule: '0 4 * * *' },
   // Internship / contract completions: lead reviews a week out, certificates on the end date.
   { path: '/api/cron/engagement-completion', schedule: '30 4 * * *' },
   { path: '/api/cron/search-submit', schedule: '10 5 * * *' },

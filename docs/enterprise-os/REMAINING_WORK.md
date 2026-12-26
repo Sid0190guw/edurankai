@@ -38,6 +38,12 @@ In the order it will be done. Each item names what proves it finished.
    Review and Handover for R11 and R08, with server-side checks and audit. Proof: live screens and
    permission tests.
 5. **Open audit items** held in the private register, fixed one pull request at a time.
+6. **Directive XX, in its order (XX-39).** The hiring clock (XX-H) is built. Next, the parts that need no
+   new spending: interviews, approval deadlines and hiring deadlines on the personal calendar with week,
+   month and agenda views (XX-7); the availability engine over the calendar's sources (XX-8); one slot
+   booking engine with reservation under a lock (XX-10), then interview scheduling on it (XX-13 to XX-15);
+   form versioning (XX-29). Conferencing media (XX-2) and transcription (XX-3) wait on the owner.
+   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 
 ## Waiting on the owner
 
@@ -76,3 +82,10 @@ In the order it will be done. Each item names what proves it finished.
 - Giving `hr_lead` and `ops_coordinator` on `/admin/users` to the people who are to hold them.
 - Whether a department head recorded in the graph should also open `/portal/team`, which today asks the
   `department_head` role.
+- The hiring clock: press **Create module tables** (it creates the clock's four tables), confirm or change
+  the windows on `/admin/recruitment/deadlines` (15 and 28 are the owner's; Senior 20, Lead 24 and every
+  High and Urgent figure are proposals), set a priority on any posting that is not Normal, then switch it
+  on. Until then it closes nothing and shows what it would close. Whether HR may set priorities or grant
+  extra days is an access change for the owner to decide.
+- Conferencing media infrastructure (a selective forwarding server and a TURN relay) and a transcription
+  engine: each costs money to run, so each waits on the owner (Directive XX, AD-4).

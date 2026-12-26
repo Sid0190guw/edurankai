@@ -29,3 +29,10 @@ Last updated: 2026-12-26.
 | 19 | Database completeness | Partial | `/admin/setup` creates module tables (#58). The owner presses **Create module tables**; until then some tables are absent in production. |
 | 20 | Forty end-to-end acceptance tests | Not started | |
 | 21 | Tracker documents | Done | This folder. |
+
+## Directive XX: Meet, Calendar, Forms
+
+Traced requirement by requirement in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first
+audit 2026-12-26). Built so far: the owner's hiring deadline rule (XX-H), closing nothing until the owner
+switches it on. Conferencing media infrastructure (XX-2) and transcription (XX-3) wait on owner decisions
+that involve spending (AD-4).

@@ -29,17 +29,23 @@ Last updated: 2026-12-26.
   complete. The role editor shows what a position opens. **Create module tables** now adds the `hr_staff`
   label.
 
-- Leads and access from the portal (this pull request): an applied conversion on the promotions
+- Leads and access from the portal (#80): an applied conversion on the promotions
   register ends an internship everywhere access is decided (`src/lib/auth/intern-conversion.ts`); the
   `hr_lead` role gives and takes back the HR desk at `/portal/hr/access`
   (`src/lib/workforce/desk-access.ts`); the `ops_coordinator` role records department heads and reporting
   lines at `/portal/organization/assign` (`src/lib/workforce/org-desk.ts`). Both roles reach nobody until
   the owner presses **Create module tables** and gives them on `/admin/users`. An independent security
   review found six issues before merge; all are fixed and listed in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-  ("Leads and access from the portal"). The pull request waits for the owner's three-layer approval.
+  ("Leads and access from the portal"). Merged as #80 on 2026-12-26.
+- Hiring clock (this pull request, Directive XX's hiring rule): every open application has a decision
+  deadline in working days, by position level and posting priority, at `/admin/recruitment/deadlines`
+  and on each application's page. A daily run (`/api/cron/hiring-deadlines`) closes overdue applications
+  only after the owner switches it on, telling each candidate it was for time and not merit. Directive
+  XX's text and its first traceability are in this folder.
 
 ## How to resume
 
+0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
 1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2 is next: the lines still marked C.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

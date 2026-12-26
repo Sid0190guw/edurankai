@@ -124,9 +124,10 @@ JobPosting markup, the jobs feed and the sitemap; **D** the adaptive application
 |---|---|---|---|
 | O1 | Tracking, corrections, withdrawal, interviews and offers through onboarding | exists | Application stages, interviews, offer letters, onboarding pages |
 | O2 | Searchable pipelines, comparison, question banks, approvals, seat controls, analytics, audits, appeals | exists, C | Seat controls are C; the rest exist |
-| O3 | Human review for adverse decisions; job-relevant evidence only | rule | No engine in this series rejects anybody |
+| O3 | Human review for adverse decisions; job-relevant evidence only | rule | No engine judges a candidate. The hiring clock (O9) closes an application only for time, only after the owner switches it on, tells the candidate it is not an assessment, and leaves a reply that a person reads |
 | O4 | Schedules connected to tasks, response windows, handovers, review, reporting and payroll | later | |
 | O5 | Reusable schemas, scoped APIs and webhooks, tenant isolation, least privilege, retention, reversible migrations | C | Each new table ships with a reverse script |
 | O6 | Dry-run bulk updates | C | Every bulk seat or status change previews first |
 | O7 | Tests: boundaries, concurrent offers, closure and reopening, pay, parsing and deletion, dual profiles, resubmission, permissions, integrations, mobile | B, C, D | B: boundaries, closure and reopening, pay, permissions of the lifecycle. Listed in TEST_EVIDENCE.md as they land |
 | O8 | Deploy only where authorised; verify live; report counts, published versus blocked, tests, migrations, links, blockers | rule | Each pull request reports these |
+| O9 | Hiring completed within 15 working days up to mid level and at most 28 up to C level, by position order and priority, or closed automatically (owner, 2026-12-26) | done, owner | `src/lib/recruitment/hiring-deadlines.test.ts` and `hiring-deadline-rule.test.ts`; `/admin/recruitment/deadlines`. Closes an application, never a vacancy, so V3 is unchanged. Off until the owner switches it on |
