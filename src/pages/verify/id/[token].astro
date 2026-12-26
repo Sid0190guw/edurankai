@@ -214,6 +214,31 @@ const kind = v.holder ? (/intern/i.test(v.holder.employmentType) ? 'Intern' : /a
       return libP;
     }
 
+    // THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+    // before reading it, and a video element never fires one: asked to look before the camera has
+    // delivered a picture, it waits forever and the step never ends. So nothing looks until a picture
+    // is there (readyState 3, what the library itself counts as loaded), and a camera that sends none
+    // in time is reported instead of waited on. The same wait is on the sign-in pages.
+    function videoReady(v, ms) {
+      return new Promise(function (resolve) {
+        function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+        if (hasPicture()) { resolve(true); return; }
+        var names = ['loadeddata', 'canplay', 'playing'];
+        var done = false;
+        var timer = null;
+        function finish(ok) {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          names.forEach(function (n) { v.removeEventListener(n, check); });
+          resolve(ok);
+        }
+        function check() { if (hasPicture()) finish(true); }
+        names.forEach(function (n) { v.addEventListener(n, check); });
+        timer = setTimeout(function () { finish(hasPicture()); }, ms);
+      });
+    }
+
     function grab() {
       var f = window.faceapi;
       var opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
@@ -234,9 +259,13 @@ const kind = v.holder ? (/intern/i.test(v.holder.employmentType) ? 'Intern' : /a
       out.textContent = 'Opening the camera...';
       navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(function (s) {
         stream = s; video.srcObject = s; viewer.hidden = false;
+        try { var starting = video.play(); if (starting && starting.catch) starting.catch(function () {}); } catch (_) {}
         out.textContent = 'Loading the face model...';
         return loadLib();
       }).then(function () {
+        return videoReady(video, 10000);
+      }).then(function (hasPicture) {
+        if (!hasPicture) throw new Error('camera-no-picture');
         out.textContent = 'Looking for a face...';
         return grab();
       }).then(function (desc) {
@@ -251,9 +280,9 @@ const kind = v.holder ? (/intern/i.test(v.holder.employmentType) ? 'Intern' : /a
           out.textContent = (j && (j.message || j.error)) || 'The check did not complete. Check the photo by eye.';
           out.style.color = j && j.matched ? '#86efac' : '#fde68a';
         });
-      }).catch(function () {
+      }).catch(function (e) {
         shut(); btn.disabled = false;
-        out.textContent = 'The face check could not run. Check the photo by eye.';
+        out.textContent = (e && e.message === 'camera-no-picture' ? 'The camera sent no picture.' : 'The face check could not run.') + ' Check the photo by eye.';
       });
     });
   })();

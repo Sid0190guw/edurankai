@@ -335,6 +335,31 @@ function setStatus(msg, color) {
   if (statusEl) statusEl.innerHTML = '<span style="background:rgba(0,0,0,0.7);color:' + (ON_VIDEO[color] || ON_VIDEO.def) + ';font-size:11px;padding:4px 12px;border-radius:100px;">' + msg + '</span>';
 }
 
+// THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+// before reading it, and a video element never fires one: asked to look before the camera has
+// delivered a picture, it waits forever and the step never ends. So nothing looks until a picture
+// is there (readyState 3, what the library itself counts as loaded), and a camera that sends none
+// in time is reported instead of waited on. The same wait is on the sign-in pages.
+function videoReady(v, ms) {
+  return new Promise(function (resolve) {
+    function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+    if (hasPicture()) { resolve(true); return; }
+    var names = ['loadeddata', 'canplay', 'playing'];
+    var done = false;
+    var timer = null;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      names.forEach(function (n) { v.removeEventListener(n, check); });
+      resolve(ok);
+    }
+    function check() { if (hasPicture()) finish(true); }
+    names.forEach(function (n) { v.addEventListener(n, check); });
+    timer = setTimeout(function () { finish(hasPicture()); }, ms);
+  });
+}
+
 async function init() {
   try {
     setStatus('Loading face detection models...');
@@ -351,6 +376,14 @@ async function init() {
     
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 } });
     if (videoEl) videoEl.srcObject = stream;
+    if (videoEl) {
+      try { var starting = videoEl.play(); if (starting && starting.catch) starting.catch(function () {}); } catch (_) {}
+      if (!(await videoReady(videoEl, 10000))) {
+        stream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} });
+        videoEl.srcObject = null;
+        throw new Error('no picture came from the camera');
+      }
+    }
     if (loadingProg) loadingProg.style.width = '100%';
     
     setTimeout(function() {
@@ -437,6 +470,11 @@ async function startRemoveCapture() {
   if (!confirm('Turn Face 2FA off? You will be asked to enrol again on the next page you open.')) return;
   btn.disabled = true;
   btn.textContent = 'Capturing...';
+  if (!(await videoReady(videoEl, 5000))) {
+    btn.disabled = false;
+    btn.textContent = 'The camera sent no picture - reload the page and try again';
+    return;
+  }
   try {
     var d = null;
     for (var i = 0; i < 3 && !d; i++) {

@@ -38,6 +38,41 @@ export class StepTimeout extends Error {
   }
 }
 
+/** What videoReady() needs of a video element. A real HTMLVideoElement satisfies it. */
+export interface PictureSource {
+  readyState: number;
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+/**
+ * THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event before
+ * it reads a frame, unless readyState is already 3, and a video element never fires one: a look that
+ * starts before the camera has delivered a picture never ends. On this page that ran into the reading
+ * deadline and turned a working camera into "the face check took too long". Resolves true once a
+ * picture is there, false when none came within `ms`; it never rejects, and it removes its listeners
+ * either way. The sign-in pages and the other face pages carry the same wait inline.
+ */
+export function videoReady(v: PictureSource, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const hasPicture = () => (v.readyState || 0) >= 3;
+    if (hasPicture()) { resolve(true); return; }
+    const names = ['loadeddata', 'canplay', 'playing'];
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const check = () => { if (hasPicture()) finish(true); };
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      names.forEach((n) => v.removeEventListener(n, check));
+      resolve(ok);
+    };
+    names.forEach((n) => v.addEventListener(n, check));
+    timer = setTimeout(() => finish(hasPicture()), ms);
+  });
+}
+
 /**
  * Wait for `work`, but not longer than `ms`. Rejects with StepTimeout when the time is up.
  *

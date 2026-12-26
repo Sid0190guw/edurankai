@@ -243,3 +243,21 @@ No change to access. The face step on the four sign-in pages stops hanging on "C
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A face sign-in on a real camera on the live site: that needs an account with a face on file and a device camera. The camera wait is proven against a stand-in element and the vendored library's own load rule (`readyState` 3, or a `load` event a video never fires). |
+
+## Every face page waits for the camera's first picture
+
+No change to access. Follows the sign-in fix: the ID card, the ID check, clock-in, clock-out, the interview preflight and the five enrolment pages wait for the camera's first picture before their first look, and the three proctoring loops skip a tick until the video is readable.
+
+| Check | Result |
+|---|---|
+| `src/lib/auth/face-first-picture-pages.test.ts` | Each page's `videoReady()` resolves at once with a picture, waits for the first one and drops its listeners, and gives up at its limit. Every page waits after the camera is attached and before its first look, and says so when no picture comes; the enrolment pages switch the camera off then. A clock-out run that is cancelled or restarted while it waits says nothing and leaves the newer camera alone; identity set-up holds its start button while the camera warms up; removing face sign-in checks for a picture first. The ID card and clock-out failure sentences read the error's message as well as its name, so their specific sentences show. Clock-in's shared `videoReady()` behaves like the inline copies and runs before its reading. The interview, test and proctor loops guard on `readyState` 3. |
+| `src/lib/auth/face-first-picture.test.ts`, `src/lib/auth/second-step-copy.test.ts`, `src/lib/attendance-capture.test.ts` | Pass unchanged. |
+| Built output | The 13 inline copies are in `dist/server` (4 sign-in pages and 9 others); clock-in's comes from its bundled module. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 326 files, 7,057 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A real camera on the live site: each page needs a signed-in account (and for some, a face on file or an interview session) and a device camera. |
