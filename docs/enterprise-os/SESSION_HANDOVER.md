@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-26.
+Last updated: 2026-12-27.
 
 ## Where things stand
 
@@ -76,20 +76,32 @@ Last updated: 2026-12-26.
   (automatic filled behind a switch, dry run first) and C2b-3 (seats on careers pages and the waitlist
   at Apply). One finding still to act on in C2b-3: the careers page's "Positions" reads
   `role_aicte.no_of_interns`, not the approved seats.
-- Recruitment C2b-1 (this pull request): one public rule decides whether a posting is on offer, written
-  once in SQL and once in JS in `src/lib/xscale/public-role.ts`, and every public surface asks it (the
-  listings and counts, the job page, /apply, forms linked to a posting, site search, the jobs feed, the
-  posting API, the sitemaps, IndexNow, the referral list). The stored status is read the same way on
-  both sides. The posting API now answers 404 for a posting with no public page and drops pay claims
-  from unpaid trainee postings. The SQL and the JS were compared row by row on an in-memory Postgres;
-  see [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One public rule for what is on offer").
+- Recruitment C2b-1 (merged as #84 on 2026-12-27): one public rule decides whether a posting is on
+  offer, written once in SQL and once in JS in `src/lib/xscale/public-role.ts`, and every public surface
+  asks it (the listings and counts, the job page, /apply, forms linked to a posting, site search, the
+  jobs feed, the posting API, the sitemaps, IndexNow, the referral list). The stored status is read the
+  same way on both sides. The posting API now answers 404 for a posting with no public page and drops
+  pay claims from unpaid trainee postings. The SQL and the JS were compared row by row on an in-memory
+  Postgres; see [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One public rule for what is on offer"). The live
+  counts after the deploy matched those before it.
+- Recruitment C2b-2 (this pull request): a vacancy whose every approved seat has a joiner is marked
+  filled on its own (`src/lib/recruitment/auto-status.ts`), once a day by `/api/cron/vacancy-lifecycle`
+  (04:20 UTC), at most 20 a run, only once the owner switches `recruitmentAutoStatus` on; it is off. One
+  decision per vacancy, the same on the seats page, both desks and the run. A full vacancy whose closing
+  date has passed, that is overbooked or that has a joiner who finished is left for a person, and
+  nothing is filled while the seats cannot be counted completely. Each fill is read again first and
+  written by the desk's own writer with its history line, then audited. Nothing reopens on its own. The
+  preview is always on: two tiles, the filter `?show=auto` and each role's sentence on
+  `/admin/recruitment/seats`, and `?dry=1` on the run. Turning any site switch on or off now writes an
+  audit row (`src/lib/feature-flag-change.ts`). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Filled on its
+  own").
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b-2 is next: automatic
-   filled behind the switch `recruitmentAutoStatus`, with a dry run first (V6, O6); then C2b-3, seat
-   counts on the careers pages and the waitlist at Apply (V1, V5).
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b-3 is next: seat counts
+   on the careers pages behind `recruitmentPublicSeats`, and the waitlist at Apply (V1, V5); then C3,
+   acknowledgements and pay sources.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

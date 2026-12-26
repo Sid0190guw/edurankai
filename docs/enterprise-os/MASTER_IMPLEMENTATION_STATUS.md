@@ -3,7 +3,7 @@
 States: **Done** (verified live or by a named test), **Partial** (some parts verified, the rest listed
 in REMAINING_WORK.md), **Not started**, **Owner** (waits on a decision only the owner can make).
 
-Last updated: 2026-12-26.
+Last updated: 2026-12-27.
 
 | Phase | Scope | State | Evidence |
 |---|---|---|---|
@@ -25,7 +25,7 @@ Last updated: 2026-12-26.
 | 15 | Provider-independent HR intelligence | Partial | Existing `src/lib/hr-intelligence`. Not reviewed in this series. |
 | 16 | Universal integration | Not started | |
 | 17 | Interface redesign | Not started | |
-| 18 | Security, audit and approvals | Partial | #59 added write checks to 21 admin pages and hardened the backup route. |
+| 18 | Security, audit and approvals | Partial | #59 added write checks to 21 admin pages and hardened the backup route. Turning any site switch on or off at `/admin/feature-flags` writes an audit row with who, the value before and after (Recruitment C2b-2, `src/lib/feature-flag-change.ts`). |
 | 19 | Database completeness | Partial | `/admin/setup` creates module tables (#58). The owner presses **Create module tables**; until then some tables are absent in production. |
 | 20 | Forty end-to-end acceptance tests | Not started | |
 | 21 | Tracker documents | Done | This folder. |

@@ -1,12 +1,13 @@
 ---
 import AdminLayout from '@/layouts/AdminLayout.astro';
-import { getAllFlags, setFlag } from '@/lib/feature-flags';
+import { getAllFlags } from '@/lib/feature-flags';
+import { changeSiteSwitch } from '@/lib/feature-flag-change';
 import { can } from '@/lib/auth/permissions';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
-// settings.edit — super_admin alone, the same population the literal role test admitted. setFlag()
-// in the POST handler turns whole surfaces on and off for every user of the platform, so a widening
+// settings.edit — super_admin alone, the same population the literal role test admitted. The POST
+// handler (changeSiteSwitch) turns whole surfaces on and off for every user of the platform, so a widening
 // here would not merely expose a screen; canAccessSection('settings','edit') would admit custom roles
 // and is NOT equivalent.
 if (!can(user as any, 'settings.edit')) return Astro.redirect('/admin');
@@ -15,16 +16,16 @@ let okMsg = '';
 let errMsg = '';
 if (Astro.request.method === 'POST') {
   const fd = await Astro.request.formData();
-  const key = fd.get('key') as string;
-  const enabled = fd.get('enabled') === '1';
   // A failure here used to be swallowed whole: the toggle came back in its old position with no
   // message of any kind, so a flag that could not be written looked exactly like a flag nobody had
-  // clicked. The reason is surfaced now.
-  if (!key) errMsg = 'No flag was named in that request.';
-  else {
-    try { await setFlag(key, enabled); okMsg = (enabled ? 'Enabled ' : 'Hidden ') + key + '.'; }
-    catch (e: any) { errMsg = 'Could not change ' + key + ': ' + (e?.cause?.message || e?.message || 'unknown error') + '. The flag is unchanged.'; }
-  }
+  // clicked. The reason is surfaced now. Every change writes an audit row with who made it, the
+  // value before and after (src/lib/feature-flag-change.ts), and the answer says if that row failed.
+  const r = await changeSiteSwitch({
+    key: String(fd.get('key') || ''), enabled: fd.get('enabled') === '1',
+    userId: String((user as any).id || ''), ipAddress: Astro.clientAddress,
+  });
+  if (r.ok) okMsg = r.message;
+  else errMsg = r.error;
 }
 
 const flags = await getAllFlags();

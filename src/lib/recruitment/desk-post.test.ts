@@ -54,10 +54,42 @@ describe('runVacancyDeskPost: the one handler behind both vacancy desks', () => 
   });
 
   it('the view model offers no change to somebody without roles.edit, and says when nothing was read', () => {
-    const v = vacancyDeskView(unread as any, noEvents, false);
+    const v = vacancyDeskView(unread as any, noEvents, false, false);
     expect(v.intents).toEqual([]);
     expect(v.a).toBeNull();
     expect(v.title).toBe('Vacancy');
+  });
+});
+
+describe('what the desk says about the vacancy being filled on its own', () => {
+  const base = { id: ROLE, slug: 'data-analyst', title: 'Data Analyst', level: 'Mid', engagement_type: 'Full-Time', department_id: 'data', is_open: true, job_status: 'PUBLISHED', openings: 1 };
+  const joiner = { roleId: ROLE, applicationId: 'aaaaaaaa-0000-4000-8000-000000000001', offerId: 'o1', offerStatus: 'signed', expiresOn: null, signedOn: '2026-09-01', withdrawnOn: null, declinedOn: null, joinedOn: '2026-09-15', employmentStatus: 'active', exitOn: null, employed: true };
+  const vacancy = (over: Record<string, unknown> = {}, holders: any[] = [joiner], parts: Record<string, unknown> = {}) => ({
+    readable: true, reason: null,
+    assessment: assessVacancy(roleFromRow({ ...base, ...over }), holders, [], { todayIso: '2026-12-27', hoursRequired: 40 }),
+    holders: { readable: true, joinersReadable: true }, requisitionsReadable: true, confirmations: { readable: true, tableMissing: false, rows: [], reason: null },
+    ...parts,
+  });
+
+  it('follows the switch: on, off, or unreadable', () => {
+    expect(vacancyDeskView(vacancy() as any, noEvents, true, true).wouldMoveText).toBe('Every approved seat has a joiner, so the daily run marks it filled on its own, which takes it off the careers pages, the jobs feed and the sitemap.');
+    expect(vacancyDeskView(vacancy() as any, noEvents, true, false).wouldMoveText).toBe('Every approved seat has a joiner, so it would be marked filled on its own. That is switched off, so nothing moves it.');
+    expect(vacancyDeskView(vacancy() as any, noEvents, true, null).wouldMoveText).toMatch(/could not be read just now, so nothing moves it\.$/);
+  });
+
+  it('says nothing while a seat is still to fill, and says why a full one is left for a person', () => {
+    expect(vacancyDeskView(vacancy({ openings: 2 }) as any, noEvents, true, true).wouldMoveText).toBe('');
+    expect(vacancyDeskView(vacancy({ deadline_passed: true }) as any, noEvents, true, true).wouldMoveText).toMatch(/closing date has passed, so it is left for a person/);
+    expect(vacancyDeskView(vacancy({}, [{ ...joiner, employmentStatus: 'completed' }]) as any, noEvents, true, true).wouldMoveText).toMatch(/one of them has finished/);
+  });
+
+  it('a count resting on an unread HR register is said to be unknown; one with no register table is a count', () => {
+    const unreadJoiners = vacancy({}, [joiner], { holders: { readable: true, joinersReadable: false } });
+    expect(vacancyDeskView(unreadJoiners as any, noEvents, true, true).wouldMoveText).toMatch(/^The seats could not be counted completely just now/);
+    const noRegister = vacancy({}, [joiner], { holders: { readable: true, joinersReadable: false, joinersAbsent: true }, requisitionsReadable: false, requisitionsAbsent: true });
+    expect(vacancyDeskView(noRegister as any, noEvents, true, true).wouldMoveText).toMatch(/^Every approved seat has a joiner, so the daily run/);
+    const unreadReqs = vacancy({}, [joiner], { requisitionsReadable: false });
+    expect(vacancyDeskView(unreadReqs as any, noEvents, true, true).wouldMoveText).toMatch(/^The seats could not be counted completely/);
   });
 });
 

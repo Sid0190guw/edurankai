@@ -30,7 +30,8 @@ import { CLOSED_EMPLOYMENT_STATUSES } from '@/lib/workforce/people-under';
 import { resolveEngagementPolicy, applyRoleOverrides, withAgreedDuration, isInternshipPolicy, hoursPerWeek, INTERN_WORD } from '@/lib/engagement-policy';
 import { resolveApplicationFeeChf } from '@/lib/application-fee';
 import { isTraineeRole, isPaidTrainee, declaresUnpaid } from '@/lib/compensation-text';
-import { seatCounts, statusFromRole, distribution, canReserve, autoStatus, type SeatOffer, type SeatCounts, type VacancyStatus, type Distribution } from './seats';
+import { normaliseJobStatus } from '@/lib/xscale/taxonomy';
+import { seatCounts, statusFromRole, distribution, canReserve, autoStatus, type SeatOffer, type SeatCounts, type VacancyStatus, type VacancyEvent, type Distribution } from './seats';
 import { checkInternshipTerms, publicationGate, type InternshipListing, type TermsCheck, type Confirmation } from './internship-terms';
 import { disclosureBeforeApply } from './compensation';
 import type { RoleForCoverage } from './coverage';
@@ -73,6 +74,13 @@ const positiveWhole = (v: unknown): number | null => {
   return n != null && Number.isInteger(n) && n > 0 ? n : null;
 };
 const text = (v: unknown): string | null => (v == null ? null : String(v).trim() || null);
+/**
+ * The stored status with only the six ASCII spaces trimmed, as the public rule trims it
+ * (normaliseJobStatus in src/lib/xscale/taxonomy.ts and its SQL twin). String.trim() would also take a
+ * non-breaking space or a byte-order mark off, so a status the careers pages read as unknown, and so
+ * closed, would read here as on offer.
+ */
+const statusText = (v: unknown): string | null => (v == null ? null : String(v).replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, '') || null);
 
 // ── the role ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -128,7 +136,7 @@ export function roleFromRow(x: any): RegisterRole {
     departmentId: String(x.department_id || ''),
     department: text(x.department_name),
     isOpen: x.is_open === true || x.is_open === 't',
-    jobStatus: text(x.job_status),
+    jobStatus: statusText(x.job_status),
     deadline: text(x.deadline_on),
     deadlinePassed: x.deadline_passed === true || x.deadline_passed === 't',
     postedOn: text(x.created_on),
@@ -247,6 +255,7 @@ export function holderFromRow(x: any): HolderRow {
 /** Statuses that end an engagement having finished it. The rest of the closed statuses left early. */
 export const FINISHED_STATUSES: readonly string[] = Object.freeze(['completed', 'concluded', 'alumni']);
 const LEFT_EARLY = new Set(CLOSED_EMPLOYMENT_STATUSES.filter((s) => !FINISHED_STATUSES.includes(s)));
+const employmentWord = (h: HolderRow): string => String(h.employmentStatus || '').trim().toLowerCase();
 
 /**
  * One holder as a seat. A register row whose joining date is today or earlier (or unrecorded, since
@@ -254,7 +263,7 @@ const LEFT_EARLY = new Set(CLOSED_EMPLOYMENT_STATUSES.filter((s) => !FINISHED_ST
  * it is still a reservation. A closed status other than a finishing one is an early departure.
  */
 export function seatOffer(h: HolderRow, todayIso: string): SeatOffer {
-  const status = String(h.employmentStatus || '').trim().toLowerCase();
+  const status = employmentWord(h);
   const joined = h.employed && (!h.joinedOn || h.joinedOn.slice(0, 10) <= todayIso);
   const leftEarly = joined && LEFT_EARLY.has(status);
   return {
@@ -268,6 +277,15 @@ export function seatOffer(h: HolderRow, todayIso: string): SeatOffer {
     joinedAt: joined ? (h.joinedOn || todayIso) : null,
     leftEarlyAt: leftEarly ? (h.exitOn || todayIso) : null,
   };
+}
+
+/**
+ * How many of the joiners counted against the seats have FINISHED their engagement (completed,
+ * concluded, alumni). They still hold their seat, because no cohort boundary is stored, so on a role
+ * that recruits again they may be an earlier intake. Pure.
+ */
+export function finishedJoinerCount(holders: HolderRow[], todayIso: string): number {
+  return holders.filter((h) => !!seatOffer(h, todayIso).joinedAt && FINISHED_STATUSES.includes(employmentWord(h))).length;
 }
 
 // ── requisitions ─────────────────────────────────────────────────────────────────────────────────
@@ -307,7 +325,10 @@ export function approvedRequisitions(reqs: LinkedRequisition[]): LinkedRequisiti
 export interface VacancyAssessment {
   role: RegisterRole;
   status: VacancyStatus;
-  /** What the careers gate does today: is_open, job_status PUBLISHED and the closing date not passed. */
+  /**
+   * What the careers pages do today: is_open, job_status PUBLISHED or unmarked (read as the public rule
+   * reads it, src/lib/xscale/public-role.ts) and the closing time not yet come.
+   */
   liveToday: boolean;
   seats: { total: number | null; source: 'requisition' | 'role' | 'none' };
   counts: SeatCounts;
@@ -317,6 +338,10 @@ export interface VacancyAssessment {
   disagreements: string[];
   /** What the lifecycle would do on its own (filled, or reopened on an approved shortfall). */
   wouldMove: VacancyStatus | null;
+  /** The event the lifecycle would record for that move, or null when it would not move. */
+  autoEvent: VacancyEvent | null;
+  /** Joiners counted against the seats who have finished (finishedJoinerCount). */
+  finishedJoiners: number;
   offer: { ok: boolean; reason: string | null; waitlist: boolean };
   internship: boolean;
   hoursPerWeek: number | null;
@@ -336,6 +361,16 @@ export interface VacancyAssessment {
 }
 
 export type ConfirmationSource = 'recorded' | 'requisition' | 'none';
+
+/**
+ * Open for applications, with the status PUBLISHED or unmarked: on offer as far as the status goes,
+ * read exactly as the public rule reads it (normaliseJobStatus in src/lib/xscale/taxonomy.ts, the JS
+ * twin of jobStatusSql in src/lib/xscale/public-role.ts). The closing date is apart: deadlinePassed.
+ */
+export function onOfferByStatus(r: Pick<RegisterRole, 'isOpen' | 'jobStatus'>): boolean {
+  const s = normaliseJobStatus(r.jobStatus);
+  return r.isOpen && (s === null || s === 'PUBLISHED');
+}
 
 /**
  * One vacancy, measured. `stored` is what people recorded on the recruitment desk
@@ -358,7 +393,7 @@ export function assessVacancy(
   const offers = holders.map((h) => seatOffer(h, ctx.todayIso));
   const counts = seatCounts(seats.total, offers, ctx.todayIso);
   const status = statusFromRole({ isOpen: role.isOpen, jobStatus: role.jobStatus });
-  const liveToday = role.isOpen && String(role.jobStatus || 'PUBLISHED').toUpperCase() === 'PUBLISHED' && !role.deadlinePassed;
+  const liveToday = onOfferByStatus(role) && !role.deadlinePassed;
   const state = { status, headcount: seats.total, beforeHold: null, cohort: 1, cohortStartsOn: null };
   const dist = distribution(state, counts, { publishedAt: role.postedOn, deadline: role.deadline }, ctx.todayIso);
   const disagreements: string[] = [];
@@ -402,6 +437,8 @@ export function assessVacancy(
   return {
     role, status, liveToday, seats, counts, distribution: dist, disagreements,
     wouldMove: auto.event ? auto.status : null,
+    autoEvent: auto.event,
+    finishedJoiners: finishedJoinerCount(holders, ctx.todayIso),
     offer: reserve.ok ? { ok: true, reason: null, waitlist: false } : { ok: false, reason: reserve.reason, waitlist: reserve.waitlist },
     internship: week.internship, hoursPerWeek: week.hoursPerWeek, terms, paid, disclosure, gate, confirmations,
     confirmationSource, lawfulBasis, needsLawfulBasis,
@@ -619,8 +656,11 @@ export interface OneVacancy {
   readable: boolean;
   reason: string | null;
   assessment: VacancyAssessment | null;
-  holders: { readable: boolean; joinersReadable: boolean };
+  /** joinersAbsent: the HR register table does not exist, so nobody has joined (readSeatHolders). */
+  holders: { readable: boolean; joinersReadable: boolean; joinersAbsent?: boolean };
   requisitionsReadable: boolean;
+  /** The requisitions table does not exist, so the seats are the number set on the role. */
+  requisitionsAbsent?: boolean;
   confirmations: StoreRead<StoredConfirmation>;
 }
 
@@ -636,8 +676,9 @@ export async function readOneVacancy(roleId: string, ctx: { todayIso: string; ho
   return {
     readable: true, reason: null,
     assessment: assessVacancy(r, holders.rows, reqs.rows, ctx, { confirmations: confirmations.rows }),
-    holders: { readable: holders.readable, joinersReadable: holders.joinersReadable },
+    holders: { readable: holders.readable, joinersReadable: holders.joinersReadable, joinersAbsent: !!holders.joinersAbsent },
     requisitionsReadable: reqs.readable,
+    requisitionsAbsent: !!reqs.tableMissing,
     confirmations,
   };
 }

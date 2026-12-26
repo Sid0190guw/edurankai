@@ -225,6 +225,10 @@ export const CONFIGURED_CRONS: { path: string; schedule: string }[] = [
   // The hiring clock: closes applications left undecided past their window, once the owner has
   // switched it on (src/lib/recruitment/hiring-deadlines.ts). Until then it only counts.
   { path: '/api/cron/hiring-deadlines', schedule: '0 4 * * *' },
+  // The vacancy lifecycle: marks a vacancy filled once every approved seat has joined, once the owner has
+  // switched recruitmentAutoStatus on (src/lib/recruitment/auto-status.ts). Until then it only counts.
+  // After the HR sweep (04:10), so a joining recorded there is counted the same morning.
+  { path: '/api/cron/vacancy-lifecycle', schedule: '20 4 * * *' },
   // Internship / contract completions: lead reviews a week out, certificates on the end date.
   { path: '/api/cron/engagement-completion', schedule: '30 4 * * *' },
   { path: '/api/cron/search-submit', schedule: '10 5 * * *' },

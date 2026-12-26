@@ -34,6 +34,7 @@ import {
 } from './store';
 import { availableIntents, isDeskIntent, parseDeskAction, planDeskChange, deskState, eventLabel, INTENT_LABEL, INTENT_FIELDS } from './desk';
 import { closeWaitlistEntry, waitlistView, type WaitlistEntry, type WaitlistRead } from './waitlist';
+import { autoReads, autoStatusSentence, decideAutoStatus, type SwitchState } from './auto-status';
 
 const reasonOf = (e: any): string => String(e?.cause?.message || e?.message || e);
 
@@ -212,8 +213,12 @@ export function deskWaitlistView(read: WaitlistRead | null, opts: { seatsFree: n
   };
 }
 
-/** The view model of one vacancy desk. Pure. */
-export function vacancyDeskView(v: OneVacancy, events: StoreRead<StoredEvent>, canEdit: boolean) {
+/**
+ * The view model of one vacancy desk. Pure. `autoSwitch` is the site switch recruitmentAutoStatus as
+ * featureSwitchState() read it (null: could not be read): what the desk says about the vacancy being
+ * filled on its own follows it (src/lib/recruitment/auto-status.ts).
+ */
+export function vacancyDeskView(v: OneVacancy, events: StoreRead<StoredEvent>, canEdit: boolean, autoSwitch: SwitchState) {
   const a = v.assessment;
   const notFound = v.readable && !a;
   const archived = !!a && String(a.role.jobStatus || '').toUpperCase() === 'ARCHIVED';
@@ -272,7 +277,7 @@ export function vacancyDeskView(v: OneVacancy, events: StoreRead<StoredEvent>, c
     hasAttention: attention.length > 0,
     hasBlockers: blockers.length > 0,
     hasIntents: intents.length > 0,
-    wouldMoveText: a && a.wouldMove ? 'On its own the lifecycle would move this to: ' + STATUS_LABEL[a.wouldMove].toLowerCase() + '. Nothing moves it automatically yet.' : '',
+    wouldMoveText: a ? autoStatusSentence(decideAutoStatus(a, autoReads(v.holders, { readable: v.requisitionsReadable, tableMissing: v.requisitionsAbsent }), autoSwitch), a, autoSwitch) : '',
     statusText: a ? STATUS_LABEL[a.status] : '',
     title: a ? a.role.title : 'Vacancy',
     noOfInternsNote: a && a.role.noOfInterns != null && a.counts.total == null
