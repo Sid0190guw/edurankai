@@ -28,13 +28,15 @@ const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
  *
  *   hr_staff         the HR desk on the portal (2026-12-24)
  *   hr_lead          the HR desk plus giving it to others, /portal/hr/access (2026-12-26)
+ *   ops_coordinator  department heads and reporting lines, /portal/organization/assign (2026-12-26)
  */
-export const ADDED_ROLE_LABELS: readonly string[] = Object.freeze(['hr_staff', 'hr_lead']);
+export const ADDED_ROLE_LABELS: readonly string[] = Object.freeze(['hr_staff', 'hr_lead', 'ops_coordinator']);
 
 /** One statement per label, written out, so the button's allow-list can match each exactly. */
 const ADD_LABEL_STATEMENTS: Readonly<Record<string, SQL>> = Object.freeze({
   hr_staff: sql`ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'hr_staff'`,
   hr_lead: sql`ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'hr_lead'`,
+  ops_coordinator: sql`ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'ops_coordinator'`,
 });
 
 /**

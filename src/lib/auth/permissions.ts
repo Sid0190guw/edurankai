@@ -973,7 +973,14 @@ export type Permission =
   // A BOUNDED EXCEPTION TO SPEC 35, made by the owner. Access administration otherwise stays with
   // super_admin (users.edit, access.manage). This key changes one role, for two departments, and
   // never gives itself: `hr_lead` is set only on /admin/users.
-  | 'hr_desk.grant';
+  | 'hr_desk.grant'
+  // ---------------------------------------------------------------------------------------------
+  // ASSIGNING LEADS, FROM THE PORTAL (the owner's decision of 2026-12-26). Operations coordinators
+  // record who heads a department and who reports to whom on /portal/organization/assign, through
+  // the one writer the console uses (src/lib/org-assignment.ts), each with a written reason. Never
+  // for themselves, never for or onto an account that opens the admin console, never an internship
+  // as a head or a manager, and never a loop: src/lib/workforce/org-desk-rule.ts.
+  | 'org.assign';
 
 // Exported so a read-only console can SHOW the matrix instead of a second, hand-typed copy of it
 // drifting away from the real one (/admin/access-preview). Nothing outside this file may decide
@@ -1303,6 +1310,9 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
     // the lead uses. The founder already changes any role on /admin/users; this adds nothing they
     // could not already do there.
     'hr_desk.grant',
+    // The portal's lead-assignment page (/portal/organization/assign), for the same reason: the
+    // founder already sets heads and reporting lines on the console.
+    'org.assign',
   ],
   hr: [
     'admin.access',
@@ -1603,6 +1613,11 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   // power to make another lead stay with the owner. Given only by the owner on /admin/users, after
   // "Create module tables" adds the label (src/lib/auth/role-labels.ts).
   hr_lead: ['employee.manage', 'leave.approve', 'roles.edit', 'offers.edit', 'hr_desk.grant'],
+  // THE OPERATIONS COORDINATOR ON THE PORTAL (the owner's decision of 2026-12-26). Exactly what an
+  // applicant holds (nothing) plus org.assign: recording department heads and reporting lines on
+  // /portal/organization/assign. No employee.manage, so no HR desk and no employee records; no
+  // admin.access, so no console. Given only by the owner on /admin/users.
+  ops_coordinator: ['org.assign'],
 };
 
 export function can(user: User | null, perm: Permission): boolean {
@@ -1633,7 +1648,8 @@ export const ROLE_LABELS: Record<User['role'], string> = {
   teacher: 'AquinTutor Teacher',
   technical_moderator: 'AquinTutor Moderator',
   hr_staff: 'HR staff (portal desk, no admin console)',
-  hr_lead: 'HR lead (portal desk, gives the HR desk, no admin console)'
+  hr_lead: 'HR lead (portal desk, gives the HR desk, no admin console)',
+  ops_coordinator: 'Operations coordinator (portal: department heads and reporting lines, no admin console)'
 };
 
 // Roles that need a department assignment
@@ -1695,6 +1711,8 @@ const ROLE_SECTIONS: Record<string, string[]> = {
   hr_staff: [],
   // The HR lead works from the portal as hr_staff does, and is offered no console section either.
   hr_lead: [],
+  // So does the Operations coordinator.
+  ops_coordinator: [],
   hr: [
     'dashboard', 'applications', 'offers', 'messages', 'dms', 'discussion',
     'hr', 'employees', 'leave', 'attendance', 'payroll', 'payouts', 'training', 'finance',

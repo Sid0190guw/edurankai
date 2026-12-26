@@ -851,6 +851,21 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     gate: 'Page: signed in. Contents: resolveOrgViewerScope() — employee.manage for the whole graph, a department_head EDGE in the graph for a department subtree, an employee record for your own line. Never a role name.',
   },
   {
+    key: 'org-assign',
+    label: 'Assign leads',
+    href: '/portal/organization/assign',
+    icon: 'user',
+    group: 'people',
+    // DRAWER ONLY. Two accounts hold the capability; it does not need a thumb slot.
+    bar: null,
+    // MIRRORS THE PAGE'S OWN GATE, which is the rule for an entry with no widget behind it.
+    // requireOrgDesk() asks holdsCapability(user, 'org.assign') (the compiled matrix: super_admin and
+    // ops_coordinator) and refuses an internship record; ctx.holds is wildcard-aware, so the founder's
+    // '*' answers true here as the matrix does there, and the engagement test is the same refusal.
+    audience: (v) => v.ctx.holds('org.assign') && v.ctx.engagement !== 'internship',
+    gate: 'Page: requireOrgDesk(): org.assign in the compiled matrix (super_admin, ops_coordinator) and the reader\'s own record open and not an internship. Every change runs the gate again and goes through src/lib/org-assignment.ts. Contents: names, employee codes, titles, departments and who heads or manages whom; never contact details, pay or leave.',
+  },
+  {
     key: 'directory',
     label: 'Directory',
     href: '/portal/employee/directory',

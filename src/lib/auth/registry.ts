@@ -801,6 +801,12 @@ export const BUILTIN_PERMISSIONS: Record<Permission, PermissionMeta> = {
     description: 'Give and take back the HR desk (the hr_staff role, and nothing else) on /portal/hr/access, for open records in People & Talent and the Founder\'s & Executive Office that are not internships, never the holder\'s own, each with a written reason kept on the grant register and in the audit log. The owner\'s bounded exception to keeping access administration with super_admin: it reads and changes who else can do what, so a grant of it must be provably on the record.',
     sensitive: true,
   },
+  'org.assign': {
+    label: 'Assign department heads and reporting lines from the portal',
+    group: 'People',
+    description: 'Record who heads a department and who reports to whom on /portal/organization/assign, through the same writer the console uses, each change with a written reason in the audit log. Never for the holder themselves, never for or onto an account that opens the admin console, never an internship as a head or a manager, and never a reporting loop. A head or a manager decides leave and assigns work, so this changes who can act for whom and a grant of it must be provably on the record.',
+    sensitive: true,
+  },
 };
 
 /** Every built-in permission key, at runtime. Derived — it cannot drift from the union. */

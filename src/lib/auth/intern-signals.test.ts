@@ -157,6 +157,8 @@ describe('every reader that hands the rule a hired role also asks for the conver
     'src/lib/auth/workspace-access.ts',
     'src/lib/auth/intern-guard.ts',
     'src/lib/workforce/desk-role-grant.ts',
+    'src/lib/workforce/desk-access.ts',
+    'src/lib/workforce/org-desk.ts',
     'src/pages/admin/hr/portals.astro',
   ];
   for (const rel of READERS) {

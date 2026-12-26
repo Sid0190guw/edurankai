@@ -119,7 +119,7 @@ export function isAquinScope(role: string | null | undefined): boolean {
  * Cannot loop: /portal never redirects into /admin for somebody canOpenAdmin() refuses (point 1 of
  * the proof at the top of this file), and this is only reached for a role without admin.access.
  */
-export const PORTAL_WORKSPACE_ROLES: readonly string[] = ['hr_staff', 'hr_lead'];
+export const PORTAL_WORKSPACE_ROLES: readonly string[] = ['hr_staff', 'hr_lead', 'ops_coordinator'];
 
 export function adminBounceFor(role: string | null | undefined): string {
   const r = String(role || '').trim().toLowerCase();

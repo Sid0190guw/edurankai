@@ -82,16 +82,8 @@ export async function requireDeskAccess(user: any, next: string = ACCESS_SURFACE
   return { ok: true, decidesLeave: desk.decidesLeave, title: null, reason: null, redirect: null };
 }
 
-/**
- * Was this form sent from another site? Browsers name the origin of every request in Sec-Fetch-Site.
- * The session cookie is SameSite=Lax already, so a cross-site POST arrives signed out; this refuses
- * it by name as well, because the form it would forge changes somebody's access. A request without the
- * header (an older browser) is left to the cookie rule.
- */
-export function crossSitePost(request: Request): boolean {
-  const site = String(request.headers.get('sec-fetch-site') || '').trim().toLowerCase();
-  return site !== '' && site !== 'same-origin' && site !== 'none';
-}
+/** Was this form sent from another site? The page refuses it before reading the form. */
+export { crossSitePost } from '@/lib/workforce/form-origin';
 
 // ---------------------------------------------------------------------------------------------
 // Reads. Each returns { ok, rows, reason } and never throws.
