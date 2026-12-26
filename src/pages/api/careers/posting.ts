@@ -16,12 +16,22 @@
 // returns a posting whatever its status, because "this one has closed" is a thing a candidate needs
 // to be TOLD rather than a 404 — the dialog renders that state and says so, and hides the apply
 // button rather than offering a form that will be refused at submission.
+//
+// BUT NOT FOR A POSTING THAT HAS NO PUBLIC PAGE. A draft, one awaiting approval, an archived one and
+// one on hold are answered exactly as the job page answers them (it sends people to the "no longer
+// here" notice): 404, with nothing of the posting in the body. This endpoint used to return the full
+// text of a draft to anybody who guessed its slug.
+//
+// AND THE SAME PAY RULE AS THE JOB PAGE AND THE FEED. Every internship and apprenticeship is unpaid
+// except the one named in src/lib/compensation-text.ts, and the stored prose is not trusted to say
+// otherwise: a sentence or bullet in it that promises money is dropped before it leaves here.
 
 import type { APIRoute } from 'astro';
 import { getOpportunityBySlug } from '@/lib/xscale/roles-ext';
 import { effectiveJobStatus, classificationDef, careerRung, scaleRangeText } from '@/lib/xscale/taxonomy';
 import { displayLocation, resolveWorkMode, workModeLabel, workModeSentence } from '@/lib/work-mode';
 import { json } from '@/lib/career-intel/wire';
+import { isUnpaidTrainee, stripTraineePayProse, stripTraineePayItems } from '@/lib/compensation-text';
 
 export const prerender = false;
 
@@ -58,6 +68,15 @@ export const GET: APIRoute = async ({ request }) => {
     applicationDeadline: r.application_deadline ? new Date(r.application_deadline) : null,
   } as any);
 
+  // No public page, no public answer: the same test the job page applies before it renders anything.
+  if (!status.publiclyVisible) {
+    return json({ ok: false, readable: true, notFound: true, error: 'That posting is no longer listed.' }, 404);
+  }
+
+  const unpaidTrainee = isUnpaidTrainee({
+    slug: r.slug, level: r.level, engagementType: r.engagement_type, title: r.title,
+  });
+
   // effectiveJobStatus returns the DEFINITION, not a string: its own words for the candidate, and
   // whether the apply route will accept them. Both travel, so the dialog can say what is happening
   // rather than silently hiding a button.
@@ -79,10 +98,10 @@ export const GET: APIRoute = async ({ request }) => {
       location: displayLocation(r.engagement_type, r.level, r.location),
       workMode: workModeLabel(mode),
       workModeSentence: workModeSentence(mode, r.engagement_type, r.location),
-      about: r.about ? String(r.about) : '',
-      responsibilities: strArray(r.responsibilities),
+      about: unpaidTrainee ? stripTraineePayProse(r.about) : (r.about ? String(r.about) : ''),
+      responsibilities: unpaidTrainee ? stripTraineePayItems(r.responsibilities) : strArray(r.responsibilities),
       skills: strArray(r.skills),
-      eligibility: strArray(r.eligibility),
+      eligibility: unpaidTrainee ? stripTraineePayItems(r.eligibility) : strArray(r.eligibility),
       classification: cls ? cls.label : null,
       rung: rung ? rung.label : null,
       scale: hasScale ? scaleRangeText(ext.scaleMinExp as number, ext.scaleMaxExp as number) : null,

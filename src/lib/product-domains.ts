@@ -69,6 +69,7 @@
 
 import { sql } from 'drizzle-orm';
 import { textIn } from '@/lib/pg-array';
+import { liveRoleClause } from '@/lib/xscale/public-role';
 
 /** One venture, and the teams whose open postings build it. */
 export interface ProductDomain {
@@ -233,17 +234,17 @@ export function departmentsForProduct(productSlug: string | null | undefined): s
  * Close a posting with the status button, re-open it later by ticking the checkbox on the Save
  * form, and you have job_status='CLOSED' with is_open=true. Two ordinary clicks.
  *
- * @param extended false drops job_status and the deadline — for the narrowed retry on a database
- *                 where db/xscale-schema.sql has never been applied and `job_status` does not
- *                 exist. That is the same fallback listOpportunities() takes, so in that state the
- *                 two surfaces still agree with each other.
+ * NOW ONE BUILDER FOR EVERY PUBLIC SURFACE: liveRoleClause() in src/lib/xscale/public-role.ts.
+ * This name stays for the venture readers that already call it.
+ *
+ * @param extended false is for the narrowed retry on a database where db/xscale-schema.sql has never
+ *                 been applied and `job_status` does not exist. It used to drop the status AND the
+ *                 deadline, so a degraded venture page listed expired and closed postings that
+ *                 /careers/opportunities did not. It now reads the status through to_jsonb(), which
+ *                 is NULL rather than an error when the column is missing, and keeps all three.
  */
 export function openPostingClause(extended = true, table = 'roles') {
-  const col = (name: string) => sql.raw(table + '.' + name);
-  if (!extended) return sql`${col('is_open')} = true`;
-  return sql`(${col('is_open')} = true
-              AND COALESCE(${col('job_status')}, 'PUBLISHED') = 'PUBLISHED'
-              AND (${col('application_deadline')} IS NULL OR ${col('application_deadline')} > NOW()))`;
+  return liveRoleClause(table, extended ? 'column' : 'row');
 }
 
 /** Inverse lookup: which venture a department builds, if any. One department, one venture. */

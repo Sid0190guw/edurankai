@@ -760,9 +760,28 @@ export const JOB_STATUSES: JobStatusDef[] = [
 const JOB_STATUS_BY_KEY: Record<string, JobStatusDef> =
   Object.fromEntries(JOB_STATUSES.map((s) => [s.key, s]));
 
+/**
+ * How a stored job_status is read, everywhere: trimmed, upper-cased, and empty read as absent.
+ * 'ON_HOLD' is the older spelling of HELD (src/lib/recruitment/seats.ts reads it the same way).
+ *
+ * jobStatusSql() in src/lib/xscale/public-role.ts is this function written in SQL, and the two are
+ * kept character-for-character equal so that the database and the page cannot read one stored value
+ * two ways: the same six whitespace characters are trimmed (space, tab, line feed, vertical tab, form
+ * feed, carriage return), and only the ASCII letters a-z are upper-cased, because UPPER() in the
+ * database depends on its locale and toUpperCase() here does not, and a status is an ASCII word.
+ */
+const STATUS_EDGE_SPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
+
+export function normaliseJobStatus(key: string | null | undefined): string | null {
+  if (key === null || key === undefined) return null;
+  const k = String(key).replace(STATUS_EDGE_SPACE, '').replace(/[a-z]+/g, (m) => m.toUpperCase());
+  if (!k) return null;
+  return k === 'ON_HOLD' ? 'HELD' : k;
+}
+
 export function jobStatusDef(key: string | null | undefined): JobStatusDef | null {
-  if (!key) return null;
-  return JOB_STATUS_BY_KEY[String(key).toUpperCase()] || null;
+  const k = normaliseJobStatus(key);
+  return k ? JOB_STATUS_BY_KEY[k] || null : null;
 }
 
 /** The statuses an editor may move a posting into from where it is now. */
@@ -795,14 +814,27 @@ export function effectiveJobStatus(row: {
   isOpen?: boolean | null;
   applicationDeadline?: Date | string | null;
 }, now: number = Date.now()): JobStatusDef {
-  const declared = jobStatusDef(row.jobStatus)
+  // THE SAME RULE AS THE SQL ONE (liveRoleClause in src/lib/xscale/public-role.ts), which the
+  // listings, the counts, the sitemaps and the jobs feed apply: a posting takes applications only
+  // when is_open is true AND its status is PUBLISHED (or absent) AND its closing time has not come.
+  // The two used to differ, and a posting was open on one surface and closed on the next.
+  const key = normaliseJobStatus(row.jobStatus);
+  const declared = !key
     // A row written before this column existed: is_open is the only truth it carries.
-    || (row.isOpen === false ? JOB_STATUS_BY_KEY['CLOSED'] : JOB_STATUS_BY_KEY['PUBLISHED']);
+    ? (row.isOpen === false ? JOB_STATUS_BY_KEY['CLOSED'] : JOB_STATUS_BY_KEY['PUBLISHED'])
+    // A status nobody defined is not an offer. The SQL rule hides it, so the page does not take
+    // applications for it either; it reads as closed rather than vanishing.
+    : (JOB_STATUS_BY_KEY[key] || JOB_STATUS_BY_KEY['CLOSED']);
   if (!declared.acceptsApplications) return declared;
+  // PUBLISHED, but the "Open for applications" box on /admin/roles/[id] is unticked. That box writes
+  // is_open alone, so an editor who unticks it means "stop taking applications". Every list already
+  // hid such a posting; its own page, /apply and the submit check went on accepting it.
+  if (row.isOpen === false) return JOB_STATUS_BY_KEY['CLOSED'];
   const dl = row.applicationDeadline;
   if (dl) {
     const t = dl instanceof Date ? dl.getTime() : Date.parse(String(dl));
-    const expired = Number.isFinite(t) && t < now;
+    // At the closing instant itself the posting is closed, as in SQL (deadline > NOW() is open).
+    const expired = Number.isFinite(t) && t <= now;
     if (expired) {
       return {
         ...JOB_STATUS_BY_KEY['CLOSED'],

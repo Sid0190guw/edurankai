@@ -1,7 +1,8 @@
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { roles } from '@/lib/db/schema';
-import { eq } from 'drizzle-orm';
+import { getTableColumns, sql } from 'drizzle-orm';
+import { liveRoleClause, roleIsLive } from '@/lib/xscale/public-role';
 import { publicCompensation, isUnpaidTrainee, stripTraineePayProse, stripTraineePayItems } from '@/lib/compensation-text';
 import { displayLocation, resolveWorkMode, workModeLabel } from '@/lib/work-mode';
 import { SITE as INSTITUTION } from '@/lib/site';
@@ -84,10 +85,22 @@ function json(body: any, status = 200) {
 
 export const GET: APIRoute = async () => {
   try {
-    const open = await db.select().from(roles).where(eq(roles.isOpen, true));
+    // THE SAME RULE AS THE CAREERS PAGES, NOT A LOOSER ONE (src/lib/xscale/public-role.ts). This read
+    // was is_open alone, with the deadline checked below, so a posting closed or paused with the
+    // status button, or filled or on hold, stayed in this feed whenever its "Open for applications"
+    // box was ticked, and the mirror board went on advertising it while every careers page had
+    // dropped it. job_status is read through the row because the column is added by hand-run SQL
+    // and the Drizzle table does not declare it.
+    const now = Date.now();
+    const open = await db
+      .select({ ...getTableColumns(roles), jobStatus: sql<string | null>`to_jsonb(roles)->>'job_status'` })
+      .from(roles)
+      .where(liveRoleClause('roles', 'row'));
 
     const jobs = open
-      .filter((r) => !r.applicationDeadline || new Date(r.applicationDeadline as any).getTime() > Date.now())
+      // Asked again in JS with the function the job page asks, so the feed cannot list a posting
+      // whose own page says it is closed, whichever of the two is changed later.
+      .filter((r) => roleIsLive({ jobStatus: r.jobStatus, isOpen: r.isOpen, applicationDeadline: r.applicationDeadline as any }, now))
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
       .map((r) => ({
         externalId: r.slug,

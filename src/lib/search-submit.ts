@@ -9,6 +9,7 @@
 import { sql } from 'drizzle-orm';
 import { SITE } from '@/lib/site';
 import { submitIndexNow } from '@/lib/samarth/indexnow';
+import { liveRoleClause, publicRoleClause } from '@/lib/xscale/public-role';
 
 type Db = { execute: (q: any) => Promise<any> };
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
@@ -18,18 +19,21 @@ export const CHANGED_WITHIN_DAYS = 2;
 
 /**
  * Job pages that changed, closed ones included: a search engine has to be told to look again at a
- * page that now says "closed". Drafts and archived postings have no public page and are left out.
- * The status column is read through to_jsonb because it does not exist on every database.
+ * page that now says "closed". A posting with no public page (a draft, one pending approval, one
+ * archived or on compliance hold) is left out; pending and held postings used to be sent although
+ * their address only says the job is no longer here. Both rules are the careers pages' own
+ * (src/lib/xscale/public-role.ts), and they read the status through to_jsonb because the column does
+ * not exist on every database.
  */
 export async function changedJobPaths(db: Db, everyOpenJob = false): Promise<string[]> {
   const changed = everyOpenJob
-    ? sql`r.is_open = TRUE AND (r.application_deadline IS NULL OR r.application_deadline > NOW())`
+    ? liveRoleClause('r', 'row')
     : sql`(r.updated_at > NOW() - make_interval(days => ${CHANGED_WITHIN_DAYS}::int)
         OR r.created_at > NOW() - make_interval(days => ${CHANGED_WITHIN_DAYS}::int)
         OR r.application_deadline BETWEEN NOW() - make_interval(days => ${CHANGED_WITHIN_DAYS}::int) AND NOW())`;
   const rows = rowsOf(await db.execute(sql`
     SELECT r.slug FROM roles r
-     WHERE COALESCE(to_jsonb(r)->>'job_status', 'PUBLISHED') NOT IN ('DRAFT', 'ARCHIVED') AND ${changed}
+     WHERE ${publicRoleClause('r', 'row')} AND ${changed}
      ORDER BY r.updated_at DESC LIMIT 9000`));
   return rows.map((x) => '/careers/' + String(x.slug));
 }

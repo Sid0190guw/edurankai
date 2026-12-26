@@ -36,6 +36,7 @@ import { sql } from 'drizzle-orm';
 import { ensureOnce } from '@/lib/ensure-once';
 import { logAudit } from '@/lib/audit';
 import { startWorkflow, getInstance } from '@/lib/workflow';
+import { liveRoleClause } from '@/lib/xscale/public-role';
 
 // Declared BEFORE anything that uses them. `const` is not hoisted, and a handler reaching a later
 // declaration has taken pages down on this project.
@@ -821,8 +822,11 @@ export async function referralCounts(referrerUserId?: string | null): Promise<Re
 /** Open roles a referrer can point at. Empty on failure — the role becomes free text instead. */
 export async function openRolesForReferral(): Promise<{ id: string; title: string }[]> {
   try {
+    // Postings on offer by the careers pages' rule (src/lib/xscale/public-role.ts): a referral to a
+    // closed, paused or expired posting is a referral nobody can act on.
     const r = await db.execute(sql`
-      SELECT id, title FROM roles WHERE is_open = true ORDER BY sort_order ASC, title ASC LIMIT 200`);
+      SELECT r.id, r.title FROM roles r WHERE ${liveRoleClause('r', 'row')}
+       ORDER BY r.sort_order ASC, r.title ASC LIMIT 200`);
     return rows(r).map((x: any) => ({ id: String(x.id), title: String(x.title || '') }));
   } catch (e: any) {
     console.error('[referrals] openRolesForReferral failed:', why(e));

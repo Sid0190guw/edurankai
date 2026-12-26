@@ -6,6 +6,7 @@ import { isConfigured } from '@/lib/razorpay';
 import { normalizeFormFields, validateFormForPublishing, type FormField } from '@/lib/forms/form-schema';
 import { canAccessSection } from '@/lib/auth/permissions';
 import { isPortalPerson } from '@/lib/auth/portal-person';
+import { roleIsLive } from '@/lib/xscale/public-role';
 
 const { slug } = Astro.params;
 if (!slug) return new Response('Not found', { status: 404 });
@@ -36,7 +37,7 @@ let recruitmentLink: any = null;
 if (form) {
   try {
     recruitmentLink = rows(await db.execute(sql`
-      SELECT r.title, r.slug, r.is_open, r.application_deadline
+      SELECT r.title, r.slug, r.is_open, r.application_deadline, to_jsonb(r)->>'job_status' AS job_status
       FROM form_role_links l
       JOIN roles r ON r.id = l.role_id
       WHERE l.form_id = ${form.id}
@@ -47,6 +48,12 @@ if (form) {
   }
 }
 const loginRequired = !!recruitmentLink && (!Astro.locals.user || !isPortalPerson(Astro.locals.user.role));
+// Decided as the submission decides it (src/pages/api/forms/submit.ts, by the careers pages' rule in
+// src/lib/xscale/public-role.ts), so a person is told before filling the form in rather than refused
+// at the end of it.
+const recruitmentClosed = !!recruitmentLink && !roleIsLive({
+  jobStatus: recruitmentLink.job_status, isOpen: recruitmentLink.is_open, applicationDeadline: recruitmentLink.application_deadline,
+});
 ---
 <BaseLayout title={form ? form.title : 'Form'} description={form?.description || 'EduRankAI form'} showNav={false} showFooter={false} noindex={preview}>
   <section class="public-form-page px-4 py-6 md:px-6 md:py-10">
@@ -72,6 +79,7 @@ const loginRequired = !!recruitmentLink && (!Astro.locals.user || !isPortalPerso
         {form.description && <p id="formDescription" class="text-[0.95rem] text-ink-soft leading-relaxed mb-2 whitespace-pre-wrap">{form.description}</p>}
         {preview && <p class="preview-notice" role="status">Private preview — this form is not accepting responses.</p>}
         {recruitmentLink && <p class="recruitment-notice">Application for <strong>{recruitmentLink.title}</strong>. Sign in with a verified applicant account before submitting. Submission creates an application in My Applications.</p>}
+        {recruitmentClosed && <p class="recruitment-notice" role="status">This position is no longer accepting applications, so anything entered on this form will not be submitted.</p>}
         {recruitmentLink && <p class="recruitment-login" style={loginRequired ? undefined : 'display:none'}><a id="recruitmentSignIn" href={'/portal/login?next=' + encodeURIComponent('/f/' + form.slug)}>Sign in to continue</a></p>}
         {feeChf > 0 && <p class="text-[0.85rem] text-ink-2 mb-5 inline-block bg-burn-pale border border-burn-dim rounded-lg px-3 py-1.5">Fee on submit: <strong>{feeChf} CHF</strong> (charged in INR via Razorpay)</p>}
 

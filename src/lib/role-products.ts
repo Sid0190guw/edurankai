@@ -70,9 +70,11 @@ export function ensureRoleProductColumn(): Promise<void> {
 //
 //   readable:false  the query failed and the page must NOT claim anything about hiring.
 //   degraded:true   the narrowed retry answered. It ran WITHOUT the tag columns (so hand-tagged
-//                   roles outside the mapped departments are missing) and WITHOUT the job_status /
-//                   deadline gate (so a withdrawn posting may be counted). Say so; do not present
-//                   it as the filtered result. That is verbatim the mistake roles-ext.ts documents.
+//                   roles outside the mapped departments are missing). Say so; do not present it as
+//                   the full result. It keeps the open rule: since Recruitment C2b-1 the narrowed
+//                   gate reads job_status through the row and keeps the closing date
+//                   (openPostingClause(false), src/lib/xscale/public-role.ts), where it used to drop
+//                   both and could count a withdrawn posting.
 
 export interface VentureRoles { readable: boolean; degraded: boolean; roles: any[] }
 export interface VentureTeams {
@@ -108,7 +110,8 @@ export async function getRolesForProduct(productSlug: string, limit = 6): Promis
     console.error('[role-products] getRolesForProduct', e?.cause?.message || e?.message);
     // Two families of column can be absent here: the tag columns (product/products/openings, added
     // by an ensure that is a no-op in production) and job_status (added by the hand-run
-    // db/xscale-schema.sql). The retry drops BOTH rather than guessing which, and says degraded.
+    // db/xscale-schema.sql). The retry drops the tag columns and reads job_status through the row,
+    // which works whether or not the column exists, and says degraded.
     //
     // THE RETRY RUNS EVEN FOR A VENTURE WITH NO DEPARTMENTS, and that is not a wasted round trip.
     // It used to return readable:false here, on the reasoning that there was no department half to
@@ -225,8 +228,8 @@ export async function getOpenRoleCountsByProduct(
     ? Array.from(new Set(productSlugs.filter(Boolean)))
     : PRODUCT_DOMAINS.map((p) => p.slug);
 
-  // Department totals first. This read touches no runtime column except job_status, and retries
-  // without it, so it is the one that survives a database missing either migration.
+  // Department totals first. This read touches no runtime column except job_status, and retries with
+  // it read through the row, so it is the one that survives a database missing either migration.
   const perDept: Record<string, number> = {};
   let readable = false;
   let degraded = false;
@@ -245,7 +248,7 @@ export async function getOpenRoleCountsByProduct(
       for (const row of rows(await deptCounts(false))) perDept[String(row.department_id)] = Number(row.n) || 0;
       readable = true;
       degraded = true;
-      console.error('[role-products] retried department counts without job_status and succeeded');
+      console.error('[role-products] retried department counts with job_status read through the row and succeeded');
     } catch (e2: any) {
       console.error('[role-products] narrowed department counts also failed', e2?.cause?.message || e2?.message);
       return { readable: false, degraded: false, counts: {} };

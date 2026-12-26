@@ -38,6 +38,7 @@
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { listOpportunities, type OpportunityFilters, type OpportunityPage, type OpportunityRow } from '@/lib/xscale/roles-ext';
+import { liveRoleClause } from '@/lib/xscale/public-role';
 import { profileReadiness, type CareerProfile } from './dimensions';
 
 // compileQuery LIVES IN ./query.ts, not here, and is re-exported so callers keep one import.
@@ -115,18 +116,15 @@ export async function retrieveForProfile(
 export async function openPostingCount(): Promise<number> {
   try {
     const r = await db.execute(sql`
-      SELECT COUNT(*)::int AS n FROM roles
-       WHERE is_open = TRUE
-         AND COALESCE(job_status, 'PUBLISHED') = 'PUBLISHED'
-         AND (application_deadline IS NULL OR application_deadline > NOW())`);
+      SELECT COUNT(*)::int AS n FROM roles r WHERE ${liveRoleClause('r')}`);
     return Number(rowsOf(r)[0]?.n ?? -1);
   } catch (e: any) {
     console.error('[career-intel/retrieve] open count failed:', reasonOf(e));
     try {
+      // The status is read through the row here, so the narrowed count applies the same rule
+      // instead of counting postings closed with the status button.
       const r = await db.execute(sql`
-        SELECT COUNT(*)::int AS n FROM roles
-         WHERE is_open = TRUE
-           AND (application_deadline IS NULL OR application_deadline > NOW())`);
+        SELECT COUNT(*)::int AS n FROM roles r WHERE ${liveRoleClause('r', 'row')}`);
       return Number(rowsOf(r)[0]?.n ?? -1);
     } catch (e2: any) {
       console.error('[career-intel/retrieve] narrowed open count failed:', reasonOf(e2));
@@ -169,8 +167,10 @@ export async function taggingCoverage(): Promise<TaggingCoverage> {
              COUNT(*) FILTER (WHERE research_classification IS NOT NULL)::int AS classified,
              COUNT(*) FILTER (WHERE COALESCE(array_length(skill_categories, 1), 0) > 0)::int AS disciplined,
              COUNT(*) FILTER (WHERE career_level IS NOT NULL)::int AS runged
-        FROM roles
-       WHERE is_open = TRUE`);
+        FROM roles r
+       WHERE ${liveRoleClause('r')}`);
+    // The same postings openPostingCount() counts, by the same rule, so "N of M" on the admin page
+    // has the M printed beside it as its denominator, not a larger is_open-only total.
     const row = rowsOf(r)[0];
     if (!row) return empty;
     return {
@@ -212,16 +212,12 @@ export interface Discovery {
  */
 export async function discoverTeams(): Promise<Discovery> {
   const attempt = async (published: boolean): Promise<DiscoveryTeam[]> => {
-    const statusClause = published
-      ? sql`AND COALESCE(r.job_status, 'PUBLISHED') = 'PUBLISHED'`
-      : sql``;
+    // The retry reads the status through the row rather than dropping it (src/lib/xscale/public-role.ts).
     const r = await db.execute(sql`
       SELECT d.id, d.name, COUNT(r.id)::int AS n
         FROM departments d
         JOIN roles r ON r.department_id = d.id
-       WHERE r.is_open = TRUE
-         ${statusClause}
-         AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
+       WHERE ${liveRoleClause('r', published ? 'column' : 'row')}
        GROUP BY d.id, d.name, d.sort_order
        HAVING COUNT(r.id) > 0
        ORDER BY COUNT(r.id) DESC, d.sort_order ASC`);

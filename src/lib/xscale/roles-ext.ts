@@ -18,6 +18,7 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { textArray } from '@/lib/pg-array';
 import { ensureXscaleSchema } from './schema';
+import { liveRoleClause, jobStatusSql } from './public-role';
 import {
   clampExp, effectiveJobStatus, isResearchClassification, scaleBand,
   type JobStatus, type JobStatusDef,
@@ -91,7 +92,26 @@ export async function getRoleExtension(roleId: string): Promise<RoleExtension> {
     return mapExtension(rowsOf(r)[0]);
   } catch (e: any) {
     console.error('[xscale/roles-ext] read failed:', reasonOf(e));
-    return { ...EMPTY_EXTENSION };
+    // THE STATUS IS READ AGAIN ON ITS OWN. Any one of the sixteen columns above missing fails the
+    // whole statement, and an empty extension has no status, so the job page decided from is_open
+    // alone: a posting on compliance hold, a draft or an archived one was shown as an ordinary
+    // closed page with its full text, where it should send people to the "no longer here" notice.
+    // to_jsonb() reads whichever of the two columns exist and is NULL for one that does not.
+    try {
+      const s2 = await db.execute(sql`
+        SELECT to_jsonb(r)->>'job_status' AS job_status, to_jsonb(r)->>'valid_through' AS valid_through
+          FROM roles r WHERE r.id = ${roleId} LIMIT 1`);
+      const row = rowsOf(s2)[0];
+      return {
+        ...EMPTY_EXTENSION,
+        jobStatus: row?.job_status ? String(row.job_status) : null,
+        validThrough: row?.valid_through && Number.isFinite(Date.parse(String(row.valid_through)))
+          ? new Date(String(row.valid_through)).toISOString() : null,
+      };
+    } catch (e2: any) {
+      console.error('[xscale/roles-ext] status read failed as well:', reasonOf(e2));
+      return { ...EMPTY_EXTENSION };
+    }
   }
 }
 
@@ -621,12 +641,8 @@ export async function listOpportunities(f: OpportunityFilters = {}): Promise<Opp
   //
   // Fixed twice over: a fresh fragment per statement, and the two statements run in sequence.
   const whereClause = () => sql`
-    WHERE (${publicOnly} = FALSE OR (
-            r.is_open = TRUE
-        AND COALESCE(r.job_status, 'PUBLISHED') = 'PUBLISHED'
-        AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
-      ))
-      AND (${f.jobStatus || null}::text IS NULL OR COALESCE(r.job_status, 'PUBLISHED') = ${f.jobStatus || null})
+    WHERE (${publicOnly} = FALSE OR ${liveRoleClause('r')})
+      AND (${f.jobStatus || null}::text IS NULL OR COALESCE(${jobStatusSql('r')}, 'PUBLISHED') = ${f.jobStatus || null})
       AND (${f.departmentId || null}::text IS NULL OR r.department_id = ${f.departmentId || null})
       AND (${f.divisionId || null}::text IS NULL OR r.division_id = ${f.divisionId || null})
       AND (${f.level || null}::text IS NULL OR r.level::text = ${f.level || null})
@@ -733,9 +749,13 @@ export async function listOpportunities(f: OpportunityFilters = {}): Promise<Opp
       //
       // A FACTORY, AND THE TWO STATEMENTS RUN IN SEQUENCE. One shared sql fragment across two
       // statements under prepare:false is the parameter mis-bind documented above whereClause().
+      //
+      // THE STATUS IS KEPT, READ THROUGH THE ROW. This retry used to drop job_status with the other
+      // extended columns, so on a degraded read a posting closed with the status button but still
+      // marked open was listed again. to_jsonb(r)->>'job_status' is NULL, not an error, when the
+      // column does not exist, so the rule every other surface applies holds here too.
       const narrowWhere = () => sql`
-         WHERE r.is_open = TRUE
-           AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
+         WHERE ${liveRoleClause('r', 'row')}
            AND (${f.departmentId || null}::text IS NULL OR r.department_id = ${f.departmentId || null})
            AND (${f.level || null}::text IS NULL OR r.level::text = ${f.level || null})
            AND ${narrowQFragment()}
@@ -839,8 +859,12 @@ export async function refuseIfNotAccepting(roleId: string | null | undefined): P
   if (!roleId) return null;  // A general application, not tied to a posting.
   try {
     await ensureXscaleSchema();
+    // The status is read through the row, so a database without the job_status column (it is added
+    // by hand-run SQL) gets a real answer here. Naming the column made this statement fail there,
+    // and the catch below then let every application through, closed postings included.
     const r = await db.execute(sql`
-      SELECT title, is_open, job_status, application_deadline FROM roles WHERE id = ${roleId} LIMIT 1`);
+      SELECT r.title, r.is_open, to_jsonb(r)->>'job_status' AS job_status, r.application_deadline
+        FROM roles r WHERE r.id = ${roleId} LIMIT 1`);
     const row = rowsOf(r)[0];
     // A posting that cannot be found is not refused here: the apply flow has its own handling for a
     // missing role, and refusing on a failed lookup would block applicants over a transient error.

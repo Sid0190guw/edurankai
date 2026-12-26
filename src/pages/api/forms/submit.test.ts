@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   execute: vi.fn(),
+  transaction: vi.fn(),
   limit: vi.fn(),
+  link: null as any,
+  account: null as any,
+  roleRow: null as any,
+  txStatements: [] as string[],
   form: null as any,
   blocked: false,
   failLookup: false,
@@ -14,6 +19,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   db: {
     execute: (query: any) => state.execute(query),
+    transaction: (fn: any) => state.transaction(fn),
   },
 }));
 
@@ -81,7 +87,8 @@ function execute(query: any): any[] {
     if (state.failLookup) throw new Error('database unavailable');
     return state.form ? [state.form] : [];
   }
-  if (/FROM form_role_links/.test(text)) return [];
+  if (/FROM form_role_links/.test(text)) return state.link ? [state.link] : [];
+  if (/FROM users/.test(text)) return state.account ? [state.account] : [];
   if (/INSERT INTO form_responses/.test(text)) {
     if (state.failInsert) throw new Error('database unavailable');
     state.insertQueries.push(query);
@@ -90,8 +97,23 @@ function execute(query: any): any[] {
   throw new Error(`Unexpected SQL in submit test: ${text}`);
 }
 
+// Inside the application transaction: the role read, then the per-applicant lock. The test stops at
+// the lock, because reaching it is what "the posting was accepted as open" means here.
+async function txExecute(query: any): Promise<any[]> {
+  const text = queryText(query);
+  state.txStatements.push(text);
+  if (/FROM roles r/.test(text)) return state.roleRow ? [state.roleRow] : [];
+  if (/pg_advisory_xact_lock/.test(text)) throw new Error('stopped after the posting check');
+  throw new Error(`Unexpected SQL in submit transaction test: ${text}`);
+}
+
 beforeEach(() => {
   state.form = structuredClone(publishedForm);
+  state.link = null;
+  state.account = null;
+  state.roleRow = null;
+  state.txStatements.length = 0;
+  state.transaction.mockImplementation(async (fn: any) => fn({ execute: txExecute }));
   state.blocked = false;
   state.failLookup = false;
   state.failInsert = false;
@@ -203,5 +225,61 @@ describe('POST /api/forms/submit', () => {
     expect(response.status).toBe(500);
     expect((await response.json()).error).toContain('temporarily unavailable');
     expect(state.statements.some((statement) => /INSERT INTO form_responses/.test(statement))).toBe(false);
+  });
+});
+
+// A form linked to a posting creates an application, and decides "is this posting still on offer" by
+// the careers pages' rule (src/lib/xscale/public-role.ts), not by is_open and the deadline alone.
+describe('POST /api/forms/submit, a form linked to a posting', () => {
+  const applicant = { id: 'user-test-id', role: 'applicant' };
+  const answers = { slug: 'test-form', data: { name: 'A. Respondent', email: 'a@example.org', choice: 'A' } };
+  const role = (over: Record<string, unknown>) => ({
+    id: 'role-test-id', title: 'Analyst', level: 'Mid', department_id: 'research',
+    is_open: true, application_deadline: null, job_status: null, ...over,
+  });
+  function linked(): void {
+    state.link = {
+      role_id: 'role-test-id', name_field_key: 'name', email_field_key: 'email', phone_field_key: '',
+      reviewer_user_id: null, role_title: 'Analyst', level: 'Mid', department_id: 'research',
+      department_name: 'Research', is_open: true, application_deadline: null,
+    };
+    state.account = { id: 'user-test-id', email: 'a@example.org', email_verified: true, role: 'applicant' };
+  }
+  const submitAsApplicant = () => POST({ request: request(answers), clientAddress: '192.0.2.10', locals: { user: applicant } } as any);
+
+  it('refuses a posting closed with the status button although its box is ticked (D1)', async () => {
+    linked();
+    for (const job_status of ['CLOSED', 'PAUSED', 'FILLED', 'HELD', ' on_hold', 'DRAFT', 'ARCHIVED']) {
+      state.roleRow = role({ job_status });
+      state.txStatements.length = 0;
+      const response = await submitAsApplicant();
+      expect({ job_status, status: response.status }).toEqual({ job_status, status: 409 });
+      expect((await response.json()).error).toBe('This position is no longer accepting applications.');
+      expect(state.txStatements.some((t) => /pg_advisory_xact_lock/.test(t))).toBe(false);
+    }
+  });
+
+  it('refuses a published posting whose box is unticked, and one past its closing time', async () => {
+    linked();
+    for (const over of [{ job_status: 'PUBLISHED', is_open: false }, { application_deadline: new Date(Date.now() - 60_000).toISOString() }]) {
+      state.roleRow = role(over);
+      const response = await submitAsApplicant();
+      expect(response.status).toBe(409);
+    }
+  });
+
+  it('reads the status through the row, and lets a posting on offer through to the application', async () => {
+    linked();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const job_status of [null, 'PUBLISHED', ' published ']) {
+      state.roleRow = role({ job_status, application_deadline: new Date(Date.now() + 86_400_000).toISOString() });
+      state.txStatements.length = 0;
+      const response = await submitAsApplicant();
+      // The stand-in stops at the per-applicant lock, which is only reached once the posting passed.
+      expect(state.txStatements.some((t) => /pg_advisory_xact_lock/.test(t))).toBe(true);
+      expect(response.status).toBe(503);
+    }
+    expect(state.txStatements[0]).toContain("to_jsonb(r)->>'job_status' AS job_status");
+    log.mockRestore();
   });
 });

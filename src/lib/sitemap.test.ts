@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { liveRoleClause } from './xscale/public-role';
 import {
   CAREERS_PAGE_ROUTES, FIXED_PAGES, JOB_PAGES_REBUILT, SITEMAP_FILES, fixedEntries, jobEntries, laterOf, learningEntries,
   sitemapDate, sitemapIndexXml, teamEntries, urlsetXml, xmlResponse,
@@ -70,12 +73,22 @@ describe('the jobs', () => {
     expect([...CAREERS_PAGE_ROUTES].sort()).toEqual(routes);
   });
 
-  it('asks only for jobs that accept applications now', () => {
-    const src = readFileSync('src/lib/sitemap.ts', 'utf8');
-    const job = src.slice(src.indexOf('export async function jobEntries'), src.indexOf('export async function teamEntries'));
-    expect(job).toMatch(/r\.is_open = TRUE/);
-    expect(job).toMatch(/to_jsonb\(r\)->>'job_status', 'PUBLISHED'\) = 'PUBLISHED'/);
-    expect(job).toMatch(/application_deadline IS NULL OR r\.application_deadline > NOW\(\)/);
+  it('asks only for jobs that accept applications now, by the one public rule', async () => {
+    // The statement the read really sends, rendered: the shared rule (src/lib/xscale/public-role.ts)
+    // with the status read through the row, so a database without the column still answers.
+    const sent: any[] = [];
+    await jobEntries({ execute: async (q: any) => { sent.push(q); return []; } });
+    await teamEntries({ execute: async (q: any) => { sent.push(q); return []; } });
+    const dialect = new PgDialect();
+    const [jobs, teams] = sent.slice(0, 2).map((q) => dialect.sqlToQuery(q).sql.replace(/\s+/g, ' '));
+    const rule = dialect.sqlToQuery(sql`${liveRoleClause('r', 'row')}`).sql.replace(/\s+/g, ' ');
+    for (const text of [jobs, teams]) {
+      expect(text).toContain(rule);
+      expect(text).toContain('r.is_open = TRUE');
+      expect(text).toContain("BTRIM(to_jsonb(r)->>'job_status',");
+      expect(text).toContain('r.application_deadline IS NULL OR r.application_deadline > NOW()');
+      expect(text).not.toMatch(/r\.job_status/);
+    }
   });
 
   it('is never stored when the database did not answer', async () => {
