@@ -39,7 +39,10 @@ const lineFacts = (over: Partial<LineChangeFacts> = {}): LineChangeFacts => ({
   reason: REASON,
   subjectEmployeeId: SUBJ_EMP,
   subject: person(SUBJ_USER, { name: 'The Subject' }),
+  currentManagerRead: true,
   currentManagerEmployeeId: null,
+  currentManagerUserId: null,
+  currentManagerConsole: null,
   newManagerEmployeeId: MGR_EMP,
   newManager: person(MGR_USER, { name: 'The Manager' }),
   loops: false,
@@ -120,6 +123,17 @@ describe('decideHeadChange', () => {
   });
 });
 
+describe('what the sentences give away', () => {
+  it('never say who holds the admin console: a refusal on a console account reads "only the owner"', () => {
+    const heads: HeadChangeDecision[] = ['no-reason', 'unknown', 'no-department', 'same', 'nothing-to-clear', 'current-console', 'current-self', 'new-not-found', 'new-self', 'new-closed', 'new-intern', 'new-no-sign-in', 'new-console'];
+    const lines: LineChangeDecision[] = ['no-reason', 'unknown', 'subject-not-found', 'subject-self', 'subject-closed', 'subject-console', 'current-manager-self', 'current-manager-console', 'same', 'manager-not-found', 'manager-is-subject', 'manager-self', 'manager-closed', 'manager-intern', 'manager-no-sign-in', 'manager-console', 'loop'];
+    for (const d of heads) expect(headChangeSentence(d, { department: 'D', current: 'C', head: 'H' }), d).not.toMatch(/console|admin/i);
+    for (const d of lines) expect(lineChangeSentence(d, { subject: 'S', manager: 'M', current: 'C' }), d).not.toMatch(/console|admin/i);
+    expect(headChangeSentence('current-console', { department: 'Support', current: 'B' })).toBe('Only the owner changes who heads Support while B holds it. Nothing was changed.');
+    expect(lineChangeSentence('current-manager-console', { subject: 'S', current: 'C' })).toBe('S reports to C, and only the owner moves somebody off that line. Nothing was changed.');
+  });
+});
+
 describe('decideLineChange', () => {
   it('records a line and clears one', () => {
     expect(decideLineChange(lineFacts())).toBe('set');
@@ -138,6 +152,14 @@ describe('decideLineChange', () => {
       [{ subject: person(COORD) }, 'subject-self'],
       [{ subject: person(SUBJ_USER, { open: false }) }, 'subject-closed'],
       [{ subject: person(SUBJ_USER, { console: true }) }, 'subject-console'],
+      // The line being changed: never one that runs to the coordinator or to a console account, and a
+      // clear is a change.
+      [{ currentManagerEmployeeId: OLD_HEAD, currentManagerUserId: COORD, currentManagerConsole: false }, 'current-manager-self'],
+      [{ currentManagerEmployeeId: OLD_HEAD, currentManagerUserId: '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d', currentManagerConsole: true }, 'current-manager-console'],
+      // The older field's line, with no graph edge, counts the same.
+      [{ currentManagerUserId: '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d', currentManagerConsole: true }, 'current-manager-console'],
+      [{ currentManagerUserId: COORD, currentManagerConsole: false, newManagerEmployeeId: null, newManager: null }, 'current-manager-self'],
+      [{ currentManagerUserId: '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d', currentManagerConsole: true, newManagerEmployeeId: null, newManager: null }, 'current-manager-console'],
       [{ newManager: person(MGR_USER, { found: false }) }, 'manager-not-found'],
       [{ newManagerEmployeeId: SUBJ_EMP }, 'manager-is-subject'],
       // The same sign-in reached through a second record.
@@ -158,6 +180,9 @@ describe('decideLineChange', () => {
       { subject: person(SUBJ_USER, { found: null }) },
       { subject: person(SUBJ_USER, { open: null }) },
       { subject: person(SUBJ_USER, { console: null }) },
+      { currentManagerRead: false },
+      { currentManagerRead: false, newManagerEmployeeId: null, newManager: null },
+      { currentManagerUserId: '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d', currentManagerConsole: null },
       { newManager: person(MGR_USER, { found: null }) },
       { newManager: person(MGR_USER, { open: null }) },
       { newManager: person(MGR_USER, { isIntern: null }) },
@@ -169,9 +194,9 @@ describe('decideLineChange', () => {
   });
 
   it('says every refusal, in words with no arrows', () => {
-    const all: LineChangeDecision[] = ['no-reason', 'unknown', 'subject-not-found', 'subject-self', 'subject-closed', 'subject-console', 'same', 'manager-not-found', 'manager-is-subject', 'manager-self', 'manager-closed', 'manager-intern', 'manager-no-sign-in', 'manager-console', 'loop'];
+    const all: LineChangeDecision[] = ['no-reason', 'unknown', 'subject-not-found', 'subject-self', 'subject-closed', 'subject-console', 'current-manager-self', 'current-manager-console', 'same', 'manager-not-found', 'manager-is-subject', 'manager-self', 'manager-closed', 'manager-intern', 'manager-no-sign-in', 'manager-console', 'loop'];
     for (const d of all) {
-      const s = lineChangeSentence(d, { subject: 'S', manager: 'M' });
+      const s = lineChangeSentence(d, { subject: 'S', manager: 'M', current: 'C' });
       expect(s, d).not.toBe('');
       expect(s).not.toMatch(/[<>\u2190-\u21ff]/);
     }

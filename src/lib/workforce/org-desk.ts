@@ -18,8 +18,10 @@
 //   3. A FAILED READ IS SAID, NEVER SHOWN AS NOTHING. Each reader returns { ok, rows, reason }.
 //
 // WHAT IS READ ABOUT PEOPLE: name, employee code, title, department, who they report to, whether the
-// record is an internship, whether a sign-in is linked, and whether that sign-in opens the console.
-// Never an email address, pay, leave, or anything personal.
+// record is an internship, whether a sign-in is linked, and whether that sign-in (or the sign-in of the
+// person they report to) opens the console. The console answer only keeps a choice off the page and
+// a change refused; the page never says who has it. Never an email address, pay, leave, or anything
+// personal.
 import { db } from '@/lib/db';
 import { sql, type SQL } from 'drizzle-orm';
 import { holdsCapability } from '@/lib/auth/capability';
@@ -129,23 +131,30 @@ export interface DepartmentRow {
   headEmployeeId: string | null;
   headName: string | null;
   headDesignation: string | null;
+  /** The head's sign-in opens the console: only the owner changes this headship. */
+  headLocked: boolean;
+  /** The reader heads it: somebody else changes this headship. */
+  headIsViewer: boolean;
 }
 
 /**
  * Every department and who the graph says heads it now. Without the graph on this database, the
  * departments alone: nobody is shown as a head the graph could not have recorded.
  */
-export async function readDepartmentHeads(graphReady: boolean): Promise<OrgRead<DepartmentRow>> {
+export async function readDepartmentHeads(graphReady: boolean, viewerUserId: string = ''): Promise<OrgRead<DepartmentRow>> {
+  const viewer = uuidOrNull(viewerUserId);
   try {
     const rows = rowsOf(await db.execute(graphReady
       ? sql`
       SELECT d.id::text AS id, d.name,
-             h.id::text AS head_employee_id, h.full_name AS head_name, h.designation AS head_designation
+             h.id::text AS head_employee_id, h.full_name AS head_name, h.designation AS head_designation,
+             h.account_id AS head_account, h.role AS head_role
         FROM departments d
         LEFT JOIN LATERAL (
-          SELECT e.id, e.full_name, e.designation
+          SELECT e.id, e.full_name, e.designation, hu.id::text AS account_id, hu.role::text AS role
             FROM org_relationships r
             JOIN hr_employees e ON e.id = r.subject_employee_id
+            LEFT JOIN users hu ON hu.id = e.user_id
            WHERE r.type = 'department_head' AND r.scope_type = 'department'
              AND r.scope_id = d.id::text AND ${IN_FORCE_NOW('r')}
            ORDER BY r.effective_from DESC
@@ -157,13 +166,18 @@ export async function readDepartmentHeads(graphReady: boolean): Promise<OrgRead<
       ok: true,
       reason: null,
       capped: rows.length > 300,
-      rows: rows.slice(0, 300).map((r) => ({
-        id: String(r.id),
-        name: String(r.name || r.id),
-        headEmployeeId: textOrNull(r.head_employee_id),
-        headName: textOrNull(r.head_name),
-        headDesignation: textOrNull(r.head_designation),
-      })),
+      rows: rows.slice(0, 300).map((r) => {
+        const account = uuidOrNull(r.head_account);
+        return {
+          id: String(r.id),
+          name: String(r.name || r.id),
+          headEmployeeId: textOrNull(r.head_employee_id),
+          headName: textOrNull(r.head_name),
+          headDesignation: textOrNull(r.head_designation),
+          headLocked: !!account && opensConsole(r.head_role),
+          headIsViewer: !!viewer && account === viewer,
+        };
+      }),
     };
   } catch (e: any) {
     logFail('departments', e);
@@ -180,6 +194,10 @@ export interface OrgPersonRow {
   /** Who the graph says they report to, by name; or the older field's answer, marked as such. */
   managerName: string | null;
   managerFromOlderField: boolean;
+  /** They report to the reader: somebody else changes their line. */
+  managerIsViewer: boolean;
+  /** They report to a console account: only the owner moves them off that line. */
+  managerLocked: boolean;
   isIntern: boolean;
   /** A switched-on sign-in is linked to the record. */
   hasSignIn: boolean;
@@ -200,25 +218,30 @@ export async function readOrgPeople(viewerUserId: string, graphReady: boolean): 
   const open = (): SQL => sql`e.is_active = true AND lower(COALESCE(e.employment_status, 'active')) <> 'inactive'`;
   const graphManager = (): SQL => (graphReady
     ? sql`LEFT JOIN LATERAL (
-        SELECT m.full_name
+        SELECT m.id::text AS employee_id, m.full_name, mu.id::text AS account_id, mu.role::text AS role
           FROM org_relationships r
           JOIN hr_employees m ON m.id = r.subject_employee_id
+          LEFT JOIN users mu ON mu.id = m.user_id
          WHERE r.type = 'reporting_manager' AND r.object_employee_id = e.id AND ${IN_FORCE_NOW('r')}
          ORDER BY r.effective_from DESC
          LIMIT 1) gm ON true`
-    : sql`LEFT JOIN LATERAL (SELECT NULL::text AS full_name) gm ON true`);
+    : sql`LEFT JOIN LATERAL (SELECT NULL::text AS employee_id, NULL::text AS full_name, NULL::text AS account_id, NULL::text AS role) gm ON true`);
   const full = () => sql`
     SELECT e.id::text AS employee_id, e.full_name, e.employee_code, e.designation, e.employment_type,
            e.user_id::text AS user_id, u.id::text AS account_id, u.role::text AS role, u.is_active AS account_active,
            d.name AS department_name,
            e.classification, e.classification_reviewed_at, ro.level AS seniority,
-           gm.full_name AS graph_manager, cm.full_name AS column_manager
+           gm.employee_id AS graph_manager_id, gm.full_name AS graph_manager,
+           gm.account_id AS graph_manager_account, gm.role AS graph_manager_role,
+           COALESCE(cm.full_name, cu.name) AS column_manager,
+           cu.id::text AS column_manager_account, cu.role::text AS column_manager_role
       FROM hr_employees e
       LEFT JOIN users u ON u.id = e.user_id
       LEFT JOIN departments d ON d.id::text = e.department_id::text
       LEFT JOIN applications a ON a.id = e.application_id
       LEFT JOIN roles ro ON ro.id = a.role_id
       ${graphManager()}
+      LEFT JOIN users cu ON cu.id = e.reporting_manager_id
       LEFT JOIN LATERAL (
         SELECT m.full_name FROM hr_employees m
          WHERE e.reporting_manager_id IS NOT NULL AND m.user_id = e.reporting_manager_id
@@ -232,7 +255,9 @@ export async function readOrgPeople(viewerUserId: string, graphReady: boolean): 
   const narrow = () => sql`
     SELECT e.id::text AS employee_id, e.full_name, e.employee_code, e.designation, e.employment_type,
            e.user_id::text AS user_id, u.id::text AS account_id, u.role::text AS role, u.is_active AS account_active,
-           d.name AS department_name, gm.full_name AS graph_manager
+           d.name AS department_name,
+           gm.employee_id AS graph_manager_id, gm.full_name AS graph_manager,
+           gm.account_id AS graph_manager_account, gm.role AS graph_manager_role
       FROM hr_employees e
       LEFT JOIN users u ON u.id = e.user_id
       LEFT JOIN departments d ON d.id::text = e.department_id::text
@@ -276,16 +301,22 @@ export async function readOrgPeople(viewerUserId: string, graphReady: boolean): 
     const sig = signals[i];
     if (conversions && needsConversionSignal(sig)) sig.convertedToEmploymentType = conversions.get(id) ?? null;
     const hasAccount = !!r.account_id;
-    const graphManager = textOrNull(r.graph_manager);
+    // The graph's line first, the older field's only when the graph names nobody: the precedence the
+    // writer and readCurrentManager() use.
+    const inGraph = !!textOrNull(r.graph_manager_id);
     const columnManager = textOrNull(r.column_manager);
+    const managerAccount = uuidOrNull(inGraph ? r.graph_manager_account : r.column_manager_account);
+    const managerRole = inGraph ? r.graph_manager_role : r.column_manager_role;
     return {
       employeeId: id,
       name: String(r.full_name || 'Unnamed record'),
       employeeCode: textOrNull(r.employee_code),
       designation: textOrNull(r.designation),
       departmentName: textOrNull(r.department_name),
-      managerName: graphManager || columnManager,
-      managerFromOlderField: !graphManager && !!columnManager,
+      managerName: inGraph ? (textOrNull(r.graph_manager) || 'Unnamed record') : columnManager,
+      managerFromOlderField: !inGraph && !!columnManager,
+      managerIsViewer: !!viewer && managerAccount === viewer,
+      managerLocked: !!managerAccount && opensConsole(managerRole),
       isIntern: resolveIsIntern(sig),
       hasSignIn: hasAccount && r.account_active === true,
       console: hasAccount && opensConsole(r.role),
@@ -394,6 +425,75 @@ export async function readWouldLoop(subjectId: string, managerId: string): Promi
   }
 }
 
+export interface CurrentManager {
+  /** False: the line in force now could not be read. */
+  read: boolean;
+  /** The graph's manager now. Null when the graph names nobody. */
+  employeeId: string | null;
+  /** The manager's sign-in: the graph's manager's, or the older field's when the graph names nobody. */
+  userId: string | null;
+  /** That sign-in opens the admin console. False with no sign-in; null when not read. */
+  console: boolean | null;
+  name: string | null;
+}
+
+const NO_LINE: CurrentManager = { read: true, employeeId: null, userId: null, console: false, name: null };
+
+/**
+ * WHO DOES THIS PERSON REPORT TO NOW? The graph's manager in force now, or the older field's when the
+ * graph names nobody (the precedence the writer and the lists use), with that manager's sign-in and
+ * whether it opens the console, so a line that runs to the coordinator or to a console account is
+ * never changed from here. Never throws; a failed read is read: false, and the change refuses on it.
+ */
+export async function readCurrentManager(subjectId: string): Promise<CurrentManager> {
+  const run = async (withColumn: boolean) => rowsOf(await db.execute(sql`
+    SELECT gm.employee_id AS graph_manager_id, gm.full_name AS graph_name, gm.account_id AS graph_account, gm.role AS graph_role,
+           ${withColumn
+    ? sql`COALESCE(cn.full_name, cu.name) AS column_name, cu.id::text AS column_account, cu.role::text AS column_role`
+    : sql`NULL::text AS column_name, NULL::text AS column_account, NULL::text AS column_role`}
+      FROM hr_employees e
+      LEFT JOIN LATERAL (
+        SELECT m.id::text AS employee_id, m.full_name, mu.id::text AS account_id, mu.role::text AS role
+          FROM org_relationships r
+          JOIN hr_employees m ON m.id = r.subject_employee_id
+          LEFT JOIN users mu ON mu.id = m.user_id
+         WHERE r.type = 'reporting_manager' AND r.object_employee_id = e.id AND ${IN_FORCE_NOW('r')}
+         ORDER BY r.effective_from DESC
+         LIMIT 1) gm ON true
+      ${withColumn
+    ? sql`LEFT JOIN users cu ON cu.id = e.reporting_manager_id
+      LEFT JOIN LATERAL (
+        SELECT m.full_name FROM hr_employees m
+         WHERE e.reporting_manager_id IS NOT NULL AND m.user_id = e.reporting_manager_id
+         ORDER BY m.is_active DESC, m.id
+         LIMIT 1) cn ON true`
+    : sql``}
+     WHERE e.id = ${subjectId}::uuid
+     LIMIT 1`))[0];
+  let r: any;
+  try {
+    try {
+      r = await run(true);
+    } catch (e: any) {
+      // A database without the older column: the graph's line alone, which is then the only one.
+      if (codeOf(e) !== '42703') throw e;
+      r = await run(false);
+    }
+  } catch (e: any) {
+    logFail('current manager', e);
+    return { read: false, employeeId: null, userId: null, console: null, name: null };
+  }
+  if (!r) return NO_LINE;
+  const graphId = uuidOrNull(r.graph_manager_id);
+  if (graphId) {
+    const account = uuidOrNull(r.graph_account);
+    return { read: true, employeeId: graphId, userId: account, console: account ? opensConsole(r.graph_role) : false, name: textOrNull(r.graph_name) };
+  }
+  const account = uuidOrNull(r.column_account);
+  if (!account) return { ...NO_LINE, name: textOrNull(r.column_name) };
+  return { read: true, employeeId: null, userId: account, console: opensConsole(r.column_role), name: textOrNull(r.column_name) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The two changes
 // ---------------------------------------------------------------------------------------------
@@ -481,9 +581,10 @@ export async function assignHead(input: { user: any; departmentId: unknown; head
 }
 
 /**
- * RECORD WHO SOMEBODY REPORTS TO, or clear the line. The gate, fresh reads of both people, the loop
- * check, then decideLineChange(); only 'set' and 'clear' reach setReportingLine(), which writes the
- * graph and the column together, refuses on its own account too, and writes the audit row.
+ * RECORD WHO SOMEBODY REPORTS TO, or clear the line. The gate, fresh reads of the person, the line
+ * they are on now, the new manager and the loop check, then decideLineChange(); only 'set' and 'clear'
+ * reach setReportingLine(), which writes the graph and the column together, refuses on its own account
+ * too, and writes the audit row.
  */
 export async function assignLine(input: { user: any; employeeId: unknown; managerEmployeeId: unknown; reason: unknown }): Promise<OrgChange> {
   const gate = await requireOrgDesk(input.user);
@@ -500,27 +601,17 @@ export async function assignLine(input: { user: any; employeeId: unknown; manage
   if (!(await orgGraphReady())) return { ok: false, message: GRAPH_MISSING };
 
   const subject = await readOrgPerson(subjectId);
-  let currentManagerEmployeeId: string | null = null;
-  try {
-    const m = rowsOf(await db.execute(sql`
-      SELECT r.subject_employee_id::text AS id
-        FROM org_relationships r
-       WHERE r.type = 'reporting_manager' AND r.object_employee_id = ${subjectId}::uuid AND ${IN_FORCE_NOW('r')}
-       ORDER BY r.effective_from DESC
-       LIMIT 1`))[0];
-    currentManagerEmployeeId = m ? uuidOrNull(m.id) : null;
-  } catch (e: any) {
-    // Only used to say "already reports to"; the writer is idempotent on an unchanged line anyway.
-    logFail('current manager', e);
-  }
+  const current = await readCurrentManager(subjectId);
   const newManager = managerId ? await readOrgPerson(managerId) : null;
   const loops = managerId ? await readWouldLoop(subjectId, managerId) : false;
 
   const decision = decideLineChange({
-    actorUserId: actor, reason, subjectEmployeeId: subjectId, subject, currentManagerEmployeeId,
+    actorUserId: actor, reason, subjectEmployeeId: subjectId, subject,
+    currentManagerRead: current.read, currentManagerEmployeeId: current.employeeId,
+    currentManagerUserId: current.userId, currentManagerConsole: current.console,
     newManagerEmployeeId: managerId, newManager, loops,
   });
-  const names = { subject: subject.name, manager: newManager?.name ?? null };
+  const names = { subject: subject.name, manager: newManager?.name ?? null, current: current.name };
   if (decision !== 'set' && decision !== 'clear') {
     return { ok: decision === 'same', message: lineChangeSentence(decision, names) };
   }

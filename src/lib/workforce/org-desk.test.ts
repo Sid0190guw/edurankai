@@ -68,7 +68,8 @@ vi.mock('@/lib/org-assignment', () => ({
 }));
 
 import {
-  requireOrgDesk, assignHead, assignLine, readOrgPeople, readDepartmentHeads, readOrgPerson, readWouldLoop, ORG_LIST_LIMIT,
+  requireOrgDesk, assignHead, assignLine, readOrgPeople, readDepartmentHeads, readOrgPerson, readWouldLoop, readCurrentManager,
+  ORG_LIST_LIMIT,
 } from './org-desk';
 import { ORG_NOTE_PREFIX } from './org-desk-rule';
 import { NAV_DESTINATIONS } from './navigation';
@@ -87,6 +88,7 @@ const MGR_EMP = id(7); const MGR_USER = id(7, 'a0000000');
 const GRAD_EMP = id(8); const GRAD_USER = id(8, 'a0000000');
 const PENDING_EMP = id(9); const PENDING_USER = id(9, 'a0000000');
 const OFF_EMP = id(10); const OFF_USER = id(10, 'a0000000');
+const UNDER_CONSOLE_EMP = id(11); const UNDER_GRAPH_CONSOLE_EMP = id(12);
 
 const coord = { id: COORD, role: 'ops_coordinator', isActive: true };
 const REASON = 'Runs the support rota from January onward';
@@ -120,11 +122,21 @@ const CONVERTED: Record<string, string> = { [GRAD_EMP]: 'Full-time' };
 const route = (match: RegExp, answer: Answer) => world.routes.push({ match, answer });
 const asked = (re: RegExp) => world.queries.filter((q) => re.test(q.text));
 
+/** The line in force now, as readCurrentManager() reads it: the graph's manager, or the older field's. */
+const lineNow = (graph?: string | null, column?: string | null) => {
+  const g = graph ? PEOPLE[graph] : null;
+  const c = column ? PEOPLE[column] : null;
+  return [{
+    graph_manager_id: graph ?? null, graph_name: g?.full_name ?? null, graph_account: g?.account_id ?? null, graph_role: g?.role ?? null,
+    column_name: c?.full_name ?? null, column_account: c?.account_id ?? null, column_role: c?.role ?? null,
+  }];
+};
+
 /** A database where the department register, both people and the graph all answer. */
-function standardWorld(o: { currentHead?: string | null; currentManager?: string | null; loops?: Answer } = {}) {
+function standardWorld(o: { currentHead?: string | null; currentManager?: string | null; columnManager?: string | null; loops?: Answer } = {}) {
   route(/^SELECT id::text AS id, name FROM departments WHERE id::text = /, (p) => (p[0] === 'operations' ? [{ id: 'operations', name: 'Operations' }] : []));
   route(/^SELECT r\.subject_employee_id::text AS id FROM org_relationships r WHERE r\.type = 'department_head'/, o.currentHead ? [{ id: o.currentHead }] : []);
-  route(/^SELECT r\.subject_employee_id::text AS id FROM org_relationships r WHERE r\.type = 'reporting_manager'/, o.currentManager ? [{ id: o.currentManager }] : []);
+  route(/^SELECT gm\.employee_id AS graph_manager_id/, lineNow(o.currentManager, o.columnManager));
   route(/^SELECT e\.full_name, e\.is_active, e\.employment_status/, (p) => (PEOPLE[String(p[0])] ? [PEOPLE[String(p[0])]] : []));
   route(/^SELECT e\.classification, e\.classification_reviewed_at, ro\.level AS seniority FROM hr_employees e/, (p) => [
     { classification: null, classification_reviewed_at: null, seniority: SENIORITY[String(p[0])] || 'associate' },
@@ -230,7 +242,7 @@ describe('assignHead', () => {
     const tries: [string, RegExp][] = [
       [INTERN_EMP, /^Intern Person is recorded as an internship/],
       [COORD_EMP, /^Nobody makes themselves the head of a department/],
-      [CONSOLE_EMP, /^Console Person has the admin console/],
+      [CONSOLE_EMP, /^Console Person is made a head only by the owner\./],
       [NOSIGN_EMP, /^No Sign-in has no working sign-in/],
       [OFF_EMP, /^Switched Off has no working sign-in/],
       [id(999), /has no employee record/],
@@ -246,7 +258,7 @@ describe('assignHead', () => {
   it('leaves alone a headship held by a console account or by the coordinator', async () => {
     standardWorld({ currentHead: CONSOLE_EMP });
     expect((await assignHead({ user: coord, departmentId: 'operations', headEmployeeId: HEAD_EMP, reason: REASON })).message)
-      .toMatch(/^Console Person has the admin console, so their headship of Operations is changed only by the owner/);
+      .toBe('Only the owner changes who heads Operations while Console Person holds it. Nothing was changed.');
     expect((await assignHead({ user: coord, departmentId: 'operations', headEmployeeId: '', reason: REASON })).ok).toBe(false);
     world.routes = [];
     standardWorld({ currentHead: COORD_EMP });
@@ -365,11 +377,11 @@ describe('assignLine', () => {
     standardWorld();
     const tries: [string, string, RegExp][] = [
       [COORD_EMP, MGR_EMP, /^Your own reporting line is set by somebody else/],
-      [CONSOLE_EMP, MGR_EMP, /^Console Person has the admin console, so their reporting line is changed only by the owner/],
+      [CONSOLE_EMP, MGR_EMP, /^Console Person.s reporting line is changed only by the owner\./],
       [SUBJ_EMP, COORD_EMP, /^Nobody makes themselves somebody.s manager/],
       [SUBJ_EMP, SUBJ_EMP, /^Nobody can be their own reporting manager/],
       [SUBJ_EMP, INTERN_EMP, /^Intern Person is recorded as an internship/],
-      [SUBJ_EMP, CONSOLE_EMP, /^Console Person has the admin console, so naming them as a manager/],
+      [SUBJ_EMP, CONSOLE_EMP, /^Console Person is named as somebody.s manager only by the owner\./],
       [SUBJ_EMP, NOSIGN_EMP, /^No Sign-in has no working sign-in/],
       [SUBJ_EMP, OFF_EMP, /^Switched Off has no working sign-in/],
       [SUBJ_EMP, id(999), /^The person chosen as manager has no employee record/],
@@ -380,6 +392,36 @@ describe('assignLine', () => {
       expect(r.ok, who + ' to ' + mgr).toBe(false);
       expect(r.message, who + ' to ' + mgr).toMatch(msg);
     }
+    expect(world.writes).toHaveLength(0);
+  });
+
+  it('never moves somebody off a line that runs to the coordinator, or to a console account by either field', async () => {
+    standardWorld({ currentManager: COORD_EMP });
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: MGR_EMP, reason: REASON })).message)
+      .toBe('Subject Person reports to you, so their line is changed by somebody else. Nothing was changed.');
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: '', reason: REASON })).ok).toBe(false);
+    world.routes = [];
+    standardWorld({ currentManager: CONSOLE_EMP });
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: MGR_EMP, reason: REASON })).message)
+      .toBe('Subject Person reports to Console Person, and only the owner moves somebody off that line. Nothing was changed.');
+    world.routes = [];
+    standardWorld({ columnManager: CONSOLE_EMP });
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: '', reason: REASON })).message)
+      .toMatch(/only the owner moves somebody off that line/);
+    // The graph's line decides when there is one, as it does for the writer.
+    world.routes = [];
+    standardWorld({ currentManager: OLD_EMP, columnManager: CONSOLE_EMP });
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: MGR_EMP, reason: REASON })).ok).toBe(true);
+    expect(world.writes).toHaveLength(1);
+  });
+
+  it('changes nothing when the line in force now could not be read', async () => {
+    route(/^SELECT gm\.employee_id AS graph_manager_id/, { code: '57014', message: 'canceling statement due to statement timeout' });
+    standardWorld();
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: MGR_EMP, reason: REASON })).message)
+      .toMatch(/could not be read just now/);
+    expect((await assignLine({ user: coord, employeeId: SUBJ_EMP, managerEmployeeId: '', reason: REASON })).message)
+      .toMatch(/could not be read just now/);
     expect(world.writes).toHaveLength(0);
   });
 
@@ -437,6 +479,31 @@ describe('readWouldLoop', () => {
   });
 });
 
+describe('readCurrentManager', () => {
+  it('reads the graph first, the older field when the graph names nobody, and the graph alone without that field', async () => {
+    route(/^SELECT gm\.employee_id AS graph_manager_id/, lineNow(OLD_EMP, CONSOLE_EMP));
+    expect(await readCurrentManager(SUBJ_EMP)).toEqual({ read: true, employeeId: OLD_EMP, userId: OLD_USER, console: false, name: 'Old Head' });
+    world.routes = [];
+    route(/^SELECT gm\.employee_id AS graph_manager_id/, lineNow(null, CONSOLE_EMP));
+    expect(await readCurrentManager(SUBJ_EMP)).toEqual({ read: true, employeeId: null, userId: CONSOLE_USER, console: true, name: 'Console Person' });
+    world.routes = [];
+    world.queries = [];
+    route(/^SELECT gm\.employee_id AS graph_manager_id.*LEFT JOIN users cu ON cu\.id = e\.reporting_manager_id/, { code: '42703', message: 'column e.reporting_manager_id does not exist' });
+    route(/^SELECT gm\.employee_id AS graph_manager_id/, lineNow(null, null));
+    expect(await readCurrentManager(SUBJ_EMP)).toEqual({ read: true, employeeId: null, userId: null, console: false, name: null });
+    const runs = asked(/^SELECT gm\.employee_id/);
+    expect(runs).toHaveLength(2);
+    expect(runs[1].text).not.toContain('reporting_manager_id');
+    expect(runs[1].text).toContain("r.type = 'reporting_manager'");
+    expect(runs[1].params).toEqual([SUBJ_EMP]);
+  });
+
+  it('is unread, never "nobody", when the read fails', async () => {
+    route(/^SELECT gm\.employee_id/, { code: '08006', message: 'connection failure' });
+    expect(await readCurrentManager(SUBJ_EMP)).toEqual({ read: false, employeeId: null, userId: null, console: null, name: null });
+  });
+});
+
 describe('readOrgPerson', () => {
   it('reads an id on the record with no account behind it as no sign-in, and a failed read as nothing known', async () => {
     route(/^SELECT e\.full_name, e\.is_active/, [rec('Dangling', 'Full-time', 'Associate', SUBJ_USER, { account_id: null, role: null, account_active: null })]);
@@ -453,13 +520,22 @@ describe('readOrgPeople', () => {
     employee_id: empId, full_name: name, employee_code: 'ERA-' + empId.slice(-3), designation: 'Support Associate',
     employment_type: 'Full-time', user_id: empId.replace('e0000000', 'a0000000'), account_id: empId.replace('e0000000', 'a0000000'),
     role: 'applicant', account_active: true, department_name: 'Operations', classification: null,
-    classification_reviewed_at: null, seniority: 'associate', graph_manager: null, column_manager: null, ...over,
+    classification_reviewed_at: null, seniority: 'associate',
+    graph_manager_id: null, graph_manager: null, graph_manager_account: null, graph_manager_role: null,
+    column_manager: null, column_manager_account: null, column_manager_role: null, ...over,
   });
 
   it('marks who can be offered where, reads conversions once for the whole list, and names the older field', async () => {
     route(/^SELECT e\.id::text AS employee_id/, [
-      listRow(HEAD_EMP, 'Head Person', { graph_manager: 'Old Head', column_manager: 'Someone Else' }),
-      listRow(SUBJ_EMP, 'Subject Person', { column_manager: 'Manager Person' }),
+      // The graph's line wins over the older field, whoever the older field names.
+      listRow(HEAD_EMP, 'Head Person', {
+        graph_manager_id: OLD_EMP, graph_manager: 'Old Head', graph_manager_account: OLD_USER, graph_manager_role: 'applicant',
+        column_manager: 'Console Person', column_manager_account: CONSOLE_USER, column_manager_role: 'hr',
+      }),
+      listRow(SUBJ_EMP, 'Subject Person', { column_manager: 'Manager Person', column_manager_account: MGR_USER, column_manager_role: 'applicant' }),
+      listRow(MGR_EMP, 'Manager Person', { graph_manager_id: COORD_EMP, graph_manager: 'Coordinator Self', graph_manager_account: COORD, graph_manager_role: 'ops_coordinator' }),
+      listRow(UNDER_CONSOLE_EMP, 'Under Console', { column_manager: 'Console Person', column_manager_account: CONSOLE_USER, column_manager_role: 'hr' }),
+      listRow(UNDER_GRAPH_CONSOLE_EMP, 'Under Graph Console', { graph_manager_id: CONSOLE_EMP, graph_manager: 'Console Person', graph_manager_account: CONSOLE_USER, graph_manager_role: 'hr' }),
       listRow(INTERN_EMP, 'Intern Person', { employment_type: 'Intern', designation: 'Operations Intern' }),
       listRow(GRAD_EMP, 'Graduate Person', { seniority: 'intern', designation: 'Operations Associate' }),
       listRow(PENDING_EMP, 'Pending Person', { seniority: 'intern', designation: 'Operations Associate' }),
@@ -473,8 +549,14 @@ describe('readOrgPeople', () => {
     expect(r.ok).toBe(true);
     expect(r.capped).toBe(false);
     const by = Object.fromEntries(r.rows.map((p) => [p.name, p]));
-    expect(by['Head Person']).toMatchObject({ managerName: 'Old Head', managerFromOlderField: false, isIntern: false, hasSignIn: true, console: false, own: false });
-    expect(by['Subject Person']).toMatchObject({ managerName: 'Manager Person', managerFromOlderField: true });
+    expect(by['Head Person']).toMatchObject({
+      managerName: 'Old Head', managerFromOlderField: false, managerLocked: false, managerIsViewer: false,
+      isIntern: false, hasSignIn: true, console: false, own: false,
+    });
+    expect(by['Subject Person']).toMatchObject({ managerName: 'Manager Person', managerFromOlderField: true, managerLocked: false });
+    expect(by['Manager Person']).toMatchObject({ managerName: 'Coordinator Self', managerIsViewer: true, managerLocked: false });
+    expect(by['Under Console']).toMatchObject({ managerName: 'Console Person', managerFromOlderField: true, managerLocked: true });
+    expect(by['Under Graph Console']).toMatchObject({ managerFromOlderField: false, managerLocked: true });
     expect(by['Intern Person'].isIntern).toBe(true);
     expect(by['Graduate Person'].isIntern).toBe(false);
     expect(by['Pending Person'].isIntern).toBe(true);
@@ -501,7 +583,7 @@ describe('readOrgPeople', () => {
     const runs = asked(/^SELECT e\.id::text AS employee_id/);
     expect(runs).toHaveLength(2);
     for (const q of runs) {
-      expect(q.text).toContain('SELECT NULL::text AS full_name');
+      expect(q.text).toContain('LEFT JOIN LATERAL (SELECT NULL::text AS employee_id, NULL::text AS full_name, NULL::text AS account_id, NULL::text AS role) gm ON true');
       expect(q.text).not.toContain('org_relationships');
     }
     expect(runs[1].text).not.toContain('classification');
@@ -521,13 +603,17 @@ describe('readOrgPeople', () => {
 describe('readDepartmentHeads', () => {
   it('reads the graph\'s heads in force now, the departments alone without the graph, and says a failure', async () => {
     route(/^SELECT d\.id::text AS id, d\.name, h\.id::text AS head_employee_id/, [
-      { id: 'operations', name: 'Operations', head_employee_id: HEAD_EMP, head_name: 'Head Person', head_designation: 'Support Lead' },
-      { id: 'people', name: 'People & Talent', head_employee_id: null, head_name: null, head_designation: null },
+      { id: 'operations', name: 'Operations', head_employee_id: HEAD_EMP, head_name: 'Head Person', head_designation: 'Support Lead', head_account: HEAD_USER, head_role: 'applicant' },
+      { id: 'people', name: 'People & Talent', head_employee_id: null, head_name: null, head_designation: null, head_account: null, head_role: null },
+      { id: 'finance', name: 'Finance', head_employee_id: CONSOLE_EMP, head_name: 'Console Person', head_designation: 'HR Manager', head_account: CONSOLE_USER, head_role: 'hr' },
+      { id: 'support', name: 'Support', head_employee_id: COORD_EMP, head_name: 'Coordinator Self', head_designation: 'Operations Coordinator', head_account: COORD, head_role: 'ops_coordinator' },
     ]);
-    const r = await readDepartmentHeads(true);
+    const r = await readDepartmentHeads(true, COORD);
     expect(r.rows).toEqual([
-      { id: 'operations', name: 'Operations', headEmployeeId: HEAD_EMP, headName: 'Head Person', headDesignation: 'Support Lead' },
-      { id: 'people', name: 'People & Talent', headEmployeeId: null, headName: null, headDesignation: null },
+      { id: 'operations', name: 'Operations', headEmployeeId: HEAD_EMP, headName: 'Head Person', headDesignation: 'Support Lead', headLocked: false, headIsViewer: false },
+      { id: 'people', name: 'People & Talent', headEmployeeId: null, headName: null, headDesignation: null, headLocked: false, headIsViewer: false },
+      { id: 'finance', name: 'Finance', headEmployeeId: CONSOLE_EMP, headName: 'Console Person', headDesignation: 'HR Manager', headLocked: true, headIsViewer: false },
+      { id: 'support', name: 'Support', headEmployeeId: COORD_EMP, headName: 'Coordinator Self', headDesignation: 'Operations Coordinator', headLocked: false, headIsViewer: true },
     ]);
     expect(world.queries[0].text).toContain("r.type = 'department_head' AND r.scope_type = 'department'");
 
@@ -556,7 +642,7 @@ describe('the page', () => {
     const iCross = page.indexOf('if (crossSitePost(Astro.request)) {');
     const iHead = page.indexOf('await assignHead({ user,');
     const iLine = page.indexOf('await assignLine({ user,');
-    const iDepts = page.indexOf('await readDepartmentHeads(graphReady)');
+    const iDepts = page.indexOf('await readDepartmentHeads(graphReady, viewerId)');
     const iPeople = page.indexOf('await readOrgPeople(viewerId, graphReady)');
     expect(iGate).toBeGreaterThan(0);
     expect(iRedirect).toBeGreaterThan(iGate);
@@ -577,9 +663,17 @@ describe('the page', () => {
     expect(page).not.toMatch(/\.email\b/);
   });
 
-  it('offers as a lead nobody the change would refuse', () => {
+  it('offers no choice the change would refuse, and never says who holds the console', () => {
     expect(page).toContain('const leadChoices = people.rows.filter((p) => !p.isIntern && p.hasSignIn && !p.console && !p.own);');
-    expect(page).toContain('const lineSubjects = people.rows.filter((p) => !p.console && !p.own);');
+    expect(page).toContain('const lineSubjects = people.rows.filter((p) => !p.console && !p.own && !p.managerLocked && !p.managerIsViewer);');
+    expect(page).toContain('const headChoices = departments.rows.filter((d) => !d.headLocked && !d.headIsViewer);');
+    expect(page).toContain('{headChoices.map((d) => <option value={d.id}>{deptLabel(d)}</option>)}');
+    const markup = page.slice(page.indexOf('<body>'));
+    expect(markup).not.toMatch(/has the admin console|holds the console/i);
+    // The notes beside each person and department, every one a one-line string in a ternary.
+    const notes = [...page.matchAll(/\? '([^'\n]*)'/g)].map((m) => m[1]);
+    expect(notes.length).toBeGreaterThanOrEqual(8);
+    for (const n of notes) expect(n).not.toMatch(/console|admin/i);
   });
 
   it('links from the organisation page only for a holder of org.assign', () => {

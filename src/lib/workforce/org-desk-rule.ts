@@ -11,11 +11,14 @@
 //   - Who heads a department (an Organization Graph department_head edge), and who a person reports to
 //     (the reporting_manager edge and its column mirror). No role, no record field, no pay, no leave.
 //   - NEVER ABOUT THE COORDINATOR THEMSELVES. They are never the person re-lined, never the new manager,
-//     never the new head, and never the head being replaced. Authority over other people is not
-//     self-awarded, and nobody chooses their own manager.
-//   - NEVER FOR OR ONTO AN ACCOUNT THAT OPENS THE ADMIN CONSOLE. A console account's reach (a department
-//     head reads hiring for the department the graph says they head) is the owner's to change, on the
-//     console. This keeps the power inside the portal population.
+//     never the new head, never the head being replaced, and never the manager somebody is moved away
+//     from. Authority over other people is not self-awarded or self-managed, and nobody chooses their
+//     own manager.
+//   - NEVER FOR, ONTO OR OFF AN ACCOUNT THAT OPENS THE ADMIN CONSOLE. A console account's reach (a
+//     department head reads hiring for the department the graph says they head) is the owner's to
+//     change, on the console: their own line, making them a head or a manager, a headship they hold, and
+//     a line that runs to them. This keeps the power inside the portal population. The sentences say
+//     "only the owner" and never name the console, so the page does not tell a coordinator who holds it.
 //   - NEVER AN INTERNSHIP AS A HEAD OR A MANAGER: "an intern is never a team lead" (requireTeamLead in
 //     src/lib/auth/workspace-access.ts). An intern may be given a new manager. Somebody whose internship
 //     has ended and who holds a new role is recorded on the promotions register first, and then counts
@@ -124,7 +127,7 @@ const REASON_SENTENCE = 'Write why, in at least ' + REASON_MIN + ' characters. T
 /** The sentence for every refusal. Empty for 'set', 'clear' and any word not listed. */
 export function headChangeSentence(d: unknown, o: { department?: string | null; current?: string | null; head?: string | null } = {}): string {
   const dept = String(o.department || '').trim() || 'this department';
-  const cur = String(o.current || '').trim() || 'The current head';
+  const curName = String(o.current || '').trim() || 'its current head';
   const head = String(o.head || '').trim() || 'That person';
   switch (String(d ?? '')) {
     case 'no-reason': return REASON_SENTENCE;
@@ -132,14 +135,14 @@ export function headChangeSentence(d: unknown, o: { department?: string | null; 
     case 'no-department': return 'That department is not on the department register, so nothing was changed. Reload the page.';
     case 'same': return head + ' already heads ' + dept + '. Nothing was changed.';
     case 'nothing-to-clear': return dept + ' has no recorded head, so there is nothing to clear.';
-    case 'current-console': return cur + ' has the admin console, so their headship of ' + dept + ' is changed only by the owner. Nothing was changed.';
+    case 'current-console': return 'Only the owner changes who heads ' + dept + ' while ' + curName + ' holds it. Nothing was changed.';
     case 'current-self': return 'You head ' + dept + ', so its headship is changed by somebody else. Nothing was changed.';
     case 'new-not-found': return 'The person chosen has no employee record, so they cannot head ' + dept + '. Nothing was changed.';
     case 'new-self': return 'Nobody makes themselves the head of a department from here. Nothing was changed.';
     case 'new-closed': return head + ' has a closed employee record, so they cannot head ' + dept + '. Nothing was changed.';
     case 'new-intern': return head + ' is recorded as an internship, and an internship is never a lead. If they now hold a new role, HR records the move on the promotions register first. Nothing was changed.';
     case 'new-no-sign-in': return head + ' has no working sign-in linked to their record, so no signed-in session could ever act as the head. Nothing was changed.';
-    case 'new-console': return head + ' has the admin console, so making them a head is the owner\u2019s decision, on the console. Nothing was changed.';
+    case 'new-console': return head + ' is made a head only by the owner. Nothing was changed.';
     default: return '';
   }
 }
@@ -153,8 +156,17 @@ export interface LineChangeFacts {
   reason: string;
   subjectEmployeeId: string;
   subject: OrgPerson;
-  /** Who the subject reports to now, in the graph. Null when nobody, or when it could not be read. */
+  /** The line in force now could be read (nobody recorded reads as read, with nobody). */
+  currentManagerRead: boolean;
+  /** Who the subject reports to now, in the graph. Null when the graph names nobody. */
   currentManagerEmployeeId: string | null;
+  /**
+   * The sign-in of whoever the subject reports to now: the graph's manager, or the older field's when
+   * the graph names nobody. Null when nobody, or the manager has no sign-in.
+   */
+  currentManagerUserId: string | null;
+  /** That sign-in opens the admin console. Null: not read. */
+  currentManagerConsole: boolean | null;
   /** Null: clear the reporting line. */
   newManagerEmployeeId: string | null;
   newManager: OrgPerson | null;
@@ -165,6 +177,7 @@ export interface LineChangeFacts {
 export type LineChangeDecision =
   | 'set' | 'clear'
   | 'no-reason' | 'unknown' | 'subject-not-found' | 'subject-self' | 'subject-closed' | 'subject-console' | 'same'
+  | 'current-manager-self' | 'current-manager-console'
   | 'manager-not-found' | 'manager-is-subject' | 'manager-self' | 'manager-closed' | 'manager-intern'
   | 'manager-no-sign-in' | 'manager-console' | 'loop';
 
@@ -179,6 +192,14 @@ export function decideLineChange(f: LineChangeFacts): LineChangeDecision {
   if (!s.open) return 'subject-closed';
   if (s.console === null) return 'unknown';
   if (s.console) return 'subject-console';
+  // The line being changed: never one that runs to the coordinator, never one that runs to a console
+  // account. Asked before a clear as well, since clearing a line is changing it.
+  if (!f.currentManagerRead) return 'unknown';
+  if (f.currentManagerUserId) {
+    if (same(f.currentManagerUserId, f.actorUserId)) return 'current-manager-self';
+    if (f.currentManagerConsole === null) return 'unknown';
+    if (f.currentManagerConsole) return 'current-manager-console';
+  }
   if (!f.newManagerEmployeeId) return 'clear';
   const m = f.newManager;
   if (!m || m.found === null) return 'unknown';
@@ -198,16 +219,19 @@ export function decideLineChange(f: LineChangeFacts): LineChangeDecision {
   return 'set';
 }
 
-export function lineChangeSentence(d: unknown, o: { subject?: string | null; manager?: string | null } = {}): string {
+export function lineChangeSentence(d: unknown, o: { subject?: string | null; manager?: string | null; current?: string | null } = {}): string {
   const who = String(o.subject || '').trim() || 'This person';
   const mgr = String(o.manager || '').trim() || 'That person';
+  const cur = String(o.current || '').trim() || 'their current manager';
   switch (String(d ?? '')) {
     case 'no-reason': return REASON_SENTENCE;
     case 'unknown': return 'Something this depends on could not be read just now, so nothing was changed. Try again in a minute.';
     case 'subject-not-found': return 'No employee record matched, so nothing was changed. Reload the page.';
     case 'subject-self': return 'Your own reporting line is set by somebody else, never from your own account. Nothing was changed.';
     case 'subject-closed': return who + ' has a closed employee record, so their reporting line is not changed here. Nothing was changed.';
-    case 'subject-console': return who + ' has the admin console, so their reporting line is changed only by the owner. Nothing was changed.';
+    case 'subject-console': return who + '\u2019s reporting line is changed only by the owner. Nothing was changed.';
+    case 'current-manager-self': return who + ' reports to you, so their line is changed by somebody else. Nothing was changed.';
+    case 'current-manager-console': return who + ' reports to ' + cur + ', and only the owner moves somebody off that line. Nothing was changed.';
     case 'same': return who + ' already reports to ' + mgr + '. Nothing was changed.';
     case 'manager-not-found': return 'The person chosen as manager has no employee record, so nothing was changed.';
     case 'manager-is-subject': return 'Nobody can be their own reporting manager. Nothing was changed.';
@@ -215,7 +239,7 @@ export function lineChangeSentence(d: unknown, o: { subject?: string | null; man
     case 'manager-closed': return mgr + ' has a closed employee record, so nothing they are named on could be approved. Nothing was changed.';
     case 'manager-intern': return mgr + ' is recorded as an internship, and an internship is never a lead. If they now hold a new role, HR records the move on the promotions register first. Nothing was changed.';
     case 'manager-no-sign-in': return mgr + ' has no working sign-in linked to their record, so they could never approve anything. Nothing was changed.';
-    case 'manager-console': return mgr + ' has the admin console, so naming them as a manager is the owner\u2019s decision, on the console. Nothing was changed.';
+    case 'manager-console': return mgr + ' is named as somebody\u2019s manager only by the owner. Nothing was changed.';
     case 'loop': return mgr + ' already reports to ' + who + ', directly or further down, so this would make a loop with nobody at the top. Nothing was changed.';
     default: return '';
   }

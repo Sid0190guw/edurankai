@@ -11,7 +11,9 @@
 // matrix, held by the Operations coordinator and the founder; the reader's own record open and not an
 // internship). Each of the two actions runs that gate again inside the library.
 //
-// WHAT IS SHOWN: names, employee codes, titles, departments and who heads or manages whom. Never an
+// WHAT IS SHOWN: names, employee codes, titles, departments and who heads or manages whom, and, as the
+// reason somebody cannot be chosen, that they are an internship, have no working sign-in, report to the
+// reader, or are changed only by the owner (which is never explained as holding the console). Never an
 // email address, pay, leave or anything personal.
 import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
 import { composeWorkspace } from '@/lib/workforce/composer';
@@ -71,7 +73,7 @@ if (gate.ok && Astro.request.method === 'POST') {
 // Read after any change, so the lists show what the change did.
 const graphReady = gate.ok ? await orgGraphReady() : false;
 const departments: OrgRead<DepartmentRow> = gate.ok
-  ? await readDepartmentHeads(graphReady)
+  ? await readDepartmentHeads(graphReady, viewerId)
   : { ok: true, rows: [], reason: null, capped: false };
 const people: OrgRead<OrgPersonRow> = gate.ok
   ? await readOrgPeople(viewerId, graphReady)
@@ -80,12 +82,18 @@ const people: OrgRead<OrgPersonRow> = gate.ok
 // Who may be chosen where. The change reads everybody again and refuses on its own; these only keep
 // a choice off the list that would be refused.
 const leadChoices = people.rows.filter((p) => !p.isIntern && p.hasSignIn && !p.console && !p.own);
-const lineSubjects = people.rows.filter((p) => !p.console && !p.own);
+const lineSubjects = people.rows.filter((p) => !p.console && !p.own && !p.managerLocked && !p.managerIsViewer);
+const headChoices = departments.rows.filter((d) => !d.headLocked && !d.headIsViewer);
 const labelOf = (p: OrgPersonRow) => p.name
   + (p.employeeCode ? ' (' + p.employeeCode + ')' : '')
   + (p.designation ? ', ' + p.designation : '')
   + (p.departmentName ? ', ' + p.departmentName : '');
 const deptLabel = (d: DepartmentRow) => d.name + (d.headName ? ', head: ' + d.headName : ', no head recorded');
+const headNoteFor = (d: DepartmentRow) => d.headIsViewer
+  ? 'You head this: somebody else changes it.'
+  : d.headLocked
+    ? 'Only the owner changes this headship.'
+    : '';
 const needle = q.toLowerCase();
 const matching = needle
   ? people.rows.filter((p) => [p.name, p.employeeCode, p.designation, p.departmentName].some((v) => String(v || '').toLowerCase().includes(needle)))
@@ -93,15 +101,19 @@ const matching = needle
 const listed = matching.slice(0, SHOWN);
 const moreListed = matching.length > SHOWN;
 const headed = departments.rows.filter((d) => !!d.headName).length;
-const noteFor = (p: OrgPersonRow) => p.console
-  ? 'Has the admin console: only the owner changes their line.'
-  : p.own
-    ? 'Your own record: somebody else changes your line.'
-    : p.isIntern
-      ? 'Internship: can be given a manager, never made a lead.'
-      : !p.hasSignIn
-        ? 'No working sign-in: cannot be made a lead yet.'
-        : '';
+const noteFor = (p: OrgPersonRow) => p.own
+  ? 'Your own record: somebody else changes your line.'
+  : p.console
+    ? 'Only the owner changes their line or makes them a lead.'
+    : p.managerIsViewer
+      ? 'Reports to you: somebody else changes their line.'
+      : p.managerLocked
+        ? 'Only the owner moves them off this line.'
+        : p.isIntern
+          ? 'Internship: can be given a manager, never made a lead.'
+          : !p.hasSignIn
+            ? 'No working sign-in: cannot be made a lead yet.'
+            : '';
 ---
 <!doctype html>
 <html lang="en" style="background:#F8F8F6;">
@@ -158,8 +170,9 @@ const noteFor = (p: OrgPersonRow) => p.console
       <Fragment>
         <p class="muted">
           Every change needs your reason, goes through the same writer the admin console uses, and is kept in the
-          audit log with your name. You cannot change your own line or headship, make yourself anybody's lead, or
-          change anybody who has the admin console. An internship can be given a manager but is never made a lead.
+          audit log with your name. You cannot change your own line or headship or the lines of people who report
+          to you, or make yourself anybody's lead, and some lines and headships are changed only by the owner. An
+          internship can be given a manager but is never made a lead.
         </p>
 
         {errorMsg && <div class="flash err" role="alert">{errorMsg}</div>}
@@ -181,11 +194,12 @@ const noteFor = (p: OrgPersonRow) => p.console
           <Fragment>
             <p class="sec">Record a department head</p>
             <div class="card">
+              {headChoices.length === 0 && <p class="muted">No department's headship can be changed from this page.</p>}
               <form method="post" class="act">
                 <input type="hidden" name="action" value="head" />
                 <label for="hd-dept">Department</label>
                 <select id="hd-dept" class="field" name="department_id" required>
-                  {departments.rows.map((d) => <option value={d.id}>{deptLabel(d)}</option>)}
+                  {headChoices.map((d) => <option value={d.id}>{deptLabel(d)}</option>)}
                 </select>
                 <label for="hd-who">New head</label>
                 <select id="hd-who" class="field" name="head_employee_id">
@@ -200,6 +214,7 @@ const noteFor = (p: OrgPersonRow) => p.console
 
             <p class="sec">Record who somebody reports to</p>
             <div class="card">
+              {lineSubjects.length === 0 && <p class="muted">Nobody's reporting line can be changed from this page.</p>}
               <form method="post" class="act">
                 <input type="hidden" name="action" value="line" />
                 <label for="ln-who">Person</label>
@@ -228,6 +243,7 @@ const noteFor = (p: OrgPersonRow) => p.console
                   <div style="min-width:0;">
                     <b>{d.name}</b>
                     <p class="meta">{d.headName ? d.headName + (d.headDesignation ? ', ' + d.headDesignation : '') : 'No head recorded'}</p>
+                    {headNoteFor(d) && <p class="meta">{headNoteFor(d)}</p>}
                   </div>
                 </div>
               ))}
