@@ -10,6 +10,7 @@ async function database(): Promise<any> {
   if (!_db) _db = (await import('@/lib/db')).db;
   return _db;
 }
+import { randomInt } from 'node:crypto';
 import { operatorRun } from '@/lib/schema-bootstrap';
 import { sql } from 'drizzle-orm';
 
@@ -62,12 +63,14 @@ export function ensureUniversalCertSchema(): Promise<void> {
   return ready;
 }
 
+// The serial is what the public verify page looks up, so its random part comes from the CSPRNG
+// (randomInt), never Math.random. The format is unchanged: ERA-<KIND>-<YEAR>-<6 characters>.
 function generateSerial(kind: string): string {
   const k = kind.slice(0, 2).toUpperCase();
   const y = new Date().getFullYear();
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let s = '';
-  for (let i = 0; i < 6; i++) s += alphabet[Math.floor(Math.random() * alphabet.length)];
+  for (let i = 0; i < 6; i++) s += alphabet[randomInt(0, alphabet.length)];
   return `ERA-${k}-${y}-${s}`;
 }
 

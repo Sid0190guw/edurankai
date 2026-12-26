@@ -3,6 +3,7 @@
 // The /resume tool is public (no login), so we capture each generated resume —
 // attaching the user id when present — for quality and security review. The data
 // is fully editable and managed ONLY by a super admin via /admin/resumes.
+import { randomInt } from 'node:crypto';
 import { operatorRun } from '@/lib/schema-bootstrap';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
@@ -95,10 +96,12 @@ function ensureShareColumns(): Promise<void> {
   return shareReady;
 }
 
+// The slug is the only thing standing between a shared resume (name, contact details, history) and
+// the public, so it comes from the CSPRNG (randomInt), never Math.random. Same alphabet and length.
 function randomSlug(): string {
   const abc = 'abcdefghjkmnpqrstuvwxyz23456789'; // no confusable chars
   let s = '';
-  for (let i = 0; i < 10; i++) s += abc[Math.floor(Math.random() * abc.length)];
+  for (let i = 0; i < 10; i++) s += abc[randomInt(0, abc.length)];
   return s;
 }
 
