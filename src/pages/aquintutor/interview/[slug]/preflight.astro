@@ -340,6 +340,31 @@ const maxTabSw = session.max_tab_switches || 3;
       } catch (e) {}
     }
 
+    // THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+    // before reading it, and a video element never fires one: asked to look before the camera has
+    // delivered a picture, it waits forever and the step never ends. So nothing looks until a picture
+    // is there (readyState 3, what the library itself counts as loaded), and a camera that sends none
+    // in time is reported instead of waited on. The same wait is on the sign-in pages.
+    function videoReady(v, ms) {
+      return new Promise(function (resolve) {
+        function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+        if (hasPicture()) { resolve(true); return; }
+        var names = ['loadeddata', 'canplay', 'playing'];
+        var done = false;
+        var timer = null;
+        function finish(ok) {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          names.forEach(function (n) { v.removeEventListener(n, check); });
+          resolve(ok);
+        }
+        function check() { if (hasPicture()) finish(true); }
+        names.forEach(function (n) { v.addEventListener(n, check); });
+        timer = setTimeout(function () { finish(hasPicture()); }, ms);
+      });
+    }
+
     // 5. Face enroll
     function loadFaceApi() {
       return new Promise(function (resolve, reject) {
@@ -367,6 +392,7 @@ const maxTabSw = session.max_tab_switches || 3;
           await window.faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL);
           await window.faceapi.nets.faceRecognitionNet.loadFromUri(MODEL);
           var v = document.getElementById('camVid');
+          if (!(await videoReady(v, 10000))) throw new Error('The camera sent no picture. Close any other app using it, then try again.');
           var det = await window.faceapi.detectSingleFace(v, new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })).withFaceLandmarks(true).withFaceDescriptor();
           if (!det || !det.descriptor) throw new Error('Could not detect your face. Look at the camera with good light and try again.');
           faceDescriptor = Array.from(det.descriptor);

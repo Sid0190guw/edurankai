@@ -164,6 +164,31 @@ import BaseLayout from '@/layouts/BaseLayout.astro';
       var result = document.getElementById('result');
       var oval = document.getElementById('iOval');
 
+      // THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+      // before reading it, and a video element never fires one: asked to look before the camera has
+      // delivered a picture, it waits forever and the step never ends. So nothing looks until a picture
+      // is there (readyState 3, what the library itself counts as loaded), and a camera that sends none
+      // in time is reported instead of waited on. The same wait is on the sign-in pages.
+      function videoReady(v, ms) {
+        return new Promise(function (resolve) {
+          function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+          if (hasPicture()) { resolve(true); return; }
+          var names = ['loadeddata', 'canplay', 'playing'];
+          var done = false;
+          var timer = null;
+          function finish(ok) {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            names.forEach(function (n) { v.removeEventListener(n, check); });
+            resolve(ok);
+          }
+          function check() { if (hasPicture()) finish(true); }
+          names.forEach(function (n) { v.addEventListener(n, check); });
+          timer = setTimeout(function () { finish(hasPicture()); }, ms);
+        });
+      }
+
       function setStatus(el, msg, color) {
         if (el) { el.textContent = msg; if (color) el.style.color = color; }
       }
@@ -257,6 +282,17 @@ import BaseLayout from '@/layouts/BaseLayout.astro';
           setStatus(selfieStatus, 'Starting camera...', '#6b7280');
           stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 480 } });
           video.srcObject = stream;
+          try { var starting = video.play(); if (starting && starting.catch) starting.catch(function () {}); } catch (_) {}
+          // Held while it waits, so a second press cannot open a second camera on the same preview.
+          startCamBtn.disabled = true;
+          if (!(await videoReady(video, 10000))) {
+            stream.getTracks().forEach(function (t) { try { t.stop(); } catch (_) {} });
+            stream = null;
+            video.srcObject = null;
+            startCamBtn.disabled = false;
+            setStatus(selfieStatus, 'The camera sent no picture. Close any other app using it, then start the camera again.', '#dc2626');
+            return;
+          }
           startCamBtn.disabled = true;
           startCamBtn.textContent = 'Camera on';
           captureBtn.disabled = false;

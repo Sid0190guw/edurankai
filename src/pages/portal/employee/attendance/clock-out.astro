@@ -740,6 +740,31 @@ try {
         return libP;
       }
 
+      // THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+      // before reading it, and a video element never fires one: asked to look before the camera has
+      // delivered a picture, it waits forever and the step never ends. So nothing looks until a picture
+      // is there (readyState 3, what the library itself counts as loaded), and a camera that sends none
+      // in time is reported instead of waited on. The same wait is on the sign-in pages.
+      function videoReady(v, ms) {
+        return new Promise(function (resolve) {
+          function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+          if (hasPicture()) { resolve(true); return; }
+          var names = ['loadeddata', 'canplay', 'playing'];
+          var done = false;
+          var timer = null;
+          function finish(ok) {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            names.forEach(function (n) { v.removeEventListener(n, check); });
+            resolve(ok);
+          }
+          function check() { if (hasPicture()) finish(true); }
+          names.forEach(function (n) { v.addEventListener(n, check); });
+          timer = setTimeout(function () { finish(hasPicture()); }, ms);
+        });
+      }
+
       function grab() {
         var f = window.faceapi;
         var opts = new f.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
@@ -791,6 +816,14 @@ try {
           say('Look at the camera. The picture stays on this phone and only a signature is checked.');
           return loadLib();
         }).then(function () {
+          var mine = stream;
+          return videoReady(video, 10000).then(function (hasPicture) {
+            // Cancelled, or started again, while this waited: this run has nothing left to say, and
+            // must not switch off a camera that a newer press opened.
+            if (!mine || stream !== mine) throw new Error('camera-stale');
+            if (!hasPicture) throw new Error('camera-timeout');
+          });
+        }).then(function () {
           say('Reading a signature. No photo is being taken.');
           return grab();
         }).then(function (descriptor) {
@@ -803,9 +836,10 @@ try {
           descriptorField.value = JSON.stringify(descriptor);
           say('Ready. Press "Submit and clock out" and your face will be compared on our server. Nothing has been sent yet.');
         }).catch(function (e) {
+          if (e && e.message === 'camera-stale') return;
           shutCamera();
           busy = false;
-          var name = (e && (e.name || e.message)) + '';
+          var name = (e ? (e.name || '') + ' ' + (e.message || '') : '') + '';
           var why = /NotAllowed|Security|denied|permission/i.test(name)
             ? 'The camera was not allowed.'
             : /NotFound|DevicesNotFound/i.test(name)

@@ -86,7 +86,7 @@
     var lastFaceCount = 1;
     var yawSince = 0;
     setInterval(async function () {
-      if (stopped || videoEl.readyState < 2) return;
+      if (stopped || videoEl.readyState < 3) return;
       try {
         var dets = await faceapi.detectAllFaces(videoEl, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.4 }));
         var n = dets.length;
