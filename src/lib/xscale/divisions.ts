@@ -13,6 +13,7 @@ import { sql } from 'drizzle-orm';
 import { textArray } from '@/lib/pg-array';
 import { ensureXscaleSchema } from './schema';
 import { clampExp } from './taxonomy';
+import { liveRoleClause } from './public-role';
 
 // postgres-js resolves execute() to a plain array (a RowList), never a { rows } object. Normalising
 // through this helper rather than reading r.rows[0] is a house rule here for that reason.
@@ -149,11 +150,9 @@ export async function openRoleCountByDivision(departmentId?: string | null): Pro
     const dept = departmentId || null;
     const r = await db.execute(sql`
       SELECT division_id, COUNT(*)::int AS n
-        FROM roles
+        FROM roles r
        WHERE division_id IS NOT NULL
-         AND is_open = TRUE
-         AND COALESCE(job_status, 'PUBLISHED') = 'PUBLISHED'
-         AND (application_deadline IS NULL OR application_deadline > NOW())
+         AND ${liveRoleClause('r')}
          AND (${dept}::text IS NULL OR department_id = ${dept})
        GROUP BY division_id`);
     return Object.fromEntries(rowsOf(r).map((x) => [String(x.division_id), Number(x.n || 0)]));

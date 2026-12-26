@@ -125,6 +125,55 @@ describe('job status', () => {
     expect(allowedTransitions('PUBLISHED')).not.toContain('DRAFT');
     expect(allowedTransitions('DRAFT')).toContain('PUBLISHED');
   });
+
+  // Recruitment C2b-1: the page, /apply and the submit check now decide exactly as the listings do.
+  it('closes a PUBLISHED posting whose "Open for applications" box is unticked', () => {
+    // The plain Save form on /admin/roles/[id] writes is_open alone. Every list hid such a posting;
+    // its own page went on taking applications.
+    const s = effectiveJobStatus({ jobStatus: 'PUBLISHED', isOpen: false });
+    expect(s.key).toBe('CLOSED');
+    expect(s.acceptsApplications).toBe(false);
+    expect(s.publiclyVisible).toBe(true);
+  });
+
+  it('does not reopen a closed, paused, filled or held posting because its box is ticked', () => {
+    for (const k of ['CLOSED', 'PAUSED', 'FILLED', 'HELD', 'DRAFT', 'PENDING_APPROVAL', 'ARCHIVED']) {
+      expect({ k, accepts: effectiveJobStatus({ jobStatus: k, isOpen: true }).acceptsApplications }).toEqual({ k, accepts: false });
+    }
+  });
+
+  it('reads a status nobody defined as closed, not as open', () => {
+    const s = effectiveJobStatus({ jobStatus: 'LIVE', isOpen: true });
+    expect(s.key).toBe('CLOSED');
+    expect(s.acceptsApplications).toBe(false);
+    expect(s.publiclyVisible).toBe(true);
+  });
+
+  it('trims and upper-cases a stored status, reads empty as absent and ON_HOLD as HELD', () => {
+    expect(effectiveJobStatus({ jobStatus: ' published\n', isOpen: true }).key).toBe('PUBLISHED');
+    expect(effectiveJobStatus({ jobStatus: '\tDraft ', isOpen: true }).key).toBe('DRAFT');
+    expect(effectiveJobStatus({ jobStatus: '   ', isOpen: true }).key).toBe('PUBLISHED');
+    expect(effectiveJobStatus({ jobStatus: '', isOpen: false }).key).toBe('CLOSED');
+    expect(effectiveJobStatus({ jobStatus: 'on_hold', isOpen: true }).key).toBe('HELD');
+    expect(effectiveJobStatus({ jobStatus: 'ON_HOLD', isOpen: true }).publiclyVisible).toBe(false);
+    expect(jobStatusDef(' archived ')!.key).toBe('ARCHIVED');
+  });
+
+  it('upper-cases ASCII letters only, as the database rule does', () => {
+    // toUpperCase() maps the dotless i to I; the SQL rule (TRANSLATE a-z) does not. A status is an
+    // ASCII word, so a lookalike is an unknown status on both sides, never PUBLISHED on one of them.
+    expect(effectiveJobStatus({ jobStatus: 'publ\u0131shed', isOpen: true }).key).toBe('CLOSED');
+    // A non-breaking space is not one of the six trimmed characters on either side.
+    expect(effectiveJobStatus({ jobStatus: '\u00a0PUBLISHED', isOpen: true }).key).toBe('CLOSED');
+  });
+
+  it('closes at the closing instant itself, as the database does (deadline > NOW() is open)', () => {
+    const now = Date.parse('2027-03-01T10:00:00Z');
+    const at = new Date(now);
+    expect(effectiveJobStatus({ jobStatus: 'PUBLISHED', isOpen: true, applicationDeadline: at }, now).acceptsApplications).toBe(false);
+    expect(effectiveJobStatus({ jobStatus: 'PUBLISHED', isOpen: true, applicationDeadline: new Date(now + 1) }, now).acceptsApplications).toBe(true);
+    expect(effectiveJobStatus({ jobStatus: null, isOpen: true, applicationDeadline: '2027-03-01T10:00:00.000Z' }, now).key).toBe('CLOSED');
+  });
 });
 
 describe('career ladder', () => {

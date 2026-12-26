@@ -13,6 +13,7 @@ import { clientIp, overPublicFormLimit } from '@/lib/public-form-limit';
 import { normalizeFormFields, validateFormAnswers, validateFormForPublishing, type FormField } from '@/lib/forms/form-schema';
 import { decidePriorApplication, splitApplicantName } from '@/lib/forms/application-policy';
 import { isPortalPerson } from '@/lib/auth/portal-person';
+import { roleIsLive } from '@/lib/xscale/public-role';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
@@ -151,15 +152,21 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
     let applicationResult: any;
     try {
       applicationResult = await db.transaction(async (tx) => {
+        // The status is part of the rule, as on the careers pages (src/lib/xscale/public-role.ts).
+        // This check was is_open and the deadline alone, so a posting closed, paused, filled or on
+        // hold with its "Open for applications" box ticked still took applications through a form
+        // link. job_status is read through the row: the column is added by hand-run SQL.
         const roleRows = rows(await tx.execute(sql`
-          SELECT id, title, level, department_id, is_open, application_deadline
-          FROM roles
-          WHERE id = ${applicationLink.role_id}
+          SELECT r.id, r.title, r.level, r.department_id, r.is_open, r.application_deadline,
+                 to_jsonb(r)->>'job_status' AS job_status
+          FROM roles r
+          WHERE r.id = ${applicationLink.role_id}
           LIMIT 1
         `));
         const role = roleRows[0];
-        if (!role || !role.is_open ||
-            (role.application_deadline && new Date(role.application_deadline).getTime() <= Date.now())) {
+        if (!role || !roleIsLive({
+          jobStatus: role.job_status, isOpen: role.is_open, applicationDeadline: role.application_deadline,
+        })) {
           return { error: 'This position is no longer accepting applications.' };
         }
         await tx.execute(sql`

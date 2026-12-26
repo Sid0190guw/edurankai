@@ -272,47 +272,49 @@ describe('db/product-domains-schema.sql agrees with the mapping', () => {
 // the SAME predicate.
 // -------------------------------------------------------------------------------------------------
 describe('the open-posting gate matches the one every careers surface uses', () => {
+  // Since Recruitment C2b-1 the rule is written once, in src/lib/xscale/public-role.ts, and both
+  // openPostingClause() and listOpportunities() call it. These checks render the venture gate and
+  // check the three conditions are in it, and check from the source that the listing calls the same
+  // builder rather than restating the rule by hand.
   it('applies all three conditions, not just is_open', () => {
-    const q = render(sql`SELECT 1 FROM roles WHERE ${openPostingClause(true)}`);
-    expect(q.sql).toContain('roles.is_open = true');
-    expect(q.sql).toContain("COALESCE(roles.job_status, 'PUBLISHED') = 'PUBLISHED'");
-    expect(q.sql).toContain('roles.application_deadline IS NULL');
-    expect(q.sql).toContain('roles.application_deadline > NOW()');
+    const q = render(sql`SELECT 1 FROM roles WHERE ${openPostingClause(true)}`).sql.replace(/\s+/g, ' ');
+    expect(q).toContain('roles.is_open = TRUE');
+    expect(q).toContain("COALESCE(NULLIF(REGEXP_REPLACE(TRANSLATE(BTRIM(roles.job_status,");
+    expect(q).toContain(") = 'PUBLISHED'");
+    expect(q).toContain('roles.application_deadline IS NULL OR roles.application_deadline > NOW()');
+    expect(q).not.toContain('to_jsonb');
   });
 
-  it('is the same predicate listOpportunities renders', () => {
-    // Checked against the house definition in src/lib/xscale/roles-ext.ts rather than restated here.
-    // If that file's gate is edited and this one is not, the venture pages start disagreeing with
-    // /careers/department/<id> again, and this test is what says so.
+  it('is the same builder listOpportunities calls, with nothing restated by hand', () => {
+    // If the listing ever goes back to its own copy of the rule, the venture pages and
+    // /careers/department/<id> can disagree again; this is what says so.
     const house = readFileSync(
       fileURLToPath(new URL('./xscale/roles-ext.ts', import.meta.url)),
       'utf8',
     ).replace(/\s+/g, ' ');
-    for (const part of [
-      'r.is_open = TRUE',
-      "COALESCE(r.job_status, 'PUBLISHED') = 'PUBLISHED'",
-      'r.application_deadline IS NULL OR r.application_deadline > NOW()',
-    ]) {
-      expect({ part, inHouse: house.includes(part) }).toEqual({ part, inHouse: true });
-    }
-    // ...and the same three, on this side, with our own table alias.
-    const mine = render(sql`SELECT 1 FROM roles WHERE ${openPostingClause(true)}`).sql.replace(/\s+/g, ' ');
-    for (const part of [
-      'roles.is_open = true',
-      "COALESCE(roles.job_status, 'PUBLISHED') = 'PUBLISHED'",
-      'roles.application_deadline IS NULL OR roles.application_deadline > NOW()',
-    ]) {
-      expect({ part, inMine: mine.includes(part) }).toEqual({ part, inMine: true });
-    }
+    expect(house).toContain('WHERE (${publicOnly} = FALSE OR ${liveRoleClause(\'r\')})');
+    expect(house).toContain("WHERE ${liveRoleClause('r', 'row')}");
+    expect(house).not.toContain("COALESCE(r.job_status, 'PUBLISHED') = 'PUBLISHED'");
+    expect(house).not.toMatch(/WHERE r\.is_open = TRUE/);
+    const mine = readFileSync(fileURLToPath(new URL('./product-domains.ts', import.meta.url)), 'utf8');
+    expect(mine).toContain("return liveRoleClause(table, extended ? 'column' : 'row');");
   });
 
-  it('narrows to is_open alone, which is the same fallback listOpportunities takes', () => {
+  it('narrows by reading the status through the row, and keeps the closing date', () => {
     // db/xscale-schema.sql is hand-run and this repo has confirmed it unapplied in production, so
-    // job_status can be absent. When it is, BOTH surfaces drop to is_open and still agree.
-    const q = render(sql`SELECT 1 FROM roles WHERE ${openPostingClause(false)}`);
-    expect(q.sql).toContain('roles.is_open = true');
-    expect(q.sql).not.toContain('job_status');
-    expect(q.sql).not.toContain('application_deadline');
+    // job_status can be absent. The narrowed form reads it as to_jsonb(roles)->>'job_status', which is
+    // NULL rather than an error then, so the rule still holds instead of dropping to is_open alone.
+    const q = render(sql`SELECT 1 FROM roles WHERE ${openPostingClause(false)}`).sql.replace(/\s+/g, ' ');
+    expect(q).toContain('roles.is_open = TRUE');
+    expect(q).toContain("BTRIM(to_jsonb(roles)->>'job_status',");
+    expect(q).not.toMatch(/roles\.job_status/);
+    expect(q).toContain('roles.application_deadline IS NULL OR roles.application_deadline > NOW()');
+  });
+
+  it('takes the table name it is given, and only a plain name', () => {
+    const q = render(sql`SELECT 1 FROM roles r WHERE ${openPostingClause(true, 'r')}`).sql;
+    expect(q).toContain('r.is_open = TRUE');
+    expect(() => openPostingClause(true, 'roles; DROP TABLE roles')).toThrow(/not a table alias/);
   });
 });
 

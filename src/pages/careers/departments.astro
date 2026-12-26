@@ -17,6 +17,7 @@ import { safeRows } from '@/lib/page-safety';
 import { listDivisions, openRoleCountByDivision } from '@/lib/xscale/divisions';
 import { XSCALE_DEPARTMENT_ID } from '@/data/xscale-catalog';
 import { SCALE_DISCLAIMER_SHORT } from '@/lib/xscale/taxonomy';
+import { liveRoleClause } from '@/lib/xscale/public-role';
 
 const tally = (rows: any[]): Record<string, number> =>
   Object.fromEntries(rows.map((x) => [String(x.department_id), Number(x.n || 0)]));
@@ -28,10 +29,10 @@ const deptRead = await safeRows('[careers/departments] directory', () =>
 const allDepts: any[] = deptRead.rows;
 const deptsReadable = deptRead.ok;
 
-// Open-role counts for every department at once. Respects the same public visibility rule the
-// listing query uses: open, PUBLISHED, and not past its deadline.
+// Open-role counts for every department at once, by the one public rule every listing uses
+// (src/lib/xscale/public-role.ts): open, PUBLISHED or unmarked, and not past its closing time.
 //
-// AND IT RETRIES WITHOUT job_status, BECAUSE THAT COLUMN IS NOT GUARANTEED TO EXIST.
+// AND IT RETRIES WITH THE STATUS READ THROUGH THE ROW, BECAUSE THAT COLUMN IS NOT GUARANTEED TO EXIST.
 //
 // job_status is an ADDITIVE column (src/lib/xscale/schema.ts, applied by hand from
 // db/xscale-schema.sql - SCHEMA_BOOTSTRAP is off in production). On a database where that migration
@@ -41,21 +42,16 @@ const deptsReadable = deptRead.ok;
 // hiring. Every other public reader of these columns already retries narrowed (listOpportunities in
 // src/lib/xscale/roles-ext.ts); this page was the one that did not.
 //
-// When the column is genuinely absent the two queries are EXACTLY equivalent - COALESCE(NULL,
-// 'PUBLISHED') = 'PUBLISHED' holds for every row - so nothing is lost and there is nothing to
-// disclaim. When the first query failed for any OTHER reason the column may exist and hold
-// PAUSED/CLOSED values, so the retry can over-count, and that is said out loud on the page rather
-// than smoothed over.
+// The retry reads the status through the row (src/lib/xscale/public-role.ts): to_jsonb() gives NULL,
+// not an error, for a column that does not exist, so both statements apply the same rule and the
+// retry no longer over-counts paused or closed postings. It used to drop the status and say so.
 let counts: Record<string, number> = {};
 let countsReadable = true;
-let countsDegraded = false;
 
 const fullCounts = await safeRows('[careers/departments] open-role counts', () => db.execute(sql`
   SELECT department_id, COUNT(*)::int AS n
-    FROM roles
-   WHERE is_open = TRUE
-     AND COALESCE(job_status, 'PUBLISHED') = 'PUBLISHED'
-     AND (application_deadline IS NULL OR application_deadline > NOW())
+    FROM roles r
+   WHERE ${liveRoleClause('r')}
      AND department_id IS NOT NULL
    GROUP BY department_id`));
 
@@ -66,22 +62,22 @@ if (fullCounts.ok) {
   // is already late. There is nothing narrower to ask; the page says it does not know.
   countsReadable = false;
 } else {
-  const reason = String(fullCounts.error || '');
-  const columnAbsent = /job_status/.test(reason) && /does not exist/i.test(reason);
-  const baseCounts = await safeRows('[careers/departments] open-role counts (no job_status)', () => db.execute(sql`
+  const baseCounts = await safeRows('[careers/departments] open-role counts (status read through the row)', () => db.execute(sql`
     SELECT department_id, COUNT(*)::int AS n
-      FROM roles
-     WHERE is_open = TRUE
-       AND (application_deadline IS NULL OR application_deadline > NOW())
+      FROM roles r
+     WHERE ${liveRoleClause('r', 'row')}
        AND department_id IS NOT NULL
      GROUP BY department_id`));
   if (baseCounts.ok) {
     counts = tally(baseCounts.rows);
-    countsDegraded = !columnAbsent;
   } else {
     countsReadable = false;
   }
 }
+
+// A directory or a count that could not be read is not cached at the edge: the middleware stores this
+// page for up to twenty minutes unless it is told the render is degraded.
+if (!countsReadable || !deptsReadable) Astro.response.headers.set('x-era-degraded', '1');
 
 const divisionList = await listDivisions({});
 const divisionCounts = await openRoleCountByDivision(null);
@@ -135,7 +131,6 @@ const metaDescription =
       {countsReadable
         ? totalOpen + ' open ' + (totalOpen === 1 ? 'role' : 'roles') + ' across ' + departmentCount + ' departments.'
         : departmentCount + ' departments. Open-role counts could not be read just now.'}
-      {countsDegraded ? ' These are every open posting: the published-status filter could not be applied just now, so a paused posting may be counted.' : ''}
       {anyDivisions ? ' Research departments are organised into divisions, each stating the scale it works at.' : ''}
     </p>
 

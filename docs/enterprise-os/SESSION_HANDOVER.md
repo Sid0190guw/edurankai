@@ -51,7 +51,7 @@ Last updated: 2026-12-26.
   elements, shows call state on each tile, and wires the device pickers. A relay is an optional connector
   (`src/lib/meet-ice.ts`, `/api/portal/meet/ice`). `scripts/meet-browser-check.mjs` runs it all in
   headless Chrome; it needs no database. Merged as #82 on 2026-12-26.
-- Recruitment C2a (this pull request): an offer takes a seat, and a seat is never taken twice
+- Recruitment C2a (merged as #83 on 2026-12-27): an offer takes a seat, and a seat is never taken twice
   (`src/lib/recruitment/seat-guard.ts`). With the site switch `recruitmentSeatGate` on, an offer that
   takes a seat is written in one transaction under a row lock on its role and refused when no approved
   seat is free; off, offers are issued as before and the result says when one went beyond the seats.
@@ -71,17 +71,25 @@ Last updated: 2026-12-26.
   declines, and the candidate's page counting the expiry day to its end in India time. Three narrower
   limits are left and recorded in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits").
 - The C2b survey (careers pages, syndication, the apply flow, automatic status, cost) ran on
-  2026-12-26, but its design brief was not written (the agent hit a usage limit). The five surveys are
-  kept outside the repository, with the directive's audits. Write the brief from them before building
-  C2b. One finding to start from: the careers page's "Positions" reads `role_aicte.no_of_interns`, not
-  the approved seats.
+  2026-12-26 and its design brief was written on 2026-12-27; both are kept outside the repository, with
+  the directive's audits. The brief splits C2b into three pull requests: C2b-1 (one public rule), C2b-2
+  (automatic filled behind a switch, dry run first) and C2b-3 (seats on careers pages and the waitlist
+  at Apply). One finding still to act on in C2b-3: the careers page's "Positions" reads
+  `role_aicte.no_of_interns`, not the approved seats.
+- Recruitment C2b-1 (this pull request): one public rule decides whether a posting is on offer, written
+  once in SQL and once in JS in `src/lib/xscale/public-role.ts`, and every public surface asks it (the
+  listings and counts, the job page, /apply, forms linked to a posting, site search, the jobs feed, the
+  posting API, the sitemaps, IndexNow, the referral list). The stored status is read the same way on
+  both sides. The posting API now answers 404 for a posting with no public page and drops pay claims
+  from unpaid trainee postings. The SQL and the JS were compared row by row on an in-memory Postgres;
+  see [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One public rule for what is on offer").
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b is next: seat counts and the
-   waitlist on the careers pages, one distribution decision read by every surface (V1, V10, V11), and the
-   automatic filled and reopen behind a switch with a dry run (V6, O6).
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b-2 is next: automatic
+   filled behind the switch `recruitmentAutoStatus`, with a dry run first (V6, O6); then C2b-3, seat
+   counts on the careers pages and the waitlist at Apply (V1, V5).
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

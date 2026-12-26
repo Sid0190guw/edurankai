@@ -31,10 +31,13 @@ In the order it will be done. Each item names what proves it finished.
    reasons on the role editor's stopping statuses. C2a done in this pull request: offers take seats under
    a row lock behind the switch `recruitmentSeatGate`, the stored waitlist on both offer pages and both
    vacancy desks, the seats on both offer pages, and reverse scripts (proof: the concurrency test in
-   `src/lib/recruitment/seat-guard.test.ts`). Next, C2b: seat counts and the waitlist on careers pages,
-   one distribution decision read by the careers pages, JobPosting markup, the jobs feed and the
-   sitemap, and automatic filled and reopen behind a switch with a dry run. Then C3: acknowledgements
-   and pay sources. Proof: live check of a closed role leaving every surface.
+   `src/lib/recruitment/seat-guard.test.ts`). C2b-1 done in this pull request: one public rule for what
+   is on offer (`src/lib/xscale/public-role.ts`), asked by the careers listings and counts, the job page,
+   /apply, forms linked to a posting, site search, the jobs feed, the posting API, the sitemaps and
+   IndexNow (proof: the SQL and the JS compared row by row on an in-memory Postgres, and the live feed,
+   careers and sitemap counts compared after the deploy). Next, C2b-2: automatic filled behind the
+   switch `recruitmentAutoStatus`, with a dry run first; then C2b-3: seat counts on careers pages behind
+   `recruitmentPublicSeats`, and the waitlist at Apply. Then C3: acknowledgements and pay sources.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -55,8 +58,16 @@ In the order it will be done. Each item names what proves it finished.
   pay rule itself is unchanged).
 - The internship week: the specification's exactly 40 hours including training, or the current 36
   hours (six days of six hours, set on 2026-12-04).
-- A closing date that passes: today the careers gate closes the role; the specification says time never
-  closes hiring. `/admin/recruitment/seats` lists the roles where the two disagree.
+- A closing date that passes: today the careers gate closes the role at that instant (on every public
+  surface alike since C2b-1); the specification says time never closes hiring.
+  `/admin/recruitment/seats` lists the roles where the two disagree.
+- How many postings the one public rule (C2b-1) moves. Counts only, no names; run in the Supabase SQL
+  editor: `SELECT COALESCE(to_jsonb(r)->>'job_status','(null)') AS js, is_open, COUNT(*) FROM roles r
+  GROUP BY 1,2 ORDER BY 1,2;` A row whose status is not PUBLISHED or empty but whose `is_open` is true
+  has now left the jobs feed, site search, the step-2 list and form links (every careers list had
+  already dropped it). A PUBLISHED row with `is_open` false now shows as closed on its own page and
+  takes no application. Re-open such a posting with the status control on `/admin/roles/[id]`, which
+  sets both.
 - The seat count for each listing. Only `roles.openings` is read as seats (or an approved requisition,
   once one is linked to a role); `no_of_interns` is not an approval.
 - What GIRIVON and Everything.support are, and which departments hire for them.
@@ -143,3 +154,16 @@ From the checks on the seat gate and the waitlist (C2a). None of them is made wo
 - A correction saved in the same instant as a signature can still be overwritten by it. A page opened
   before a correction can no longer sign (the form carries the letter's version), but the signing write
   itself checks only that the letter is still unsigned.
+
+From the one public rule (C2b-1). Neither is made worse by that change.
+
+- The vacancy desk's own status word (`statusFromRole()` in `src/lib/recruitment/seats.ts`) reads a
+  status nobody defined as open when `is_open` is true; the public rule reads it as closed. Only the
+  admin seats pages use that word, and nothing writes such a status.
+- Step 2 of /apply lists only postings on offer, but a hand-built request naming another posting is
+  accepted there and refused at step 6 (the binding check), after the person has filled in the steps
+  between.
+- On a job page, if the posting's extra columns and then its status alone both fail to read in the
+  same request, that render decides from `is_open` alone: a held or draft posting with its box ticked
+  is shown as an ordinary page instead of the "no longer here" notice, and the edge may keep that copy
+  for up to twenty minutes. One failed read no longer does this (the status is read again on its own).

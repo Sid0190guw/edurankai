@@ -19,6 +19,7 @@
 //
 // The XML helpers are pure and tested. The reads take the database as an argument for the same reason.
 import { sql } from 'drizzle-orm';
+import { liveRoleClause } from '@/lib/xscale/public-role';
 import { SITE } from '@/lib/site';
 import { samarthPublicPages } from '@/lib/samarth/public-pages';
 import { publishedAnnouncements, lastUpdated } from '@/lib/public-announcements';
@@ -135,16 +136,15 @@ export const CAREERS_PAGE_ROUTES: readonly string[] = [
 ];
 
 /**
- * Jobs that accept applications now. The published-status column is read through to_jsonb because it
- * is an added column: asked for by name it fails the whole read on a database that does not have it,
- * and a sitemap with no jobs in it still looks valid.
+ * Jobs that accept applications now, by the one public rule (src/lib/xscale/public-role.ts). The
+ * published-status column is read through to_jsonb because it is an added column: asked for by name
+ * it fails the whole read on a database that does not have it, and a sitemap with no jobs in it still
+ * looks valid.
  */
 export async function jobEntries(db: Db): Promise<SitemapRead> {
   const jobs = await read(db, 'open jobs', sql`
     SELECT r.slug, r.updated_at FROM roles r
-     WHERE r.is_open = TRUE
-       AND COALESCE(to_jsonb(r)->>'job_status', 'PUBLISHED') = 'PUBLISHED'
-       AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
+     WHERE ${liveRoleClause('r', 'row')}
      ORDER BY r.updated_at DESC LIMIT 45000`,
     (x) => ({ path: '/careers/' + String(x.slug), lastmod: laterOf(x.updated_at, JOB_PAGES_REBUILT) }));
   return { ...jobs, entries: jobs.entries.filter((e) => !CAREERS_PAGE_ROUTES.includes(e.path.slice('/careers/'.length))) };
@@ -154,9 +154,7 @@ export async function jobEntries(db: Db): Promise<SitemapRead> {
 export async function teamEntries(db: Db): Promise<SitemapRead> {
   const teams = await read(db, 'teams', sql`
     SELECT d.id, MAX(r.updated_at) AS changed FROM departments d JOIN roles r ON r.department_id = d.id
-     WHERE d.is_visible = TRUE AND r.is_open = TRUE
-       AND COALESCE(to_jsonb(r)->>'job_status', 'PUBLISHED') = 'PUBLISHED'
-       AND (r.application_deadline IS NULL OR r.application_deadline > NOW())
+     WHERE d.is_visible = TRUE AND ${liveRoleClause('r', 'row')}
      GROUP BY d.id ORDER BY d.id`,
     (x) => ({ path: '/careers/department/' + String(x.id), lastmod: x.changed }));
   // The divisions table arrives with a hand-run file. Where it is absent there are no division pages.
