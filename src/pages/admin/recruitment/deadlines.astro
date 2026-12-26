@@ -1,0 +1,443 @@
+---
+// /admin/recruitment/deadlines — THE HIRING CLOCK.
+//
+// Every open application's deadline under the owner's rule (src/lib/recruitment/hiring-deadline-rule.ts):
+// 15 working days up to mid level and at most 28 above it, shorter for a High or Urgent posting. Lists
+// what is past or near its deadline, what has no deadline and why, and what the clock has closed, with
+// whether each candidate's email went.
+//
+// GATE: applications.view to read, like every other recruitment page. Every change on this page (the
+// switch, the day the clock counts from, the windows, a posting's priority, an application's extra
+// days) needs settings.edit, which is super_admin alone: the owner. The check is made before the form
+// is read, and again by nothing weaker downstream.
+//
+// The daily run is /api/cron/hiring-deadlines. This page closes nothing itself.
+export const prerender = false;
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { civilToday, civilDaysAgo, pageParam } from '@/lib/page-safety';
+import {
+  BAND_INFO, PRIORITY_INFO, PRIORITIES, MIN_DAYS, MAX_DAYS, MAX_EXTRA_DAYS, DUE_SOON_WORKING_DAYS,
+  policyField, policyFromForm, formatDay, bandForLevel, bandLabel, priorityLabel,
+} from '@/lib/recruitment/hiring-deadline-rule';
+import {
+  assess, saveSettings, setRolePriority, setExtension, readClosures, readPostings, readRolePriorities, readDepartmentNames,
+  CLOSE_LIMIT, EARLIEST_COUNT_FROM, DEADLINES_PAGE,
+} from '@/lib/recruitment/hiring-deadlines';
+
+const PAGE = DEADLINES_PAGE;
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+if (!can(user, 'applications.view')) return Astro.redirect('/admin?denied=applications');
+const isOwner = can(user, 'settings.edit');
+const today = civilToday();
+
+let flash = '';
+let flashTone = 'good';
+
+if (Astro.request.method === 'POST') {
+  if (!isOwner) {
+    return new Response('Only the owner changes the hiring clock. Nothing was changed.', {
+      status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+  const fd = await Astro.request.formData();
+  const action = String(fd.get('action') || '');
+  const actor = { userId: String(user.id || ''), name: String(user.name || user.email || 'Owner') };
+  if (action === 'settings') {
+    const parsed = policyFromForm((n) => fd.get(n));
+    const autoClose = fd.get('auto_close') === 'on';
+    const countFrom = String(fd.get('count_from') || '').trim() || null;
+    if (!parsed.policy) {
+      flash = parsed.problems.join(' ') + ' Nothing was changed.';
+      flashTone = 'bad';
+    } else {
+      const r = await saveSettings({ autoClose, countFrom, policy: parsed.policy, actor, today });
+      if (r.ok) {
+        flash = autoClose
+          ? 'Saved. The clock is on and counts from ' + formatDay(countFrom || today) + '. An application with no outcome by its deadline closes on the first daily run after it.'
+          : 'Saved. The clock is off: it closes nothing, and the deadlines below are shown as targets.';
+      } else {
+        flash = r.error;
+        flashTone = 'bad';
+      }
+    }
+  } else if (action === 'priority') {
+    const r = await setRolePriority({ roleId: String(fd.get('role_id') || ''), priority: String(fd.get('priority') || ''), reason: String(fd.get('reason') || ''), actor });
+    flash = r.ok ? 'Priority saved. Every open application for that posting now runs on its window.' : r.error;
+    flashTone = r.ok ? 'good' : 'bad';
+  } else if (action === 'extend') {
+    const r = await setExtension({ applicationId: String(fd.get('application_id') || ''), extraDays: String(fd.get('extra_days') || ''), reason: String(fd.get('reason') || ''), actor });
+    flash = r.ok ? (r.removed ? 'Extension removed. The application runs on its plain window again.' : 'Extension saved.') : r.error;
+    flashTone = r.ok ? 'good' : 'bad';
+  } else {
+    flash = 'That action is not one this page knows. Nothing was changed.';
+    flashTone = 'bad';
+  }
+}
+
+// ---- the reads, one after another --------------------------------------------------------------------
+const a = await assess(today);
+const postings = await readPostings();
+const priorities = await readRolePriorities();
+const closures = await readClosures(civilDaysAgo(90));
+const deptNames = await readDepartmentNames();
+const deptName = (id: string | null) => (id ? deptNames.get(id) || id : 'No department');
+
+const s = a.settings;
+const SHOWS = [
+  { key: 'due', label: 'Past or near the deadline' },
+  { key: 'all', label: 'Every open application' },
+  { key: 'untimed', label: 'Without a deadline' },
+  { key: 'closed', label: 'Closed by the clock (90 days)' },
+];
+const url = Astro.url;
+const showParam = String(url.searchParams.get('show') || 'due');
+const show = SHOWS.some((x) => x.key === showParam) ? showParam : 'due';
+const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+const ql = q.toLowerCase();
+const PER_PAGE = 50;
+
+const matches = (name: string, role: string) => !ql || name.toLowerCase().includes(ql) || role.toLowerCase().includes(ql);
+const near = (st: string | undefined) => st === 'overdue' || st === 'due-today' || st === 'due-soon';
+const listed = a.rows
+  .filter((r) => (show === 'due' ? r.deadline.timed && near(r.state?.state) && r.decision !== 'reopened' : show === 'untimed' ? !r.deadline.timed : show === 'all'))
+  .filter((r) => matches(r.name, r.roleTitle))
+  .sort((x, y) => {
+    const dx = x.deadline.timed ? x.deadline.deadlineOn : '9999-12-31';
+    const dy = y.deadline.timed ? y.deadline.deadlineOn : '9999-12-31';
+    return dx === dy ? x.name.localeCompare(y.name) : dx > dy ? 1 : -1;
+  });
+const closedListed = closures.rows.filter((c) => matches(c.name, c.roleTitle));
+const total = show === 'closed' ? closedListed.length : listed.length;
+const pages = Math.max(1, Math.ceil(total / PER_PAGE));
+const page = pageParam(url.searchParams.get('page'), pages);
+const pageRows = listed.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+const pageClosures = closedListed.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+
+const qs = (over: { show?: string; page?: number }) => {
+  const p = new URLSearchParams();
+  const sh = over.show ?? show;
+  if (sh !== 'due') p.set('show', sh);
+  if (q) p.set('q', q);
+  if (over.page && over.page > 1) p.set('page', String(over.page));
+  const t = p.toString();
+  return PAGE + (t ? '?' + t : '');
+};
+
+const overdue = a.rows.filter((r) => r.state?.state === 'overdue' && r.decision !== 'reopened');
+const dueSoon = a.rows.filter((r) => r.decision === 'not-due' && (r.state?.state === 'due-soon' || r.state?.state === 'due-today')).length;
+const untimed = a.rows.filter((r) => !r.deadline.timed).length;
+const reopened = a.rows.filter((r) => r.decision === 'reopened').length;
+const emailMissed = closures.rows.filter((c) => c.emailSent !== true).length;
+const tiles = [
+  { label: 'Open applications', value: String(a.rows.length) + (a.apps.truncated ? '+' : '') },
+  { label: s.autoClose ? 'Past the deadline: the clock closes these, oldest first, ' + CLOSE_LIMIT + ' a run' : 'Past the deadline (clock off: nothing closes)', value: String(overdue.length) },
+  { label: 'Due within ' + DUE_SOON_WORKING_DAYS + ' working days', value: String(dueSoon) },
+  { label: 'Without a deadline', value: String(untimed) },
+  { label: 'Closed by the clock, last 90 days', value: String(closures.rows.length) },
+  { label: 'Of those, candidate email not sent', value: String(emailMissed) },
+];
+
+const stateLabel = (st: string | undefined) => (st === 'overdue' ? 'Past deadline' : st === 'due-today' ? 'Last day' : st === 'due-soon' ? 'Due soon' : 'On track');
+const stateTone = (st: string | undefined) => (st === 'overdue' ? 'bad' : st === 'due-today' || st === 'due-soon' ? 'warn' : 'good');
+const untimedWhy = (reason: string) => (reason === 'level-unknown' ? 'The posting has no level this rule knows. Set the role\u2019s level on its editor.' : reason === 'date-unknown' ? 'The submission date cannot be read.' : 'The holiday calendar leaves no working day in reach.');
+
+const prioByRole = new Map(priorities.rows.map((p) => [p.roleId, p]));
+const postingRows = postings.rows.map((p) => {
+  const band = bandForLevel(p.level);
+  const pr = prioByRole.get(p.roleId);
+  return {
+    ...p,
+    bandText: band ? bandLabel(band) : 'Level not set',
+    priority: pr ? pr.priority : 'normal',
+    priorityText: pr ? priorityLabel(pr.priority) : 'Normal',
+    window: band ? String(s.policy[band][pr ? pr.priority : 'normal']) + ' working days' : 'No deadline',
+    setNote: pr ? (pr.setByName || 'Owner') + (pr.setAt ? ', ' + pr.setAt : '') + ': ' + pr.reason : '',
+  };
+});
+
+// Accountability: closures by department for everybody who can read the page, by holder for the owner.
+const byDept = Array.from(closures.rows.reduce((m, c) => m.set(deptName(c.departmentId), (m.get(deptName(c.departmentId)) || 0) + 1), new Map<string, number>()))
+  .sort((x, y) => y[1] - x[1]);
+const byHolder = Array.from(closures.rows.reduce((m, c) => {
+  const k = c.handlerName || (c.handlerUserId ? 'An account without a name' : 'Nobody assigned');
+  return m.set(k, (m.get(k) || 0) + 1);
+}, new Map<string, number>())).sort((x, y) => y[1] - x[1]);
+
+const countFromValue = s.countFrom || today;
+const settingsNote = s.tableMissing
+  ? 'Not set up on this database yet: press Create module tables on /admin/setup. Until then the clock is off and the default windows are shown.'
+  : !s.read
+    ? 'The clock\u2019s settings could not be read just now, so it closes nothing until they can.'
+    : s.autoClose
+      ? 'On since the settings were saved' + (s.updatedByName ? ' by ' + s.updatedByName : '') + (s.updatedAt ? ' at ' + s.updatedAt + ' IST' : '') + '. It counts from ' + formatDay(s.countFrom || today) + '.'
+      : 'Off. It closes nothing; the deadlines below are targets.' + (s.updatedAt ? ' Last saved ' + s.updatedAt + ' IST' + (s.updatedByName ? ' by ' + s.updatedByName : '') + '.' : '');
+---
+<AdminLayout title="Hiring deadlines" activeNav="recruitment-deadlines">
+<div class="wrap">
+  <p class="eyebrow">Recruitment &middot; Deadlines</p>
+  <h1>Hiring deadlines</h1>
+  <p class="lede">
+    Every hiring is decided within a set number of working days, whoever handles it: 15 for a position up to mid level and at
+    most 28 above it, shorter when a posting is marked High or Urgent. A decision is an offer, a hire, a rejection or the
+    candidate withdrawing; moving an application between review, task and interview does not stop the clock. Working days are
+    Monday to Friday, less organisation-wide holidays. When the owner switches the clock on, an application with no decision
+    by its deadline is closed automatically on the next daily run, and the candidate is told plainly that it closed for time,
+    not on merit. The person holding each application is told {DUE_SOON_WORKING_DAYS} working days before.
+  </p>
+
+  {flash && <div class={'flash ' + flashTone} role={flashTone === 'bad' ? 'alert' : 'status'}>{flash}</div>}
+  {!a.apps.read && <div class="flash bad" role="alert">The open applications could not be read ({a.apps.reason || 'unknown reason'}), so no count on this page is real. Reload in a minute.</div>}
+  {a.apps.read && !a.holidaysRead && <div class="flash bad" role="alert">The holiday calendar could not be read, so the deadlines below may be early, and the clock closes nothing until it can be read.</div>}
+  {a.apps.read && a.apps.reason && <div class="flash warn" role="note">{a.apps.reason}</div>}
+  {a.apps.truncated && <div class="flash warn" role="note">More than 2,000 applications are open. Only the oldest 2,000 are listed and checked by each run.</div>}
+  {s.problems.length > 0 && <div class="flash warn" role="note">{s.problems.join(' ')}</div>}
+
+  <section class="tiles" aria-label="Totals">
+    {tiles.map((t) => <div class="tile"><span class="tv">{t.value}</span><span class="tl">{t.label}</span></div>)}
+  </section>
+
+  <section class="block">
+    <h2>The clock</h2>
+    <p class="sub">{settingsNote}{reopened > 0 ? ' ' + reopened + ' application(s) the clock closed were reopened by a person; the clock leaves those alone.' : ''}</p>
+    {isOwner ? (
+      <form method="post" class="settings">
+        <input type="hidden" name="action" value="settings" />
+        <label class="switch">
+          <input type="checkbox" name="auto_close" checked={s.autoClose} />
+          <span>Close applications automatically when their deadline passes</span>
+        </label>
+        <label class="field">
+          <span>Count from</span>
+          <input type="date" name="count_from" value={countFromValue} min={EARLIEST_COUNT_FROM} max={today} />
+          <small>An application submitted before this day gets its whole window from this day. Keep today unless you mean to include time that passed before the clock was on.</small>
+        </label>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Position</th><th>Levels</th>{PRIORITY_INFO.map((p) => <th>{p.label}</th>)}</tr></thead>
+            <tbody>
+              {BAND_INFO.map((b) => (
+                <tr>
+                  <td>{b.label}</td>
+                  <td class="muted">{b.levels}</td>
+                  {PRIORITIES.map((p) => (
+                    <td><input class="days" type="number" name={policyField(b.band, p)} value={String(s.policy[b.band][p])} min={MIN_DAYS} max={MAX_DAYS} step="1" required aria-label={b.label + ', ' + priorityLabel(p) + ', working days'} /></td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="sub">Working days, {MIN_DAYS} to {MAX_DAYS}. Urgent may not be longer than High, nor High longer than Normal. The owner set 15 up to mid level and at most 28 above it; the other numbers are proposals to confirm or change.</p>
+        <button type="submit">Save the clock</button>
+        <p class="sub">At most {CLOSE_LIMIT} applications close in one run, oldest deadline first; the rest close on the following runs.</p>
+      </form>
+    ) : (
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Position</th><th>Levels</th>{PRIORITY_INFO.map((p) => <th>{p.label}</th>)}</tr></thead>
+          <tbody>
+            {BAND_INFO.map((b) => (
+              <tr><td>{b.label}</td><td class="muted">{b.levels}</td>{PRIORITIES.map((p) => <td class="mono">{s.policy[b.band][p]}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+
+  <section class="block">
+    <h2>Applications</h2>
+    <form method="get" class="filters">
+      <label>Show
+        <select name="show">
+          {SHOWS.map((x) => <option value={x.key} selected={x.key === show}>{x.label}</option>)}
+        </select>
+      </label>
+      <label>Name or role
+        <input type="search" name="q" value={q} maxlength="80" />
+      </label>
+      <button type="submit">Apply</button>
+    </form>
+
+    {show !== 'closed' && (
+      pageRows.length === 0 ? (
+        <p class="sub">{a.apps.read ? (show === 'due' ? 'Nothing is past or near its deadline.' : show === 'untimed' ? 'Every open application has a deadline.' : 'No open applications.') : 'Nothing can be listed: the applications could not be read.'}</p>
+      ) : (
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Application</th><th>Posting</th><th>Holder</th><th>Submitted</th><th>Deadline</th><th>State</th>{isOwner && <th>Extra days</th>}</tr></thead>
+            <tbody>
+              {pageRows.map((r) => (
+                <tr>
+                  <td><a href={'/admin/applications/' + r.id}>{r.name}</a>{r.number && <span class="rm mono">{r.number}</span>}</td>
+                  <td>{r.roleTitle || 'No posting'}<span class="rm">{deptName(r.departmentId)}{r.level ? ' \u00b7 ' + r.level : ''}{' \u00b7 ' + priorityLabel(r.priority)}</span></td>
+                  <td>{r.handlerName || <span class="muted">Nobody assigned</span>}</td>
+                  <td class="mono">{r.submittedOn || ''}</td>
+                  <td>{r.deadline.timed ? <span>{formatDay(r.deadline.deadlineOn)}<span class="rm">{r.deadline.days + r.deadline.extraDays} working days{r.deadline.extraDays ? ' (' + r.deadline.extraDays + ' extra)' : ''}</span></span> : <span class="muted">{untimedWhy(r.deadline.reason)}</span>}</td>
+                  <td>
+                    {r.deadline.timed && r.state ? <span class={'pill ' + stateTone(r.state.state)}>{stateLabel(r.state.state)}</span> : <span class="pill warn">No deadline</span>}
+                    {r.decision === 'reopened' && <span class="rm">Reopened after the clock closed it: left alone.</span>}
+                    {r.decision === 'close' && <span class="rm">The clock will close it.</span>}
+                  </td>
+                  {isOwner && (
+                    <td>
+                      <details>
+                        <summary>{r.extraDays ? r.extraDays + ' extra' : 'Extend'}</summary>
+                        <form method="post" class="mini">
+                          <input type="hidden" name="action" value="extend" />
+                          <input type="hidden" name="application_id" value={r.id} />
+                          <label>Extra working days (0 removes)<input type="number" name="extra_days" min="0" max={MAX_EXTRA_DAYS} value={String(r.extraDays || 5)} required /></label>
+                          <label>Reason<input type="text" name="reason" minlength="5" maxlength="500" required /></label>
+                          <button type="submit">Save</button>
+                        </form>
+                      </details>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+    )}
+
+    {show === 'closed' && (
+      closures.tableMissing ? <p class="sub">Not set up yet: nothing has been closed by the clock.</p>
+      : !closures.read ? <p class="sub">The closures could not be read ({closures.reason || 'unknown reason'}).</p>
+      : pageClosures.length === 0 ? <p class="sub">The clock has closed nothing in the last 90 days.</p>
+      : (
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Application</th><th>Posting</th><th>Was</th><th>Deadline</th><th>Closed</th><th>Holder</th><th>Candidate email</th><th>Now</th></tr></thead>
+            <tbody>
+              {pageClosures.map((c) => (
+                <tr>
+                  <td><a href={'/admin/applications/' + c.applicationId}>{c.name}</a></td>
+                  <td>{c.roleTitle || 'No posting'}<span class="rm">{deptName(c.departmentId)}</span></td>
+                  <td>{c.fromStatus}</td>
+                  <td>{formatDay(c.deadlineOn)}<span class="rm">{c.workingDays} working days</span></td>
+                  <td class="mono">{c.closedOn}</td>
+                  <td>{c.handlerName || <span class="muted">Nobody assigned</span>}</td>
+                  <td>{c.emailSent === true ? <span class="pill good">Sent</span> : <span class="pill bad" title={c.emailError || ''}>Not sent</span>}{c.emailSent !== true && c.emailError && <span class="rm">{c.emailError}</span>}</td>
+                  <td>{c.statusNow === 'rejected' ? 'Closed' : <span class="pill warn">Reopened: {c.statusNow}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+    )}
+
+    {pages > 1 && (
+      <nav class="pager" aria-label="Pages">
+        {page > 1 && <a href={qs({ page: page - 1 })}>Previous</a>}
+        <span>Page {page} of {pages}</span>
+        {page !== pages && <a href={qs({ page: page + 1 })}>Next</a>}
+      </nav>
+    )}
+  </section>
+
+  <section class="block">
+    <h2>Priority by posting</h2>
+    <p class="sub">A posting's priority sets the window for every open application to it. Normal unless the owner records otherwise, with a reason.</p>
+    {!postings.read ? <p class="sub">The postings could not be read ({postings.reason || 'unknown reason'}).</p> : postingRows.length === 0 ? <p class="sub">No open posting and no open application.</p> : (
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Posting</th><th>Position</th><th>Open applications</th><th>Priority</th><th>Window</th>{isOwner && <th>Change</th>}</tr></thead>
+          <tbody>
+            {postingRows.map((p) => (
+              <tr>
+                <td>{p.title}<span class="rm">{deptName(p.departmentId)}{p.isOpen ? '' : ' \u00b7 closed to new applications'}</span></td>
+                <td>{p.bandText}</td>
+                <td class="mono">{p.openApplications}</td>
+                <td>{p.priorityText}{p.setNote && <span class="rm">{p.setNote}</span>}</td>
+                <td>{p.window}</td>
+                {isOwner && (
+                  <td>
+                    <details>
+                      <summary>Change</summary>
+                      <form method="post" class="mini">
+                        <input type="hidden" name="action" value="priority" />
+                        <input type="hidden" name="role_id" value={p.roleId} />
+                        <label>Priority
+                          <select name="priority">
+                            {PRIORITY_INFO.map((x) => <option value={x.priority} selected={x.priority === p.priority}>{x.label}</option>)}
+                          </select>
+                        </label>
+                        <label>Reason<input type="text" name="reason" minlength="5" maxlength="500" required /></label>
+                        <button type="submit">Save</button>
+                      </form>
+                    </details>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+
+  <section class="block">
+    <h2>Closed for time, by department</h2>
+    <p class="sub">Last 90 days. A closure is recorded against the person who held the application, and it is a fact for review, never a sanction by itself: a hiring can be held up by things outside anybody's control.</p>
+    {byDept.length === 0 ? <p class="sub">None.</p> : (
+      <ul class="counts">{byDept.map(([name, n]) => <li><span>{name}</span><span class="mono">{n}</span></li>)}</ul>
+    )}
+    {isOwner && byHolder.length > 0 && (
+      <>
+        <h3>By the person who held it (owner only)</h3>
+        <ul class="counts">{byHolder.map(([name, n]) => <li><span>{name}</span><span class="mono">{n}</span></li>)}</ul>
+      </>
+    )}
+  </section>
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 6px; }
+  h3 { font-size: 13.5px; color: var(--o-hi); margin: 12px 0 6px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 85ch; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft, var(--o-bg2)); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin: 0 0 14px; }
+  .tile { background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+  .tv { font-size: 20px; font-weight: 700; color: var(--o-hi); font-family: var(--o-font-mono); }
+  .tl { font-size: 11.5px; color: var(--o-soft); line-height: 1.35; }
+  .block { margin: 0 0 20px; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  .mono { font-family: var(--o-font-mono); }
+  .muted { color: var(--o-low); }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.good { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .settings { display: grid; gap: 10px; background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; }
+  .switch { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; color: var(--o-hi); }
+  .field { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); max-width: 60ch; }
+  .field small { font-size: 11.5px; color: var(--o-low); line-height: 1.45; }
+  input, select { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  .days { width: 5.5em; }
+  button { justify-self: start; background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 10px; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  details summary { cursor: pointer; font-size: 12px; color: var(--o-accent); }
+  .mini { display: grid; gap: 6px; margin: 8px 0 0; min-width: 220px; }
+  .mini label { display: grid; gap: 3px; font-size: 11.5px; color: var(--o-soft); }
+  .pager { display: flex; gap: 14px; align-items: center; justify-content: center; font-size: 13px; color: var(--o-mid); margin: 12px 0 0; }
+  .counts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-width: 520px; }
+  .counts li { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--o-hi); border-bottom: 1px solid var(--o-stroke); padding: 4px 0; }
+</style>
+</AdminLayout>

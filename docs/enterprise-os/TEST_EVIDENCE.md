@@ -284,3 +284,22 @@ Three changes the owner asked for on 2026-12-26. All three change effective acce
 | Build | Complete. |
 | Not verified | A signed-in HR lead giving the desk, or a signed-in Operations coordinator recording a line, on the live site: nobody holds either role until the owner presses Create module tables and gives them on `/admin/users`. A graduate's gates opening needs their conversion applied on `/admin/hr/promotions`. Anonymous requests are checked live after deploy. |
 
+## Hiring decision deadlines (Directive XX, XX-H)
+
+No change to access: the page opens on `applications.view`, the gate of every other recruitment page, and every change on it needs `settings.edit`, which only the owner holds. The clock ships switched off.
+
+| Check | Result |
+|---|---|
+| `src/lib/recruitment/hiring-deadline-rule.test.ts` | 30 tests pass. Level bands and the policy table (15 up to mid level, 28 for C level at Normal; a higher priority never waits longer); working days skip weekends and holidays, and a calendar with no working day in reach gives no deadline rather than a wrong one; the clock counts from the later of the submission and the owner's day; the closing decision in order (unknown, not open, reopened, untimed, not due, switched off, close), with the deadline day itself not yet due; candidate text escaped and saying the closure is not an assessment. |
+| `src/lib/recruitment/hiring-deadlines.test.ts` | 38 tests pass. Settings read, saved with a version and audited; a missing table reads as not set up, a failed read as unknown. Holidays with and without the optional-holiday column. The sweep: off, it counts and writes nothing; on, one statement re-checks status, settings version, extension, priority and level, then writes the thread note, the tracker step, the email (its outcome stored), the push and the audit row; a race closes nothing; unreadable settings or holidays, or an incomplete read, close nothing; a reopened application is left alone; at most 40 a run, oldest first. Owner changes refused for anyone else. The application page's line, including a failed read, which says so instead of showing nothing. Wiring: page gate order, nav, setup module, cron schedule, cron secret first. |
+| Mutations | 14 changes to the guards, each run against both test files: removing the reopened check, treating the deadline day as due, ignoring an unread holiday calendar, checking the switch before the due date, dropping the count-from day, dropping the status, settings-version or earlier-closure guard from the close statement, closing on an incomplete read, not reporting an unreadable calendar, ignoring the 40-a-run limit, removing the owner check from the page's POST, and two ways of hiding a failed read on the application page. Every one fails the tests. Files restored byte for byte (hashes compared). |
+| `src/lib/admin-nav-groups.test.ts` | The new nav entry is the eighth added since the freeze, behind the `applications` section; each built-in role sees exactly one more link if it already saw the recruitment pages, and no top-level row is added. |
+| `src/lib/observability-health.test.ts` | The new cron is in `CONFIGURED_CRONS`, matching `vercel.json`. |
+| Astro check | 79 errors in the same 13 files as on `main`, none in the pages this change touches. |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 333 files, 7,267 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A real closure on the live site: the clock is off until the owner switches it on, and nothing here read or wrote the database. |

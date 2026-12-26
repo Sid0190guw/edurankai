@@ -5,7 +5,11 @@ from the files instead of from memory. Update them in the same pull request as t
 
 | File | What it records |
 |---|---|
-| [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md) | Each phase of the directive, its state and the evidence for it. |
+| [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) | Read first: the directives, where each is kept, the rules every change follows and the reading order. |
+| [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md) | Each phase of the directive, its state and the evidence for it. Directive XX calls this file IMPLEMENTATION_STATUS.md. |
+| [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) | Directive XX requirement by requirement: state, files and next action or blocker. |
+| [ARCHITECTURAL_DECISIONS.md](ARCHITECTURAL_DECISIONS.md) | Decisions taken where the directives left room, why, and what would change them. |
+| [20_MEET_CALENDAR_FORMS.md](20_MEET_CALENDAR_FORMS.md) | The text of Directive XX, with requirement ids added. |
 | [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) | Every requirement of the recruitment specification, its state and its test. |
 | [CURRENT_SYSTEM_AUDIT.md](CURRENT_SYSTEM_AUDIT.md) | How the audit was done and where its public summary is. |
 | [ROLE_CAPABILITY_MATRIX.md](ROLE_CAPABILITY_MATRIX.md) | Where the role, skill, duty and feature catalogue lives and the rules it follows. |

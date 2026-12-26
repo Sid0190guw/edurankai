@@ -21,6 +21,7 @@ whether its results are stored. "Tools" is `/admin/hr/operating-tools`, which co
 | Plan A, B and C | Book 2 p. 24 | `accountability.ts` `activePlan` | Tools | No |
 | Funnel, cohorts and waiting times | Book 1 pp. 43-46 | `hiring-analytics.ts` | Tools | No |
 | Access request for a duty's feature | HRMS directive | `catalogue.ts` `accessDiff` | `/admin/hr/operating-model` | No |
+| A hiring decided within its window, or closed automatically | Owner, 2026-12-26 (Directive XX, XX-H) | `src/lib/recruitment/hiring-deadline-rule.ts` `deadlineFor`, `decideClosing`; `hiring-deadlines.ts` `runHiringDeadlineSweep` | `/admin/recruitment/deadlines`, the application page, a daily run | Yes: settings, priorities, extra days, closures |
 
 All engines are under `src/lib/hrms/`. Every worked figure in the books is asserted in
 `src/lib/hrms/hrms.test.ts`, and every tool is exercised through its form in `workbench.test.ts`.

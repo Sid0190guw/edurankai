@@ -1,0 +1,43 @@
+# Master specification
+
+The index a new session reads first, so that nothing depends on memory.
+
+## Reading order for every session (XX-40)
+
+1. This file.
+2. [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md), which is the directive's
+   IMPLEMENTATION_STATUS.md.
+3. [SESSION_HANDOVER.md](SESSION_HANDOVER.md): where the last session stopped and the exact next action.
+4. [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) and the original directive for the work in
+   hand.
+5. [ARCHITECTURAL_DECISIONS.md](ARCHITECTURAL_DECISIONS.md) before changing anything those decisions cover.
+
+Before a session ends: update the traceability, the decisions, the files changed, the test results, the
+open defects, the deployment state and the next action.
+
+## The directives
+
+| Directive | Subject | Where the text is |
+|---|---|---|
+| I to XIX | The Enterprise Operating System: organisation, authorisation, workflow, HRMS, recruitment, compensation, accountability, integration, security and the rest | The owner's private directive folder, with the implementation register that traces them (it names open defects, so it is not in this public repository). Phase states: [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md). |
+| XX | Meet, Calendar, Forms, and completing everything before it | [20_MEET_CALENDAR_FORMS.md](20_MEET_CALENDAR_FORMS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
+
+All twenty are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
+notification system. Nothing is rebuilt beside something that exists.
+
+## Rules every change follows
+
+- Organisation, authorisation and workflow stay independent layers. A change to effective access stops for
+  the owner's approval, reported with current and proposed behaviour, who is affected and the business
+  impact (AD-1).
+- Permissions are enforced on the server for every action, whatever a screen shows.
+- No schema change on a request in production; tables come from **Create module tables** (AD-2).
+- Nobody working on the code reads the production database. A task that needs production data hands the
+  owner the query to run.
+- Automated detection and scoring advise; a person decides. Automatic employment, pay, disciplinary or
+  surveillance actions stay off until the owner approves them.
+- Individual health data is never shown to an administrator; oversight is aggregate only.
+- User-facing copy names no competitor or other real company, uses no emoji, and claims nothing that is
+  not true (EduRankAI is the technology platform; accredited partners award credentials).
+- Reported success is not the same as an observable result: a change is verified on the deployed site
+  before it is called done.

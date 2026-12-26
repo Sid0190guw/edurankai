@@ -9,8 +9,9 @@
 // IS. So this file freezes every entry's id, href and section exactly as they stood on main before
 // the regroup, and allows exactly two kinds of difference:
 //
-//   - seven ADDED entries, for live pages that no menu reached (the seventh, the HR internship
-//     specialisations page, arrived on main with #67);
+//   - eight ADDED entries: seven for live pages that no menu reached (the seventh, the HR internship
+//     specialisations page, arrived on main with #67), and the hiring deadlines page, new with the
+//     hiring clock, behind the same door as the other recruitment pages;
 //   - the duplicate 'visvambhara-access' entry collapsed to one (both copies were identical).
 //
 // Labels may change (they are what a person reads, and several were ambiguous out of context), and
@@ -286,7 +287,7 @@ const FROZEN: [string, string, string][] = [
   ['diagnostics', '/admin/diagnostics', 'settings'],
 ];
 
-/** The entries this change adds, and nothing else. Each is a live page that no menu reached. */
+/** The entries added since the freeze, and nothing else. Each is a live page that no menu reached. */
 const ADDED: [string, string, string][] = [
   ['hr-reconciliation', '/admin/hr/reconciliation', 'hr'],
   ['hr-internships', '/admin/hr/internships', 'hr'],
@@ -295,6 +296,7 @@ const ADDED: [string, string, string][] = [
   ['hr-expense-claims', '/admin/hr/payroll/claims', 'payroll'],
   ['setup', '/admin/setup', 'settings'],
   ['recruitment-specialisations', '/admin/recruitment/specialisations', 'applications'],
+  ['recruitment-deadlines', '/admin/recruitment/deadlines', 'applications'],
 ];
 
 /** The built-in roles, in the order permissions.ts lists their default sections. */
@@ -309,7 +311,7 @@ const LINKS_BEFORE: Record<string, number> = {
   hr_staff: 3, applicant: 3, partner: 3, teacher: 3, technical_moderator: 3,
 };
 const LINKS_AFTER: Record<string, number> = {
-  super_admin: 237, hr: 129, recruiter: 43, reviewer: 30, department_head: 34, marketing: 12, editor: 27,
+  super_admin: 238, hr: 130, recruiter: 44, reviewer: 31, department_head: 35, marketing: 12, editor: 27,
   hr_staff: 3, applicant: 3, partner: 3, teacher: 3, technical_moderator: 3,
 };
 /** Top-level rows after the regroup (main had 97 / 44 / 26 / 14 / 20 / 11 / 18 for the first seven). */
@@ -345,7 +347,7 @@ describe('the catalogue moved, and nothing in it changed', () => {
     expect(changed).toEqual([]);
   });
 
-  it('the only new entries are the seven added on purpose, with the sections their doors ask for', () => {
+  it('the only new entries are the eight added on purpose, with the sections their doors ask for', () => {
     const frozenIds = new Set(FROZEN.map((r) => r[0]));
     const extra = flat.filter((i) => !frozenIds.has(i.id)).map((i) => [i.id, i.href, i.section]);
     expect(extra.sort()).toEqual([...ADDED].sort());

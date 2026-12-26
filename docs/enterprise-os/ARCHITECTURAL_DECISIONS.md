@@ -1,0 +1,74 @@
+# Architectural decisions
+
+Each decision, why it was taken, and what would change it. Newest last. A decision that changes access
+was approved by the owner first (AD-1).
+
+## AD-1. Organisation, authorisation and workflow stay three independent layers
+
+Who reports to whom, what a person may do, and how a request moves are decided in separate places
+(`src/lib/org-graph.ts`, `src/lib/auth/permissions.ts`, `src/lib/workflow.ts`). A change to effective
+access, tightening or broadening, stops for the owner's approval with current behaviour, proposed
+behaviour, who is affected and the business impact.
+
+## AD-2. No schema change on a request in production
+
+Tables are created by **Create module tables** on `/admin/setup` (the list in
+`src/lib/bootstrap-modules.ts`) or by a file the owner pastes into the SQL editor. Every reader handles a
+table that is not there yet and says so, rather than showing an empty list as if it were real.
+
+## AD-3. Hiring decision deadlines (XX-H)
+
+The owner's rule: a hiring up to mid level is completed within 15 working days, above it within at most
+28 days, depending on the position's place in that order and on priority, or it is rejected
+automatically. Where the instruction left room:
+
+- **Completed means an outcome.** An offer, a hire, a rejection or a withdrawal stops the clock. Moving
+  between review, task and interview does not.
+- **28 means working days.** Reading it as calendar days would close a C-level hiring after about 20
+  working days. Closing too early cannot be undone; closing late can be corrected.
+- **The order of positions.** Up to mid level (Apprentice, Intern, Junior, Mid) 15, Senior 20, Lead 24,
+  C level 28 working days for a Normal posting. The owner set 15 and 28; 20 and 24 are proposals.
+- **Priority.** Per posting: Normal (the windows above), High (10, 15, 18, 21) and Urgent (7, 10, 12,
+  14). Proposals, editable by the owner on `/admin/recruitment/deadlines`. A higher priority never waits
+  longer than a lower one.
+- **Working days** are Monday to Friday, less organisation-wide holidays that are not optional.
+- **When the clock starts.** The later of the submission (or the fee payment, when that came later) and
+  the day the owner tells the clock to count from. An application already waiting when the clock is
+  switched on gets its whole window from that day, so nobody is closed for time that passed before the
+  rule existed.
+- **Switched off until the owner turns it on.** Automatic rejection is an employment decision taken by
+  software, which the directive allows only behind its approval safeguards. Until the owner switches it
+  on, the clock closes nothing and the page shows what it would close.
+- **Only the owner changes it.** The switch, the windows, a posting's priority and an application's extra
+  days (up to 30, with a reason) need `settings.edit`. Letting HR set priorities or extend deadlines would
+  be an access change for the owner to approve first.
+- **Fail safe.** Nothing closes when the settings, the holiday calendar or the position's level cannot be
+  read, or when the clock's own tables cannot be joined.
+- **One statement closes an application,** and it asks again, at the moment of writing, everything the
+  decision rested on: the status it was read in, the settings version, the extension, the priority and
+  the level. Anything that changed is left for the next run.
+- **Not a judgement.** The candidate is told in their thread and by email that the application closed
+  because no decision was recorded in time, not because of anything in it, and that they may reply. The
+  person who held it is recorded with the closure and reported to the owner, never sanctioned by it.
+- **A reopened application is left alone.** If a person reopens an application the clock closed, the
+  clock does not close it again.
+- **At most 40 closures a run,** oldest deadline first, so the emails stay inside what the mail server
+  accepts. The rest close on the following runs, and the run reports how many are left.
+
+What would change it: the owner confirming or changing the proposed numbers (on the page, no code
+change), or deciding that HR may set priorities or grant extensions (an access change).
+
+## AD-4. Conferencing media infrastructure: not chosen yet
+
+Today's meetings connect every participant to every other directly, with signalling over Postgres and a
+public STUN server. That is enough for small calls and nothing more: there is no TURN relay for networks
+that block direct connections, and no selective forwarding server for group calls, webinars or server-side
+recording. Choosing one is a spending decision (servers, bandwidth, TURN traffic, storage) that the
+directive reserves for the owner (XX-36). Until it is taken, conferencing work stays on what does not
+depend on it: scheduling, calendar entries, attendance records and governance.
+
+## AD-5. Forms build on the existing form builder, not on the talent tables
+
+`/admin/forms`, `/f/[slug]` and `src/lib/forms/` are extended for Directive XX's forms platform. The
+`tos_form_*` tables belong to one of the two talent systems the owner has not yet chosen between, and are
+not built on.

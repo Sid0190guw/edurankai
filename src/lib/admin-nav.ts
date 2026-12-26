@@ -281,6 +281,10 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // page (can(applications.view) to read; Apply asks roles.edit again on the server).
       { id: 'recruitment-specialisations', label: 'HR internship specialisations', href: '/admin/recruitment/specialisations', icon: 'grid', section: 'applications' },
       { id: 'recruitment-coverage', label: 'Role coverage', href: '/admin/recruitment/coverage', icon: 'chart', section: 'applications' },
+      // THE HIRING CLOCK (src/lib/recruitment/hiring-deadlines.ts): every open application's deadline under
+      // the owner's rule, and what the clock has closed. Same door as the pages above (can(applications.view)
+      // to read); every change on it asks settings.edit, the owner, on the server.
+      { id: 'recruitment-deadlines', label: 'Hiring deadlines', href: '/admin/recruitment/deadlines', icon: 'calendar', section: 'applications' },
       // NEWLY MAPPED, one of a batch of four /admin/hr/* pages. middleware.ts already gates /admin/hr/*
       // on 'hr', so an HR account could open it by typing the URL while the sidebar pretended it did
       // not exist. Mapping it to 'hr' makes the menu tell the truth.
