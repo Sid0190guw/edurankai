@@ -24,8 +24,9 @@ import { resolveIsIntern, needsConversionSignal, type InternSignals } from '@/li
 import { readConversion } from '@/lib/auth/intern-conversion';
 import {
   DESK_ROLE, PERSON_ROLE, RECHECK_REASON, decideDeskGrant, recheckVerdict, recordIsOpen,
-  type DeskGrantOutcome, type DeskGrantResult, type DeskRecheckVerdict, type GrantRecordState,
+  type DeskGrantOutcome, type DeskGrantResult, type DeskRecheckVerdict, type GrantRecordState, type DeskGrantSource,
 } from '@/lib/workforce/desk-role-rule';
+import { ACCESS_SURFACE, LEAD_SOURCE, inLeadGrantScope } from '@/lib/workforce/desk-access-rule';
 
 // Declared first: `const` is not hoisted.
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
@@ -42,7 +43,7 @@ const uuidOrNull = (v: unknown): string | null => {
  * Is this the database saying it is not set up for grants yet, rather than that something broke?
  * 42P01: the grant table does not exist. 22P02 naming user_role: the hr_staff label does not exist.
  */
-function notInstalled(e: any): boolean {
+export function notInstalled(e: any): boolean {
   const code = codeOf(e);
   return code === '42P01' || (code === '22P02' && /user_role/i.test(reasonOf(e)));
 }
@@ -64,6 +65,13 @@ export const DESK_GRANT_DDL: readonly string[] = Object.freeze([
      ON hr_desk_role_grants (employee_id) WHERE revoked_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS hr_desk_role_grants_open_user
      ON hr_desk_role_grants (user_id) WHERE revoked_at IS NULL`,
+  // WHERE A GRANT CAME FROM, and the lead's own words for it (/portal/hr/access, 2026-12-26). Additive
+  // and defaulted, so every row written before reads as the automatic grant it was. revoke_surface
+  // says which screen ended a grant, so a take-back on the desk is not undone by the next onboarding
+  // completion (desk-role-rule.ts 'taken-back-on-desk').
+  `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS grant_source text NOT NULL DEFAULT 'onboarding'`,
+  `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS grant_reason text`,
+  `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS revoke_surface text`,
 ]);
 
 let _schema: Promise<void> | null = null;
@@ -90,32 +98,39 @@ export function ensureDeskGrantSchema(): Promise<void> {
 // Reads. Each answers null (or 'unreadable') when the database did not, and never throws.
 // ---------------------------------------------------------------------------------------------
 
-interface RecordRead {
+export interface RecordRead {
   found: boolean | null;
   open: boolean | null;
   userId: string | null;
   employmentType: string | null;
   designation: string | null;
+  /** hr_employees.department_id, as text. */
+  departmentId: string | null;
+  fullName: string | null;
 }
 
-async function readRecord(employeeId: string): Promise<RecordRead> {
+export async function readRecord(employeeId: string): Promise<RecordRead> {
+  const none: RecordRead = { found: null, open: null, userId: null, employmentType: null, designation: null, departmentId: null, fullName: null };
   try {
     const r = rowsOf(await db.execute(sql`
-      SELECT is_active, employment_status, user_id::text AS user_id, employment_type, designation
+      SELECT is_active, employment_status, user_id::text AS user_id, employment_type, designation,
+             department_id::text AS department_id, full_name
         FROM hr_employees
        WHERE id = ${employeeId}::uuid
        LIMIT 1`))[0];
-    if (!r) return { found: false, open: false, userId: null, employmentType: null, designation: null };
+    if (!r) return { ...none, found: false, open: false };
     return {
       found: true,
       open: recordIsOpen(r.is_active, r.employment_status),
       userId: uuidOrNull(r.user_id),
       employmentType: r.employment_type ? String(r.employment_type) : null,
       designation: r.designation ? String(r.designation) : null,
+      departmentId: r.department_id ? String(r.department_id) : null,
+      fullName: r.full_name ? String(r.full_name) : null,
     };
   } catch (e: any) {
     logFail('record', e);
-    return { found: null, open: null, userId: null, employmentType: null, designation: null };
+    return none;
   }
 }
 
@@ -125,7 +140,7 @@ async function readRecord(employeeId: string): Promise<RecordRead> {
  * answers it, from the record's own text; any other failure is no answer at all, because this read
  * decides whether access is GIVEN.
  */
-async function readIsIntern(employeeId: string, rec: RecordRead): Promise<boolean | null> {
+export async function readIsIntern(employeeId: string, rec: RecordRead): Promise<boolean | null> {
   const own = { employmentType: rec.employmentType, designation: rec.designation };
   try {
     const sig = rowsOf(await db.execute(sql`
@@ -164,14 +179,14 @@ async function readInHrDepartment(employeeId: string): Promise<boolean | null> {
   }
 }
 
-interface AccountRead {
+export interface AccountRead {
   /** False: the record names an account id that has no account behind it. */
   exists: boolean | null;
   role: string | null;
   active: boolean | null;
 }
 
-async function readAccount(userId: string): Promise<AccountRead> {
+export async function readAccount(userId: string): Promise<AccountRead> {
   try {
     const r = rowsOf(await db.execute(sql`
       SELECT role::text AS role, is_active FROM users WHERE id = ${userId}::uuid LIMIT 1`))[0];
@@ -183,14 +198,34 @@ async function readAccount(userId: string): Promise<AccountRead> {
   }
 }
 
-async function readGrantRecord(userId: string): Promise<GrantRecordState> {
+export async function readGrantRecord(userId: string): Promise<GrantRecordState> {
+  const isTrue = (v: any) => v === true || v === 't';
   try {
     const r = rowsOf(await db.execute(sql`
       SELECT EXISTS (
-        SELECT 1 FROM hr_desk_role_grants WHERE user_id = ${userId}::uuid AND revoked_at IS NULL
-      ) AS open`))[0];
-    return r && (r.open === true || r.open === 't') ? 'open' : 'none';
+               SELECT 1 FROM hr_desk_role_grants WHERE user_id = ${userId}::uuid AND revoked_at IS NULL
+             ) AS open,
+             (SELECT g.revoke_surface FROM hr_desk_role_grants g
+               WHERE g.user_id = ${userId}::uuid
+               ORDER BY g.granted_at DESC LIMIT 1) AS last_revoke_surface`))[0];
+    if (r && isTrue(r.open)) return 'open';
+    return r && String(r.last_revoke_surface || '') === ACCESS_SURFACE ? 'taken-back-on-desk' : 'none';
   } catch (e: any) {
+    // A register made before revoke_surface existed: asked the way it always was. Nothing on it can
+    // have been taken back on the desk, which did not exist yet.
+    if (codeOf(e) === '42703') {
+      try {
+        const r = rowsOf(await db.execute(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM hr_desk_role_grants WHERE user_id = ${userId}::uuid AND revoked_at IS NULL
+          ) AS open`))[0];
+        return r && isTrue(r.open) ? 'open' : 'none';
+      } catch (e2: any) {
+        if (notInstalled(e2)) return 'not-installed';
+        logFail('grant register', e2);
+        return 'unreadable';
+      }
+    }
     if (notInstalled(e)) return 'not-installed';
     logFail('grant register', e);
     return 'unreadable';
@@ -378,12 +413,26 @@ export async function recheckDeskGrant(employeeIdRaw: string, opts: {
   if (!employeeId) return out;
   const actor = uuidOrNull(opts.actorUserId);
   const surface = opts.surface ? String(opts.surface) : null;
+  // WHICH KIND OF GRANT IS OPEN decides the department it is kept in (desk-role-rule.ts DeskGrantSource).
+  // A register made before grant_source existed holds only automatic grants, so 42703 reads as those.
+  let source: DeskGrantSource = 'onboarding';
+  const openRead = async (withSource: boolean) => rowsOf(await db.execute(withSource
+    ? sql`SELECT grant_source FROM hr_desk_role_grants
+           WHERE employee_id = ${employeeId}::uuid AND revoked_at IS NULL
+           LIMIT 1`
+    : sql`SELECT 1 AS hit FROM hr_desk_role_grants
+           WHERE employee_id = ${employeeId}::uuid AND revoked_at IS NULL
+           LIMIT 1`));
   try {
-    const open = rowsOf(await db.execute(sql`
-      SELECT 1 AS hit FROM hr_desk_role_grants
-       WHERE employee_id = ${employeeId}::uuid AND revoked_at IS NULL
-       LIMIT 1`));
+    let open: any[];
+    try {
+      open = await openRead(true);
+    } catch (e: any) {
+      if (codeOf(e) !== '42703') throw e;
+      open = await openRead(false);
+    }
     if (!open.length) return out;
+    if (String(open[0]?.grant_source || '') === LEAD_SOURCE) source = 'lead';
   } catch (e: any) {
     if (notInstalled(e)) return { ...out, installed: false };
     logFail('recheck read', e);
@@ -398,9 +447,14 @@ export async function recheckDeskGrant(employeeIdRaw: string, opts: {
     reason = opts.reason ? String(opts.reason) : RECHECK_REASON['record-closed'];
   } else {
     const rec = await readRecord(employeeId);
-    const inHr = rec.found && rec.open ? await readInHrDepartment(employeeId) : null;
+    // A lead's grant is kept by the record's own department (People & Talent or the Founder's &
+    // Executive Office), the test it was given on; an automatic one by the workbench's People & Talent
+    // rule, as before.
+    const inHr = rec.found && rec.open
+      ? (source === 'lead' ? inLeadGrantScope(rec.departmentId) : await readInHrDepartment(employeeId))
+      : null;
     const isIntern = rec.found && rec.open && inHr ? await readIsIntern(employeeId, rec) : null;
-    verdict = recheckVerdict({ recordFound: rec.found, recordOpen: rec.open, inHrDepartment: inHr, isIntern });
+    verdict = recheckVerdict({ recordFound: rec.found, recordOpen: rec.open, inHrDepartment: inHr, isIntern, source });
     if (verdict === 'keeps' || verdict === 'unknown') return { ...out, verdict };
     reason = (opts.reason ? String(opts.reason) + ': ' : '') + RECHECK_REASON[verdict];
   }

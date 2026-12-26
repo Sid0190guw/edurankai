@@ -51,6 +51,9 @@ describe('decideDeskGrant', () => {
 
   it('does not undo a person who took the role back by hand', () => {
     expect(decideDeskGrant(qualifies({ grantRecord: 'open' }))).toBe('taken-back');
+    // A desk the HR lead took back on /portal/hr/access is a person's decision too: onboarding
+    // completing again does not give it back.
+    expect(decideDeskGrant(qualifies({ grantRecord: 'taken-back-on-desk' }))).toBe('taken-back');
   });
 
   it('needs a linked, switched-on account', () => {
@@ -129,6 +132,10 @@ describe('recheckVerdict', () => {
     expect(recheckVerdict({ ...open, recordFound: false })).toBe('record-removed');
     expect(recheckVerdict({ ...open, recordOpen: false })).toBe('record-closed');
     expect(recheckVerdict({ ...open, inHrDepartment: false })).toBe('left-hr');
+    // A lead's grant is kept in its own two departments, and says so when it leaves them.
+    expect(recheckVerdict({ ...open, inHrDepartment: false, source: 'lead' })).toBe('left-scope');
+    expect(recheckVerdict({ ...open, inHrDepartment: false, source: 'onboarding' })).toBe('left-hr');
+    expect(recheckVerdict({ ...open, source: 'lead' })).toBe('keeps');
     expect(recheckVerdict({ ...open, isIntern: true })).toBe('internship');
   });
 

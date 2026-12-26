@@ -679,11 +679,12 @@ export async function approverRole(
     // byte so the history stays readable and payWithdrawal's old narrowing means the same thing.
     // Reading user.role here decides only what the record is CALLED — never who may act.
     // A role granted this capability later gets its own label, so the record says who actually
-    // decided. hr_staff holds leave.approve (never payouts.approve), so this label only ever appears on
-    // leave rows. The label decides nothing; payWithdrawal asks payouts.pay, not this string.
+    // decided. hr_staff and hr_lead hold leave.approve (never payouts.approve), so these labels only
+    // ever appear on leave rows. The label decides nothing; payWithdrawal asks payouts.pay, not this string.
     const r = String(user.role || '').trim().toLowerCase();
     if (r === 'super_admin') return 'super_admin';
     if (r === 'hr_staff') return 'hr_staff';
+    if (r === 'hr_lead') return 'hr_lead';
     return 'hr_head';
   }
 

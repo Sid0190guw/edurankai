@@ -963,7 +963,17 @@ export type Permission =
   // every output, stored with every record, and is not a property of the key.
   | 'horizon.interpretation.view'
   | 'horizon.interpretation.compute'
-  | 'horizon.interpretation.trace';
+  | 'horizon.interpretation.trace'
+  // ---------------------------------------------------------------------------------------------
+  // GIVING THE HR DESK, FROM THE PORTAL (the owner's decision of 2026-12-26). The lead of Talent
+  // Acquisition gives and takes back the HR desk (`hr_staff`, and nothing else) for open, non-intern
+  // records in People & Talent and the Founder's & Executive Office, never their own, with a written
+  // reason recorded in the same statement as the change: src/lib/workforce/desk-access-rule.ts.
+  //
+  // A BOUNDED EXCEPTION TO SPEC 35, made by the owner. Access administration otherwise stays with
+  // super_admin (users.edit, access.manage). This key changes one role, for two departments, and
+  // never gives itself: `hr_lead` is set only on /admin/users.
+  | 'hr_desk.grant';
 
 // Exported so a read-only console can SHOW the matrix instead of a second, hand-typed copy of it
 // drifting away from the real one (/admin/access-preview). Nothing outside this file may decide
@@ -1288,7 +1298,11 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
     // HORIZON PROFESSIONAL INTERPRETATION. No prior population to preserve — the surface did not
     // exist. Granted to the narrowest defensible holders: the two accounts that already read every
     // employee record one at a time. The trace key stops here and goes no further.
-    'horizon.interpretation.view', 'horizon.interpretation.compute', 'horizon.interpretation.trace'
+    'horizon.interpretation.view', 'horizon.interpretation.compute', 'horizon.interpretation.trace',
+    // The portal's HR desk access page (/portal/hr/access), so the founder can see and use the screen
+    // the lead uses. The founder already changes any role on /admin/users; this adds nothing they
+    // could not already do there.
+    'hr_desk.grant',
   ],
   hr: [
     'admin.access',
@@ -1582,6 +1596,13 @@ export const PERMS_BY_ROLE: Record<User['role'], Permission[]> = {
   //
   // Nobody holds this role until the owner runs db/hr-staff-role.sql and assigns it on /admin/users.
   hr_staff: ['employee.manage', 'leave.approve', 'roles.edit', 'offers.edit'],
+  // THE HR LEAD ON THE PORTAL (the owner's decision of 2026-12-26: the lead of Talent Acquisition).
+  // Everything the HR desk role holds, plus hr_desk.grant: giving and taking back the HR desk for
+  // other people in People & Talent and the Founder's & Executive Office, from /portal/hr/access.
+  // Still no admin.access, no users.edit and no access.manage: the console, every other role and the
+  // power to make another lead stay with the owner. Given only by the owner on /admin/users, after
+  // "Create module tables" adds the label (src/lib/auth/role-labels.ts).
+  hr_lead: ['employee.manage', 'leave.approve', 'roles.edit', 'offers.edit', 'hr_desk.grant'],
 };
 
 export function can(user: User | null, perm: Permission): boolean {
@@ -1611,7 +1632,8 @@ export const ROLE_LABELS: Record<User['role'], string> = {
   partner: 'AquinTutor Partner',
   teacher: 'AquinTutor Teacher',
   technical_moderator: 'AquinTutor Moderator',
-  hr_staff: 'HR staff (portal desk, no admin console)'
+  hr_staff: 'HR staff (portal desk, no admin console)',
+  hr_lead: 'HR lead (portal desk, gives the HR desk, no admin console)'
 };
 
 // Roles that need a department assignment
@@ -1671,6 +1693,8 @@ const ROLE_SECTIONS: Record<string, string[]> = {
   // entry here reads as "no section filtering" to defaultSectionKeysForRole(). hr_staff never reaches
   // the console (no admin.access), and this makes the sidebar answer agree with the door.
   hr_staff: [],
+  // The HR lead works from the portal as hr_staff does, and is offered no console section either.
+  hr_lead: [],
   hr: [
     'dashboard', 'applications', 'offers', 'messages', 'dms', 'discussion',
     'hr', 'employees', 'leave', 'attendance', 'payroll', 'payouts', 'training', 'finance',

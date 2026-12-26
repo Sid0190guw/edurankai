@@ -19,11 +19,13 @@ describe('isPortalPerson', () => {
     expect(isPortalPerson('applicant')).toBe(true);
     expect(isPortalPerson('hr_staff')).toBe(true);
     expect(isPortalPerson(' HR_STAFF ')).toBe(true);
+    // The HR lead works from the same portal desk (src/lib/workforce/landing.ts PORTAL_WORKSPACE_ROLES).
+    expect(isPortalPerson('hr_lead')).toBe(true);
   });
 
   it('is false for every other role, and for no role', () => {
     for (const role of Object.keys(PERMS_BY_ROLE)) {
-      if (role === 'applicant' || role === 'hr_staff') continue;
+      if (['applicant', 'hr_staff', 'hr_lead'].includes(role)) continue;
       expect(isPortalPerson(role), role).toBe(false);
     }
     expect(isPortalPerson('')).toBe(false);

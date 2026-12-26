@@ -1,0 +1,211 @@
+---
+// /portal/hr/access — WHO HOLDS THE HR DESK, AND GIVING IT OR TAKING IT BACK, FOR THE HR LEAD.
+//
+// The owner's decision of 2026-12-26: the lead of Talent Acquisition gives HR desk access to other HR
+// people and to the executive office from the portal, without the admin console. The rule is in
+// src/lib/workforce/desk-access-rule.ts; the reads and the two writes are in
+// src/lib/workforce/desk-access.ts.
+//
+// THE GATE, every request, before any read or POST: requireDeskAccess() runs the HR desk's own gate
+// (employee.manage; the reader's own record open and not an internship) and then hr_desk.grant, which
+// only the HR lead and the founder hold. Each of the two actions runs that gate again inside the
+// library, so this page cannot change anything its reader may not.
+//
+// WHAT IS SHOWN: names, titles, departments, how each person came to hold the desk, and the reason a
+// lead gave. Never an email address and nothing else from anybody's record.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import {
+  requireDeskAccess, readDeskHolders, readGrantCandidates, giveDeskRole, takeBackDeskRole, crossSitePost,
+  ACCESS_LIST_LIMIT, type AccessRead, type DeskHolder, type GrantCandidate,
+} from '@/lib/workforce/desk-access';
+import { ACCESS_SURFACE, REASON_MIN, REASON_MAX, holderSourceLabel } from '@/lib/workforce/desk-access-rule';
+
+const PAGE = ACCESS_SURFACE;
+const user = Astro.locals.user as any;
+const gate = await requireDeskAccess(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const refusal = gate.ok ? null : { title: gate.title, reason: gate.reason };
+const viewerId = String(user?.id || '');
+const roleName = (r: string) => (r === 'hr_lead' ? 'HR lead' : 'HR staff');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/access] compose', why(e));
+}
+
+let errorMsg = '';
+let successMsg = '';
+if (gate.ok && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    errorMsg = 'That form did not come from this site, so nothing was changed.';
+  } else {
+    let fd: FormData | null = null;
+    try {
+      fd = await Astro.request.formData();
+    } catch (e: any) {
+      console.error('[portal/hr/access] form', why(e));
+      errorMsg = 'The form could not be read, so nothing was changed. Reload and try again.';
+    }
+    if (fd) {
+      const action = String(fd.get('action') || '');
+      const args = { user, employeeId: fd.get('employee_id'), reason: fd.get('reason') };
+      const out = action === 'give'
+        ? await giveDeskRole(args)
+        : action === 'take_back'
+          ? await takeBackDeskRole(args)
+          : { ok: false, message: 'That is not an action this page knows, so nothing was changed.' };
+      if (out.ok) successMsg = out.message;
+      else errorMsg = out.message;
+    }
+  }
+}
+
+// Read after any change, so the lists show what the change did.
+const holders: AccessRead<DeskHolder> = gate.ok
+  ? await readDeskHolders(viewerId)
+  : { ok: true, rows: [], reason: null, installed: true, capped: false };
+const candidates: AccessRead<GrantCandidate> = gate.ok
+  ? await readGrantCandidates(viewerId)
+  : { ok: true, rows: [], reason: null, installed: true, capped: false };
+const installed = holders.installed && candidates.installed;
+const eligible = candidates.rows.filter((c) => !c.isIntern && !c.own);
+const notEligible = candidates.rows.filter((c) => c.isIntern || c.own);
+const noHolders = holders.ok && holders.rows.length === 0;
+const noEligible = candidates.ok && eligible.length === 0;
+---
+<HrDeskFrame title="Desk access" active="access" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted">
+    Who holds the HR desk, and how they came to hold it. You can give the desk to somebody in People &amp; Talent
+    or the Founder's &amp; Executive Office whose record is open and is not an internship, and take back a desk that
+    was given at onboarding or by a lead. Every change needs your reason, is kept with your name, and the owner
+    reads it. Console roles, other leads and your own account are changed only by the owner.
+  </p>
+
+  {errorMsg && <div class="hd-flash err" role="alert" style="margin-top:12px;">{errorMsg}</div>}
+  {successMsg && <div class="hd-flash note" role="status" style="margin-top:12px;">{successMsg}</div>}
+  {!installed && (
+    <div class="hd-flash err" role="alert" style="margin-top:12px;">
+      The database is not set up for this page yet, so nothing can be given or taken back here. The owner presses
+      Create module tables on /admin/setup, and the page works on the next visit.
+    </div>
+  )}
+
+  <p class="hd-sec">Holding the HR desk</p>
+  {!holders.ok && (
+    <div class="hd-flash err" role="alert">
+      The list could not be read, so it shows nobody because it does not know, not because nobody holds the desk:
+      {' '}{holders.reason}. Reload in a minute.
+    </div>
+  )}
+  {noHolders && <div class="hd-card"><p class="hd-muted">Nobody holds the HR desk.</p></div>}
+  {holders.rows.length > 0 && (
+    <div class="hd-card">
+      {holders.rows.map((h) => (
+        <div class="acc-item">
+          <div class="hd-row">
+            <div style="min-width:0;">
+              <span style="font-weight:600;">{h.name}</span>{h.own && <span class="hd-meta"> (you)</span>}
+              <p class="hd-meta" style="margin:2px 0 0;">{h.designation || 'Title not recorded'}{h.departmentName ? ', ' + h.departmentName : ''}</p>
+              <p class="hd-meta" style="margin:2px 0 0;">
+                {holderSourceLabel(h.source)}{h.grantedOn ? ' on ' + h.grantedOn : ''}{h.grantedByName ? ' by ' + h.grantedByName : ''}
+              </p>
+              {h.reason && <p class="hd-meta" style="margin:2px 0 0;">Reason: {h.reason}</p>}
+            </div>
+            <span class="hd-pill">{roleName(h.role)}</span>
+          </div>
+          {h.mayTakeBack && (
+            <details class="acc-act">
+              <summary>Take the desk back</summary>
+              <form method="post" class="acc-form">
+                <input type="hidden" name="action" value="take_back" />
+                <input type="hidden" name="employee_id" value={h.grantEmployeeId || ''} />
+                <label class="hd-meta" for={'tb-' + h.userId}>Why, in at least {REASON_MIN} characters. The owner reads this.</label>
+                <textarea id={'tb-' + h.userId} name="reason" class="hd-input acc-text" required minlength={REASON_MIN} maxlength={REASON_MAX} rows="2"></textarea>
+                <button class="hd-btn quiet" type="submit">Take the desk back</button>
+              </form>
+            </details>
+          )}
+        </div>
+      ))}
+    </div>
+  )}
+  {holders.capped && <p class="hd-muted" style="margin-top:8px;">Showing the first {ACCESS_LIST_LIMIT}. More people hold the desk than this list shows.</p>}
+
+  <p class="hd-sec">May be given the desk</p>
+  <p class="hd-muted" style="margin:0 0 8px;">
+    Open records in People &amp; Talent or the Founder's &amp; Executive Office whose sign-in holds the applicant role.
+    Somebody with no sign-in linked to their record yet is not listed until they first sign in.
+  </p>
+  {!candidates.ok && (
+    <div class="hd-flash err" role="alert">
+      The list could not be read, so it shows nobody because it does not know, not because nobody qualifies:
+      {' '}{candidates.reason}. Reload in a minute.
+    </div>
+  )}
+  {noEligible && <div class="hd-card"><p class="hd-muted">Nobody in these two departments is waiting for the desk.</p></div>}
+  {eligible.length > 0 && (
+    <div class="hd-card">
+      {eligible.map((c) => (
+        <div class="acc-item">
+          <div class="hd-row">
+            <div style="min-width:0;">
+              <span style="font-weight:600;">{c.name}</span>
+              <p class="hd-meta" style="margin:2px 0 0;">{c.designation || 'Title not recorded'}{c.departmentName ? ', ' + c.departmentName : ''}</p>
+            </div>
+          </div>
+          {installed && (
+            <details class="acc-act">
+              <summary>Give the HR desk</summary>
+              <form method="post" class="acc-form">
+                <input type="hidden" name="action" value="give" />
+                <input type="hidden" name="employee_id" value={c.employeeId} />
+                <label class="hd-meta" for={'gv-' + c.employeeId}>Why, in at least {REASON_MIN} characters. The owner reads this.</label>
+                <textarea id={'gv-' + c.employeeId} name="reason" class="hd-input acc-text" required minlength={REASON_MIN} maxlength={REASON_MAX} rows="2"></textarea>
+                <button class="hd-btn" type="submit">Give the HR desk</button>
+              </form>
+            </details>
+          )}
+        </div>
+      ))}
+    </div>
+  )}
+  {candidates.capped && <p class="hd-muted" style="margin-top:8px;">Showing the first {ACCESS_LIST_LIMIT} by name. Search the register for anybody further down.</p>}
+
+  {notEligible.length > 0 && (
+    <Fragment>
+      <p class="hd-sec">In these departments, not given from here</p>
+      <div class="hd-card">
+        {notEligible.map((c) => (
+          <div class="hd-row">
+            <div style="min-width:0;">
+              <span style="font-weight:600;">{c.name}</span>
+              <p class="hd-meta" style="margin:2px 0 0;">{c.designation || 'Title not recorded'}{c.departmentName ? ', ' + c.departmentName : ''}</p>
+              <p class="hd-meta" style="margin:2px 0 0;">
+                {c.own
+                  ? 'Your own record. Only the owner changes your access.'
+                  : 'Recorded as an internship. If they have moved into a new role, HR records the move on the promotions register with the new employment type, and they appear above once it is applied.'}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>
+
+<style>
+  .acc-item{padding:2px 0;border-top:1px solid #f1ebe0;}
+  .acc-item:first-child{border-top:0;}
+  .acc-item .hd-row{border-top:0;}
+  .acc-act{margin:0 0 10px;}
+  .acc-act summary{cursor:pointer;font-size:13px;font-weight:600;color:#1a1510;min-height:44px;display:flex;align-items:center;}
+  .acc-act summary:focus-visible{outline:2px solid #FF4F00;outline-offset:2px;}
+  .acc-form{display:flex;flex-direction:column;gap:8px;align-items:flex-start;}
+  .acc-text{width:100%;resize:vertical;}
+</style>

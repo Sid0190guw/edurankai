@@ -205,7 +205,7 @@ export async function requireHrDesk(user: (WorkspaceUser & { role?: string | nul
   }
   if (!holdsCapability(user, 'employee.manage')) {
     return refuse('The HR desk is for the people team',
-      'Your account does not hold HR permissions. Your own workspace is at /portal/employee. If you work in HR and should have this desk, ask the owner to give your account the HR staff role.');
+      'Your account does not hold HR permissions. Your own workspace is at /portal/employee. If you work in HR or the executive office and should have this desk, the HR lead can give it to you from Desk access on the HR desk, or ask the owner.');
   }
   let own: Awaited<ReturnType<typeof requireEmployee>>;
   try {

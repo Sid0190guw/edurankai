@@ -21,6 +21,11 @@ export type GrantRecordState =
   | 'none'
   /** A grant is open for the account. */
   | 'open'
+  /**
+   * No grant is open, and the account's last one was taken back on /portal/hr/access. A person decided
+   * that, and the automatic grant at onboarding does not undo it.
+   */
+  | 'taken-back-on-desk'
   /** hr_desk_role_grants does not exist yet: "Create module tables" has not been pressed. */
   | 'not-installed'
   /** The register exists but could not be read just now. */
@@ -129,7 +134,7 @@ export function decideDeskGrant(f: DeskGrantFacts): DeskGrantDecision {
   if (!f.accountActive) return 'inactive-account';
   if (f.grantRecord === 'unreadable') return 'unknown';
   if (f.grantRecord === 'not-installed') return 'not-installed';
-  if (f.grantRecord === 'open') return 'taken-back';
+  if (f.grantRecord === 'open' || f.grantRecord === 'taken-back-on-desk') return 'taken-back';
   return 'grant';
 }
 
@@ -173,24 +178,36 @@ export function deskGrantSentence(outcome: unknown, opts: { role?: string | null
 }
 
 /** Why a grant ended. Stored on the grant row as revoke_reason. */
-export type DeskRecheckVerdict = 'keeps' | 'unknown' | 'record-removed' | 'record-closed' | 'left-hr' | 'internship';
+export type DeskRecheckVerdict = 'keeps' | 'unknown' | 'record-removed' | 'record-closed' | 'left-hr' | 'left-scope' | 'internship';
+
+/**
+ * Where a grant came from, which decides the department it is kept in. 'onboarding': the automatic
+ * grant to a People & Talent hire, kept while the record is in People & Talent. 'lead': given on
+ * /portal/hr/access, kept while the record is in People & Talent or the Founder's & Executive Office.
+ */
+export type DeskGrantSource = 'onboarding' | 'lead';
 
 /**
  * DOES A GRANT STILL STAND? Asked whenever its record changes and once a day for all of them. Only a
  * definite "no longer qualifies" ends it; a read that did not answer leaves it as it is.
+ *
+ * `inHrDepartment` is the department answer for the grant's own source: People & Talent for an
+ * automatic grant, the lead's two departments for one a lead gave. `source` names which, so the
+ * stored reason says the right thing.
  */
 export function recheckVerdict(f: {
   recordFound: boolean | null;
   recordOpen: boolean | null;
   inHrDepartment: boolean | null;
   isIntern: boolean | null;
+  source?: DeskGrantSource;
 }): DeskRecheckVerdict {
   if (f.recordFound === null) return 'unknown';
   if (!f.recordFound) return 'record-removed';
   if (f.recordOpen === null) return 'unknown';
   if (!f.recordOpen) return 'record-closed';
   if (f.inHrDepartment === null) return 'unknown';
-  if (!f.inHrDepartment) return 'left-hr';
+  if (!f.inHrDepartment) return f.source === 'lead' ? 'left-scope' : 'left-hr';
   if (f.isIntern === null) return 'unknown';
   if (f.isIntern) return 'internship';
   return 'keeps';
@@ -218,5 +235,6 @@ export const RECHECK_REASON: Readonly<Record<Exclude<DeskRecheckVerdict, 'keeps'
   'record-removed': 'the employee record no longer exists',
   'record-closed': 'the employee record closed',
   'left-hr': 'the employee record left People & Talent',
+  'left-scope': 'the employee record left People & Talent and the Founder\u2019s & Executive Office',
   internship: 'the employee record is now an internship',
 });
