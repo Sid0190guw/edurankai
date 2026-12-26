@@ -34,7 +34,9 @@ Last updated: 2026-12-26.
   `hr_lead` role gives and takes back the HR desk at `/portal/hr/access`
   (`src/lib/workforce/desk-access.ts`); the `ops_coordinator` role records department heads and reporting
   lines at `/portal/organization/assign` (`src/lib/workforce/org-desk.ts`). Both roles reach nobody until
-  the owner presses **Create module tables** and gives them on `/admin/users`.
+  the owner presses **Create module tables** and gives them on `/admin/users`. An independent security
+  review found six issues before merge; all are fixed and listed in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+  ("Leads and access from the portal"). The pull request waits for the owner's three-layer approval.
 
 ## How to resume
 

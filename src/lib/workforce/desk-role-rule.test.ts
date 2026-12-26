@@ -54,6 +54,8 @@ describe('decideDeskGrant', () => {
     // A desk the HR lead took back on /portal/hr/access is a person's decision too: onboarding
     // completing again does not give it back.
     expect(decideDeskGrant(qualifies({ grantRecord: 'taken-back-on-desk' }))).toBe('taken-back');
+    // And once a grant the owner moved by hand has ended, the register's mark keeps that decision.
+    expect(decideDeskGrant(qualifies({ grantRecord: 'taken-back-by-hand' }))).toBe('taken-back');
   });
 
   it('needs a linked, switched-on account', () => {

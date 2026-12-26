@@ -83,6 +83,8 @@ describe('decideLeadGrant', () => {
   it('gives it again after a lead took it back, but not after the owner moved it by hand', () => {
     expect(decideLeadGrant(qualifying({ grantRecord: 'taken-back-on-desk' }))).toBe('grant');
     expect(decideLeadGrant(qualifying({ grantRecord: 'open' }))).toBe('taken-back');
+    // The owner's decision outlives the grant row: once it has closed, the register's mark says so.
+    expect(decideLeadGrant(qualifying({ grantRecord: 'taken-back-by-hand' }))).toBe('taken-back');
   });
 
   it('refuses every record that does not qualify, with the first reason that applies', () => {

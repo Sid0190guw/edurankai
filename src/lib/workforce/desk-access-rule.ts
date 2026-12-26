@@ -123,8 +123,10 @@ export function decideLeadGrant(f: LeadGrantFacts): LeadGrantDecision {
   if (f.grantRecord === 'unreadable') return 'unknown';
   if (f.grantRecord === 'not-installed') return 'not-installed';
   // An OPEN grant while the account reads `applicant` means somebody moved it off the desk by hand on
-  // /admin/users. That was the owner's decision, and a lead does not undo it.
-  if (f.grantRecord === 'open') return 'taken-back';
+  // /admin/users. That was the owner's decision, and a lead does not undo it; nor once the row has
+  // closed, which the register marks ('taken-back-by-hand'). A desk a lead took back on this page
+  // ('taken-back-on-desk') a lead may give again.
+  if (f.grantRecord === 'open' || f.grantRecord === 'taken-back-by-hand') return 'taken-back';
   return 'grant';
 }
 

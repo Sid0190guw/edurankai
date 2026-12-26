@@ -15,6 +15,15 @@ export const DESK_ROLE = 'hr_staff';
 /** The only role it is given FROM. Every other role is left exactly as it is. */
 export const PERSON_ROLE = 'applicant';
 
+/**
+ * The register's mark (revoke_surface) on a grant that ended while its account no longer held
+ * `hr_staff`. Only three things move that role: this register's own take-backs, the lead's take-back
+ * on /portal/hr/access (which ends its row itself, with its own mark), and a person editing the account
+ * by hand on /admin/users. So a grant that ends to find the role already gone was ended by hand, and
+ * the mark keeps that decision once the row is closed (desk-role-grant.ts endGrant).
+ */
+export const BY_HAND_SURFACE = '/admin/users';
+
 /** What the grant register says about this account. */
 export type GrantRecordState =
   /** No grant is open for the account. */
@@ -26,6 +35,12 @@ export type GrantRecordState =
    * that, and the automatic grant at onboarding does not undo it.
    */
   | 'taken-back-on-desk'
+  /**
+   * No grant is open, and the account's last one ended while the account no longer held `hr_staff`:
+   * somebody had moved it off the desk by hand on /admin/users (BY_HAND_SURFACE). That was the owner's
+   * decision. Neither the automatic grant nor a lead gives the desk back; only the owner does.
+   */
+  | 'taken-back-by-hand'
   /** hr_desk_role_grants does not exist yet: "Create module tables" has not been pressed. */
   | 'not-installed'
   /** The register exists but could not be read just now. */
@@ -115,7 +130,9 @@ export function recordIsOpen(isActive: unknown, employmentStatus: unknown): bool
  *      so an `hr`, `super_admin` or `editor` account can never be moved by this;
  *   4. the account is switched on;
  *   5. no grant is open for it. One that is, while the role reads `applicant`, means somebody took the
- *      role back by hand, and a person's decision is not undone by a status change.
+ *      role back by hand, and a person's decision is not undone by a status change. Nor is one recorded
+ *      on a closed row: a take-back on the lead's desk, or a grant that ended after the role was moved
+ *      by hand ('taken-back-on-desk', 'taken-back-by-hand').
  */
 export function decideDeskGrant(f: DeskGrantFacts): DeskGrantDecision {
   if (f.recordOpen === null) return 'unknown';
@@ -134,7 +151,7 @@ export function decideDeskGrant(f: DeskGrantFacts): DeskGrantDecision {
   if (!f.accountActive) return 'inactive-account';
   if (f.grantRecord === 'unreadable') return 'unknown';
   if (f.grantRecord === 'not-installed') return 'not-installed';
-  if (f.grantRecord === 'open' || f.grantRecord === 'taken-back-on-desk') return 'taken-back';
+  if (f.grantRecord === 'open' || f.grantRecord === 'taken-back-on-desk' || f.grantRecord === 'taken-back-by-hand') return 'taken-back';
   return 'grant';
 }
 

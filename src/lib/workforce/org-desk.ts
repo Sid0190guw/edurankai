@@ -7,7 +7,7 @@
 // who heads what. Those functions write the graph first and the column second, refuse on their own
 // account as well, and write the audit row; nothing here writes either record directly.
 //
-// THREE RULES THIS FILE KEEPS.
+// FOUR RULES THIS FILE KEEPS.
 //
 //   1. EVERY CHANGE RUNS THE WHOLE GATE AGAIN. assignHead() and assignLine() take the signed-in user,
 //      not a yes from the page, and call requireOrgDesk() before reading anything else.
@@ -17,11 +17,18 @@
 //
 //   3. A FAILED READ IS SAID, NEVER SHOWN AS NOTHING. Each reader returns { ok, rows, reason }.
 //
+//   4. THE LOOP CHECK RUNS AGAIN AFTER A NEW LINE IS WRITTEN. The check and the write are separate
+//      statements in the console's writer, so two changes recorded at the same moment in opposite
+//      directions could each pass the first check and together close a loop. The second check finds
+//      that, and the line just written is put back through the same writer.
+//
 // WHAT IS READ ABOUT PEOPLE: name, employee code, title, department, who they report to, whether the
-// record is an internship, whether a sign-in is linked, and whether that sign-in (or the sign-in of the
-// person they report to) opens the console. The console answer only keeps a choice off the page and
-// a change refused; the page never says who has it. Never an email address, pay, leave, or anything
-// personal.
+// record is an internship, whether a sign-in is linked, whether that sign-in (or the sign-in of the
+// person they report to) opens the console, and where they stand against the reader: under them, above
+// them, or in a department the reader works in. The console answer only keeps a choice off the page
+// and a change refused, and the page never uses the word; but what it leaves off its lists lets a
+// reader who looks work out which people only the owner may re-line (org-desk-rule.ts says so, and the
+// owner is told). Never an email address, pay, leave, or anything personal.
 import { db } from '@/lib/db';
 import { sql, type SQL } from 'drizzle-orm';
 import { holdsCapability } from '@/lib/auth/capability';
@@ -33,8 +40,8 @@ import { readIsIntern, type RecordRead } from '@/lib/workforce/desk-role-grant';
 import { recordIsOpen } from '@/lib/workforce/desk-role-rule';
 import { orgGraphReady } from '@/lib/workforce/people-under';
 import {
-  ORG_NOTE_PREFIX, ORG_SURFACE, cleanReason, decideHeadChange, decideLineChange, headChangeSentence,
-  lineChangeSentence, type OrgPerson,
+  ORG_NOTE_PREFIX, ORG_SURFACE, ORG_UNDO_NOTE, cleanReason, decideHeadChange, decideLineChange, headChangeSentence,
+  inReach, lineChangeSentence, type OrgPerson,
 } from '@/lib/workforce/org-desk-rule';
 
 // Declared first: `const` is not hoisted.
@@ -114,6 +121,123 @@ export async function requireOrgDesk(user: any, next: string = ORG_SURFACE): Pro
 }
 
 // ---------------------------------------------------------------------------------------------
+// Where the reader stands
+// ---------------------------------------------------------------------------------------------
+
+/** How far up and down the reporting lines the reader's own place is followed. Far deeper than any team. */
+const REACH_DEPTH = 40;
+
+export interface ActorReach {
+  /** False: the read did not answer, and every change refuses on it. */
+  ok: boolean;
+  /** Everybody under the reader at any depth, by either field: record ids and sign-ins, lower-cased. */
+  underEmployees: Set<string>;
+  underUsers: Set<string>;
+  /** Everybody above the reader, up the reader's own line, the same way. */
+  aboveEmployees: Set<string>;
+  aboveUsers: Set<string>;
+  /** The department of every record linked to the reader's sign-in, lower-cased. */
+  departments: Set<string>;
+}
+
+const emptyReach = (ok: boolean): ActorReach => ({
+  ok, underEmployees: new Set(), underUsers: new Set(), aboveEmployees: new Set(), aboveUsers: new Set(), departments: new Set(),
+});
+
+/**
+ * WHERE DOES THE READER STAND? Everybody under them and everybody above them, at any depth, by the
+ * graph's lines and the older column's (src/lib/workforce/people-under.ts reads both, so both carry
+ * authority), and the departments their own records are in. A person counts by any of their records
+ * and by their sign-in. One statement; never throws. A failed read is ok: false, and every change
+ * refuses on it.
+ */
+export async function readActorReach(actorUserId: string): Promise<ActorReach> {
+  const actor = uuidOrNull(actorUserId);
+  if (!actor) return emptyReach(false);
+  // Fresh fragments for each run: one SQL object shared between two statements has mis-bound here.
+  const run = async (withColumn: boolean) => rowsOf(await db.execute(sql`
+    WITH RECURSIVE
+      edges(report_id, mgr_emp, mgr_user) AS (
+        SELECT r.object_employee_id, r.subject_employee_id, NULL::uuid
+          FROM org_relationships r
+         WHERE r.type = 'reporting_manager' AND r.object_employee_id IS NOT NULL AND ${IN_FORCE_NOW('r')}
+        ${withColumn ? sql`UNION ALL
+        SELECT x.id, NULL::uuid, x.reporting_manager_id
+          FROM hr_employees x
+         WHERE x.reporting_manager_id IS NOT NULL` : sql``}
+      ),
+      mine(id) AS (
+        SELECT me.id FROM hr_employees me WHERE me.user_id = ${actor}::uuid
+      ),
+      below(emp_id, depth) AS (
+        SELECT ed.report_id, 1
+          FROM edges ed
+         WHERE ed.mgr_user = ${actor}::uuid OR ed.mgr_emp IN (SELECT m.id FROM mine m)
+        UNION
+        SELECT ed.report_id, b.depth + 1
+          FROM below b
+          JOIN hr_employees p ON p.id = b.emp_id
+          JOIN hr_employees s ON s.id = p.id OR (p.user_id IS NOT NULL AND s.user_id = p.user_id)
+          JOIN edges ed ON ed.mgr_emp = s.id OR (s.user_id IS NOT NULL AND ed.mgr_user = s.user_id)
+         WHERE b.depth < ${REACH_DEPTH}
+      ),
+      above(emp_id, depth) AS (
+        SELECT mg.id, 1
+          FROM mine m
+          JOIN edges ed ON ed.report_id = m.id
+          JOIN hr_employees mg ON mg.id = ed.mgr_emp OR (ed.mgr_user IS NOT NULL AND mg.user_id = ed.mgr_user)
+        UNION
+        SELECT mg.id, a.depth + 1
+          FROM above a
+          JOIN hr_employees p ON p.id = a.emp_id
+          JOIN hr_employees s ON s.id = p.id OR (p.user_id IS NOT NULL AND s.user_id = p.user_id)
+          JOIN edges ed ON ed.report_id = s.id
+          JOIN hr_employees mg ON mg.id = ed.mgr_emp OR (ed.mgr_user IS NOT NULL AND mg.user_id = ed.mgr_user)
+         WHERE a.depth < ${REACH_DEPTH}
+      )
+    SELECT 'under' AS kind, x.id::text AS ref, x.user_id::text AS user_id
+      FROM hr_employees x WHERE x.id IN (SELECT emp_id FROM below)
+    UNION
+    SELECT 'above', x.id::text, x.user_id::text
+      FROM hr_employees x WHERE x.id IN (SELECT emp_id FROM above)
+    UNION
+    SELECT 'department', d.department_id::text, NULL::text
+      FROM hr_employees d WHERE d.user_id = ${actor}::uuid AND d.department_id IS NOT NULL`));
+  let rows: any[];
+  try {
+    try {
+      rows = await run(true);
+    } catch (e: any) {
+      // A database without the older column: the graph's lines alone, which are then the only ones.
+      if (codeOf(e) !== '42703') throw e;
+      rows = await run(false);
+    }
+  } catch (e: any) {
+    logFail('reach', e);
+    return emptyReach(false);
+  }
+  const out = emptyReach(true);
+  for (const r of rows) {
+    const kind = String(r?.kind || '');
+    if (kind === 'department') {
+      const d = String(r?.ref ?? '').trim().toLowerCase();
+      if (d) out.departments.add(d);
+      continue;
+    }
+    const emp = uuidOrNull(r?.ref);
+    const usr = uuidOrNull(r?.user_id);
+    if (kind === 'under') {
+      if (emp) out.underEmployees.add(emp);
+      if (usr) out.underUsers.add(usr);
+    } else if (kind === 'above') {
+      if (emp) out.aboveEmployees.add(emp);
+      if (usr) out.aboveUsers.add(usr);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The lists
 // ---------------------------------------------------------------------------------------------
 
@@ -135,13 +259,16 @@ export interface DepartmentRow {
   headLocked: boolean;
   /** The reader heads it: somebody else changes this headship. */
   headIsViewer: boolean;
+  /** The reader works in it, so its head approves the reader's own requests: somebody else changes it. */
+  viewerWorksHere: boolean;
 }
 
 /**
  * Every department and who the graph says heads it now. Without the graph on this database, the
- * departments alone: nobody is shown as a head the graph could not have recorded.
+ * departments alone: nobody is shown as a head the graph could not have recorded. `reach` marks the
+ * departments the reader works in; without it, none is marked.
  */
-export async function readDepartmentHeads(graphReady: boolean, viewerUserId: string = ''): Promise<OrgRead<DepartmentRow>> {
+export async function readDepartmentHeads(graphReady: boolean, viewerUserId: string = '', reach: ActorReach | null = null): Promise<OrgRead<DepartmentRow>> {
   const viewer = uuidOrNull(viewerUserId);
   try {
     const rows = rowsOf(await db.execute(graphReady
@@ -176,6 +303,7 @@ export async function readDepartmentHeads(graphReady: boolean, viewerUserId: str
           headDesignation: textOrNull(r.head_designation),
           headLocked: !!account && opensConsole(r.head_role),
           headIsViewer: !!viewer && account === viewer,
+          viewerWorksHere: !!reach && reach.departments.has(String(r.id).trim().toLowerCase()),
         };
       }),
     };
@@ -194,10 +322,14 @@ export interface OrgPersonRow {
   /** Who the graph says they report to, by name; or the older field's answer, marked as such. */
   managerName: string | null;
   managerFromOlderField: boolean;
-  /** They report to the reader: somebody else changes their line. */
+  /** They report to the reader, by either field: somebody else changes their line. */
   managerIsViewer: boolean;
-  /** They report to a console account: only the owner moves them off that line. */
+  /** They report to a console account, by either field: only the owner moves them off that line. */
   managerLocked: boolean;
+  /** They sit under the reader at any depth: somebody else changes their line or puts people under them. */
+  underViewer: boolean;
+  /** They sit above the reader, in the reader's own line: somebody else changes their line. */
+  aboveViewer: boolean;
   isIntern: boolean;
   /** A switched-on sign-in is linked to the record. */
   hasSignIn: boolean;
@@ -210,8 +342,9 @@ export interface OrgPersonRow {
 /**
  * EVERY OPEN RECORD, with who they report to and what the desk needs to know to offer them in a list.
  * The intern answer is the desk's own (resolveIsIntern, with the conversion arm), read in one pass.
+ * `reach` (readActorReach) marks who sits under and above the reader; without it, nobody is marked.
  */
-export async function readOrgPeople(viewerUserId: string, graphReady: boolean): Promise<OrgRead<OrgPersonRow>> {
+export async function readOrgPeople(viewerUserId: string, graphReady: boolean, reach: ActorReach | null = null): Promise<OrgRead<OrgPersonRow>> {
   const viewer = uuidOrNull(viewerUserId);
   // Fresh fragments for each statement: one SQL object shared between two queries has mis-bound its
   // parameters here before.
@@ -301,12 +434,14 @@ export async function readOrgPeople(viewerUserId: string, graphReady: boolean): 
     const sig = signals[i];
     if (conversions && needsConversionSignal(sig)) sig.convertedToEmploymentType = conversions.get(id) ?? null;
     const hasAccount = !!r.account_id;
-    // The graph's line first, the older field's only when the graph names nobody: the precedence the
-    // writer and readCurrentManager() use.
+    const account = hasAccount ? uuidOrNull(r.account_id) : null;
+    // The NAME shown is the graph's manager first, the older field's only when the graph names nobody:
+    // the precedence the writer uses. WHO THE LINE RUNS TO is both, as readCurrentManager() reads it,
+    // because people-under.ts gives a manager authority by either field.
     const inGraph = !!textOrNull(r.graph_manager_id);
     const columnManager = textOrNull(r.column_manager);
-    const managerAccount = uuidOrNull(inGraph ? r.graph_manager_account : r.column_manager_account);
-    const managerRole = inGraph ? r.graph_manager_role : r.column_manager_role;
+    const graphAccount = uuidOrNull(r.graph_manager_account);
+    const columnAccount = uuidOrNull(r.column_manager_account);
     return {
       employeeId: id,
       name: String(r.full_name || 'Unnamed record'),
@@ -315,8 +450,10 @@ export async function readOrgPeople(viewerUserId: string, graphReady: boolean): 
       departmentName: textOrNull(r.department_name),
       managerName: inGraph ? (textOrNull(r.graph_manager) || 'Unnamed record') : columnManager,
       managerFromOlderField: !inGraph && !!columnManager,
-      managerIsViewer: !!viewer && managerAccount === viewer,
-      managerLocked: !!managerAccount && opensConsole(managerRole),
+      managerIsViewer: !!viewer && (graphAccount === viewer || columnAccount === viewer),
+      managerLocked: (!!graphAccount && opensConsole(r.graph_manager_role)) || (!!columnAccount && opensConsole(r.column_manager_role)),
+      underViewer: !!reach && inReach(reach.underEmployees, reach.underUsers, id, account),
+      aboveViewer: !!reach && inReach(reach.aboveEmployees, reach.aboveUsers, id, account),
       isIntern: resolveIsIntern(sig),
       hasSignIn: hasAccount && r.account_active === true,
       console: hasAccount && opensConsole(r.role),
@@ -430,20 +567,30 @@ export interface CurrentManager {
   read: boolean;
   /** The graph's manager now. Null when the graph names nobody. */
   employeeId: string | null;
-  /** The manager's sign-in: the graph's manager's, or the older field's when the graph names nobody. */
-  userId: string | null;
-  /** That sign-in opens the admin console. False with no sign-in; null when not read. */
+  /** The older field's manager now, as the sign-in it stores. Null when it names nobody. */
+  columnUserId: string | null;
+  /**
+   * The sign-ins the line runs to, by EITHER field: the graph's manager's and the older field's. Two
+   * when the fields disagree, none when nobody (or the manager has no sign-in).
+   */
+  userIds: string[];
+  /** Any of those sign-ins opens the admin console. False with none; null when not read. */
   console: boolean | null;
+  /**
+   * The graph's manager's name; the older field's when the graph names nobody, or when only the older
+   * field's manager opens the console (the refusal is about them).
+   */
   name: string | null;
 }
 
-const NO_LINE: CurrentManager = { read: true, employeeId: null, userId: null, console: false, name: null };
+const NO_LINE: CurrentManager = { read: true, employeeId: null, columnUserId: null, userIds: [], console: false, name: null };
 
 /**
- * WHO DOES THIS PERSON REPORT TO NOW? The graph's manager in force now, or the older field's when the
- * graph names nobody (the precedence the writer and the lists use), with that manager's sign-in and
- * whether it opens the console, so a line that runs to the coordinator or to a console account is
- * never changed from here. Never throws; a failed read is read: false, and the change refuses on it.
+ * WHO DOES THIS PERSON REPORT TO NOW? The graph's manager in force now and the older field's, with
+ * their sign-ins and whether either opens the console, so a line that runs to the coordinator or to a
+ * console account is never changed from here. BOTH FIELDS COUNT even when they disagree: the writer
+ * names the graph's manager first, but src/lib/workforce/people-under.ts gives a manager authority by
+ * either one. Never throws; a failed read is read: false, and the change refuses on it.
  */
 export async function readCurrentManager(subjectId: string): Promise<CurrentManager> {
   const run = async (withColumn: boolean) => rowsOf(await db.execute(sql`
@@ -481,17 +628,25 @@ export async function readCurrentManager(subjectId: string): Promise<CurrentMana
     }
   } catch (e: any) {
     logFail('current manager', e);
-    return { read: false, employeeId: null, userId: null, console: null, name: null };
+    return { read: false, employeeId: null, columnUserId: null, userIds: [], console: null, name: null };
   }
   if (!r) return NO_LINE;
   const graphId = uuidOrNull(r.graph_manager_id);
-  if (graphId) {
-    const account = uuidOrNull(r.graph_account);
-    return { read: true, employeeId: graphId, userId: account, console: account ? opensConsole(r.graph_role) : false, name: textOrNull(r.graph_name) };
-  }
-  const account = uuidOrNull(r.column_account);
-  if (!account) return { ...NO_LINE, name: textOrNull(r.column_name) };
-  return { read: true, employeeId: null, userId: account, console: opensConsole(r.column_role), name: textOrNull(r.column_name) };
+  const graphAccount = graphId ? uuidOrNull(r.graph_account) : null;
+  const columnAccount = uuidOrNull(r.column_account);
+  const userIds = [graphAccount, columnAccount].filter((u, i, all): u is string => !!u && all.indexOf(u) === i);
+  const graphConsole = !!graphAccount && opensConsole(r.graph_role);
+  const columnConsole = !!columnAccount && opensConsole(r.column_role);
+  return {
+    read: true,
+    employeeId: graphId,
+    columnUserId: columnAccount,
+    userIds,
+    console: graphConsole || columnConsole,
+    // The refusal names the manager it is about: the one whose sign-in opens the console, when the two
+    // fields disagree and only the older one does.
+    name: graphId && !(columnConsole && !graphConsole) ? textOrNull(r.graph_name) : textOrNull(r.column_name),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -507,8 +662,9 @@ const GRAPH_MISSING = 'The Organization Graph is not set up on this database yet
 
 /**
  * RECORD WHO HEADS A DEPARTMENT, or that it has no recorded head. The gate, fresh reads of the
- * department, its current head and the new one, then decideHeadChange(); only 'set' and 'clear' reach
- * setDepartmentHead(), which refuses on its own account too and writes the audit row. Never throws.
+ * department, its current head, the new one and the departments the coordinator works in, then
+ * decideHeadChange(); only 'set' and 'clear' reach setDepartmentHead(), which refuses on its own account
+ * too and writes the audit row. Never throws.
  */
 export async function assignHead(input: { user: any; departmentId: unknown; headEmployeeId: unknown; reason: unknown }): Promise<OrgChange> {
   const gate = await requireOrgDesk(input.user);
@@ -552,9 +708,12 @@ export async function assignHead(input: { user: any; departmentId: unknown; head
   }
   const currentHead = currentHeadEmployeeId ? await readOrgPerson(currentHeadEmployeeId) : null;
   const newHead = headEmployeeId ? await readOrgPerson(headEmployeeId) : null;
+  const reach = await readActorReach(actor);
 
   const decision = decideHeadChange({
-    actorUserId: actor, reason, departmentKnown, currentHeadRead, currentHeadEmployeeId, currentHead,
+    actorUserId: actor, reason, departmentId, departmentKnown,
+    actorDepartments: reach.ok ? [...reach.departments] : null,
+    currentHeadRead, currentHeadEmployeeId, currentHead,
     newHeadEmployeeId: headEmployeeId, newHead,
   });
   const names = { department: departmentName, current: currentHead?.name ?? null, head: newHead?.name ?? null };
@@ -582,9 +741,10 @@ export async function assignHead(input: { user: any; departmentId: unknown; head
 
 /**
  * RECORD WHO SOMEBODY REPORTS TO, or clear the line. The gate, fresh reads of the person, the line
- * they are on now, the new manager and the loop check, then decideLineChange(); only 'set' and 'clear'
- * reach setReportingLine(), which writes the graph and the column together, refuses on its own account
- * too, and writes the audit row.
+ * they are on now (both fields), the new manager, where the coordinator stands (who is under and above
+ * them) and the loop check, then decideLineChange(); only 'set' and 'clear' reach setReportingLine(),
+ * which writes the graph and the column together, refuses on its own account too, and writes the audit
+ * row. A new line is checked for a loop again after it is written (rule 4 above). Never throws.
  */
 export async function assignLine(input: { user: any; employeeId: unknown; managerEmployeeId: unknown; reason: unknown }): Promise<OrgChange> {
   const gate = await requireOrgDesk(input.user);
@@ -603,13 +763,19 @@ export async function assignLine(input: { user: any; employeeId: unknown; manage
   const subject = await readOrgPerson(subjectId);
   const current = await readCurrentManager(subjectId);
   const newManager = managerId ? await readOrgPerson(managerId) : null;
+  const reach = await readActorReach(actor);
   const loops = managerId ? await readWouldLoop(subjectId, managerId) : false;
 
   const decision = decideLineChange({
     actorUserId: actor, reason, subjectEmployeeId: subjectId, subject,
     currentManagerRead: current.read, currentManagerEmployeeId: current.employeeId,
-    currentManagerUserId: current.userId, currentManagerConsole: current.console,
-    newManagerEmployeeId: managerId, newManager, loops,
+    currentManagerUserIds: current.userIds, currentManagerConsole: current.console,
+    subjectUnderActor: reach.ok ? inReach(reach.underEmployees, reach.underUsers, subjectId, subject.userId) : null,
+    subjectAboveActor: reach.ok ? inReach(reach.aboveEmployees, reach.aboveUsers, subjectId, subject.userId) : null,
+    newManagerEmployeeId: managerId, newManager,
+    managerUnderActor: !managerId ? false
+      : reach.ok ? inReach(reach.underEmployees, reach.underUsers, managerId, newManager?.userId ?? null) : null,
+    loops,
   });
   const names = { subject: subject.name, manager: newManager?.name ?? null, current: current.name };
   if (decision !== 'set' && decision !== 'clear') {
@@ -627,9 +793,52 @@ export async function assignLine(input: { user: any; employeeId: unknown; manage
   if (decision === 'clear') {
     return { ok: true, message: who + ' has no recorded reporting manager now. The change and your reason are in the audit log.' };
   }
+  const mgrName = res.managerName || names.manager || 'the person chosen';
+
+  // RULE 4: the loop check again, now that the line is written. Null (the check did not answer) keeps
+  // the change: the check before the write answered, and only a change recorded at the same moment
+  // could have closed a loop since.
+  if ((await readWouldLoop(subjectId, managerId as string)) === true) {
+    return putLineBack({ subjectId, who, mgrName, actor, current });
+  }
   return {
     ok: true,
-    message: who + ' now reports to ' + (res.managerName || names.manager || 'the person chosen')
-      + '. The line is in force now, and the change and your reason are in the audit log.',
+    message: who + ' now reports to ' + mgrName + '. The line is in force now, and the change and your reason are in the audit log.',
+  };
+}
+
+/**
+ * A LINE JUST WRITTEN CLOSED A LOOP: put the person back on the line they were on, through the same
+ * writer, with a note that says why. If that line can no longer be written (its manager has left, say),
+ * the person's line is cleared instead, because a loop makes two people each other's approvers and an
+ * empty line makes nobody anybody's. Either way the coordinator is told exactly what stands.
+ */
+async function putLineBack(o: { subjectId: string; who: string; mgrName: string; actor: string; current: CurrentManager }): Promise<OrgChange> {
+  const before = o.current.employeeId
+    ? { managerEmployeeId: o.current.employeeId }
+    : o.current.columnUserId ? { managerUserId: o.current.columnUserId } : {};
+  const back = await setReportingLine({ employeeId: o.subjectId, ...before, actorUserId: o.actor, note: ORG_UNDO_NOTE });
+  const tail = ' Both changes are in the audit log. Look at the lines again before trying once more.';
+  if (back.ok) {
+    return {
+      ok: false,
+      message: o.who + ' was put under ' + o.mgrName + ' and at once put back where they were: another change recorded at the same moment closed a reporting loop with this one.' + tail,
+    };
+  }
+  if (o.current.employeeId || o.current.columnUserId) {
+    const cleared = await setReportingLine({ employeeId: o.subjectId, actorUserId: o.actor, note: ORG_UNDO_NOTE });
+    if (cleared.ok) {
+      return {
+        ok: false,
+        message: o.who + ' was put under ' + o.mgrName + ', and another change recorded at the same moment closed a reporting loop with it. The line they were on before could not be written again ('
+          + (back.error || 'refused') + '), so their line was cleared: they have no recorded reporting manager now.' + tail,
+      };
+    }
+  }
+  console.error('[org-desk] a reporting loop could not be undone for', o.subjectId, back.error || '');
+  return {
+    ok: false,
+    message: o.who + ' now reports to ' + o.mgrName + ', but another change recorded at the same moment closed a reporting loop with it, and putting the line back failed ('
+      + (back.error || 'refused') + '). Ask the owner to look at ' + o.who + '\u2019s reporting line now.',
   };
 }

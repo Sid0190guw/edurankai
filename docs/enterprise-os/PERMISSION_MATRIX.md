@@ -40,8 +40,8 @@ copied here.
 | `/portal/offer/[token]`, read by the HR desk | The candidate (owner) as before; staff with the console's `offers` section as before; and now `deskMayReadOffer()`: the desk opens for them, `offers.edit`, the application at the offer stage, not their own | Read only, as for any staff viewer: the sign and decline forms are not shown and the page's POST runs for the owner alone. Lets the desk read the letter it writes, a draft included, so nothing is issued unseen. |
 | `/admin/applications/[id]/offer-letter` | Unchanged: the console's door, and `offers.edit` for every action | Its handler moved to `src/lib/hr/offer-actions.ts` so the desk runs the same code. Two behaviour changes for everybody: each finished action now writes an audit row (`offer.extended`, `offer.letter.issued`, `offer.letter.draft_saved`, `offer.letter.withdrawn`, with the surface it came from), and a hand-built POST can no longer save a sent or signed letter back to a draft. |
 | `/admin/roles/[id]`, What the person hired into this role gets | The page's existing gate, unchanged (a read-only card) | The permission preview the directive asks for in section 8: what the platform opens for the eventual holder of the position, and when, and what the position never opens. Grants nothing. |
-| `/portal/hr/access` | `requireDeskAccess()` on every request; each give or take-back runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Who holds the HR desk and how they came to hold it (at onboarding, by a lead, or set by the owner), and the HR lead giving or taking back the desk: `hr_staff` and nothing else, for open records in People & Talent (`people`) or the Founder's & Executive Office (`executive-office`) that are not internships and whose sign-in holds `applicant`, never the lead's own, each with a written reason of at least 15 characters. The role change, the grant row and the audit row (`user.role_change`) are one statement that asks every condition again. A take-back reaches only a desk the register gave, and only while the account still reads `hr_staff`. A desk the owner moved off by hand is not given again from here. Shows names, titles and departments; never an address. |
-| `/portal/organization/assign` | `requireOrgDesk()` on every request; each change runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Records who heads a department and who reports to whom through `setDepartmentHead()` and `setReportingLine()` in `src/lib/org-assignment.ts`, the writer the console uses, with the reason on the graph edge and in the audit row (`org.department_head.set` or `.cleared`, `org.reporting_line.set` or `.cleared`). Refuses: anything about the coordinator themselves (their own line, making themselves a head or a manager, a headship they hold, a line that runs to them); any change for, onto or off an account that opens the admin console; an internship as a head or a manager (an internship may be given a manager); a reporting loop at any depth; a change without a reason; and any read that did not answer. Shows every open record's name, employee code, title, department and manager. Never an address, pay or leave, and never says who holds the console. |
+| `/portal/hr/access` | `requireDeskAccess()` on every request; each give or take-back runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Who holds the HR desk and how they came to hold it (at onboarding, by a lead, or set by the owner), and the HR lead giving or taking back the desk: `hr_staff` and nothing else, for open records in People & Talent (`people`) or the Founder's & Executive Office (`executive-office`) that are not internships and whose sign-in holds `applicant`, never the lead's own, each with a written reason of at least 15 characters. The role change, the grant row and the audit row (`user.role_change`) are one statement that asks every condition again. A take-back reaches only a desk the register gave, and only while the account still reads `hr_staff`. A desk the owner moved off by hand is not given again from here, while its grant row is open and after a recheck closes it: a grant that ends to find the role already off `hr_staff` is marked `revoke_surface = '/admin/users'`, and neither a lead nor the next onboarding completion gives that desk back. Shows names, titles and departments; never an address. |
+| `/portal/organization/assign` | `requireOrgDesk()` on every request; each change runs it again inside the library and reads every fact fresh; a POST another site sent is refused by its `Sec-Fetch-Site` header | Records who heads a department and who reports to whom through `setDepartmentHead()` and `setReportingLine()` in `src/lib/org-assignment.ts`, the writer the console uses, with the reason on the graph edge and in the audit row (`org.department_head.set` or `.cleared`, `org.reporting_line.set` or `.cleared`). Refuses: anything about the coordinator's own place (their own line, making themselves a head or a manager, a headship they hold, a line that runs to them by either field, the line of anybody under them at any depth or above them, a new manager who sits under them, and the head of any department one of their records is in, since that head approves their own requests); any change for, onto or off an account that opens the admin console, by the graph or the older field; an internship as a head or a manager (an internship may be given a manager); a reporting loop at any depth, checked before the write and again after it, with the line put back if a change recorded at the same moment closed one; a change without a reason; and any read that did not answer. Shows every open record's name, employee code, title, department and manager. Never an address, pay or leave. The page never uses the word console, but which people and headships only the owner may change can be worked out from what it leaves off its lists: in practice the console accounts and the people who report to them. |
 
 ## The `hr_staff` role
 
@@ -102,7 +102,10 @@ account that holds any role but `applicant`, always with a written reason, on a 
 (`hr_desk_role_grants`, which gains `grant_source`, `grant_reason` and `revoke_surface`). A lead cannot
 make another lead: `hr_lead` is set only on `/admin/users`. A desk given by a lead is kept while the
 record stays open, not an internship, and in one of the two departments, and is taken back by the same
-recheck as an onboarding grant. Leave decided by a lead is recorded under its own `hr_lead` label.
+recheck as an onboarding grant. A desk the owner moved off by hand stays off: while its grant row is open
+(the row is open and the account reads `applicant`), and once a recheck closes that row, by the register's
+mark (`revoke_surface = '/admin/users'`, written when a grant ends to find the role already off
+`hr_staff`). Leave decided by a lead is recorded under its own `hr_lead` label.
 
 The label comes from **Create module tables** (module `hr-staff-role`, which now adds `hr_staff`,
 `hr_lead` and `ops_coordinator` and reads `pg_enum` afterwards) or `db/portal-roles.sql`. Block 1 of
@@ -121,6 +124,24 @@ somebody's manager decides that person's leave, reads their daily reports and th
 the line, assigns them tasks, and reviews an internship's completion and its recommendation letter; a
 recorded head gets their department on the lead page and in task assignment. `/portal/team` still asks the
 `department_head` role, which the coordinator cannot give.
+
+What the coordinator can never touch, because it would choose their own authority or who stands over
+them: their own line; the line of anybody under them at any depth or above them, by the graph or the older
+field; a new manager who sits under them (the person re-lined would come under them too, and into their
+task assignment); and the head of any department one of their records is in, because `workflow.ts` sends a
+request's `department_head` step to the head of the requester's own department. A headship given to
+somebody under them is allowed: the reach of a head does not flow up a reporting line. A reporting loop is
+checked before the write and again after it; if a change recorded at the same moment closed one, the line
+is put back through the same writer (or cleared, if the line before can no longer be written) and the
+coordinator is told.
+
+What the page lets a coordinator work out: it never uses the word console, but the people and headships it
+leaves off its lists, and its notes ("only the owner"), mark the console accounts and the people who report
+to them. That is part of what the role sees.
+
+The coordinator also decides who fills the `reporting_manager` and `department_head` steps of the approval
+chain for every request those steps route, including an intern's conversion on `/admin/hr/promotions`. A
+console HR user still raises each conversion; the coordinator decides only who those approvers are.
 
 Same label sources as `hr_lead`. Block 2 of `db/portal-roles-rollback.sql` moves every `ops_coordinator`
 back to `applicant`; the heads and lines they recorded stay, each in the audit log with its reason.
@@ -231,9 +252,13 @@ role and two departments, with a reason on every change. This is the owner's bou
 `employee.manage` with the console. **Proposed (built):** the new `ops_coordinator` role, given only by the
 owner, records them on `/portal/organization/assign` through the console's own writer, under the refusals
 described above. **Affected:** whoever the owner makes Operations coordinator (nobody until then), who also
-gains a read of every open record's name, employee code, title, department and manager; every open record
-that is not a console account and does not report to one, whose head or manager they can change, and the
-people they name, who gain what a line or headship gives (leave decisions, daily reports, manager reports,
-tasks, internship completion reviews, the lead page). **Business impact:** Operations keeps the
-organisation's lines current without the console, every change carries a reason and a name in the audit
-log, and nothing about the coordinator's own position or a console account can be changed from there.
+gains a read of every open record's name, employee code, title, department and manager, and with it the
+set of people only the owner may change (in practice console accounts and their reports); every open record
+that is not a console account, does not report to one by either field and sits neither under nor above the
+coordinator, whose manager they can change; every department they do not work in and whose head is not a
+console account, whose head they can change; and the people they name, who gain what a line or headship
+gives (leave decisions, daily reports, manager reports, tasks, internship completion reviews, the lead page,
+and the reporting-manager and department-head steps of approval chains). **Business impact:** Operations
+keeps the organisation's lines current without the console, every change carries a reason and a name in the
+audit log, and nothing about the coordinator's own position, the part of the organisation under or above
+them, or a console account can be changed from there.

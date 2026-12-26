@@ -163,6 +163,15 @@ describe('grantDeskRoleOnCompletion', () => {
     expect((await grant()).outcome).toBe('taken-back');
   });
 
+  it('does not undo it once that grant has closed, by the register\'s mark', async () => {
+    qualifyingWorld();
+    world.routes.unshift({ match: /SELECT EXISTS \( SELECT 1 FROM hr_desk_role_grants/, answer: [{ open: false, last_revoke_surface: '/admin/users' }] });
+    expect((await grant()).outcome).toBe('taken-back');
+    // Any other surface on a closed row (a recheck, the daily check) is no decision about the desk.
+    world.routes.unshift({ match: /SELECT EXISTS \( SELECT 1 FROM hr_desk_role_grants/, answer: [{ open: false, last_revoke_surface: 'daily check' }] });
+    expect((await grant()).outcome).toBe('granted');
+  });
+
   it('is never given by the person it is for', async () => {
     qualifyingWorld();
     const r = await grantDeskRoleOnCompletion({ employeeId: REC, actorUserId: PERSON, inHrDepartment: true });
@@ -203,6 +212,31 @@ describe('recheckDeskGrant', () => {
     expect(end.params).toContain('relieved');
     expect(world.audits[0]).toMatchObject({ action: 'user.role_change', entityId: PERSON });
     expect(world.audits[0].diff).toMatchObject({ role: 'applicant', from: 'hr_staff', automatic: 'hr-desk-grant-ended' });
+    // A row that ends to find the role already moved off hr_staff is marked as taken back by hand,
+    // judged on the role as it was before this statement moved anything.
+    expect(end.text).toContain("revoke_surface = CASE WHEN EXISTS (SELECT 1 FROM users h WHERE h.id = g.user_id AND h.role::text = 'hr_staff') THEN NULL ELSE $");
+    expect(end.params).toContain('/admin/users');
+  });
+
+  it('marks a grant that ended after the role was moved by hand, and says so in the audit row', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
+    route(/^WITH ended AS/, [{ ended: 1, returned: 0, by_hand: 1, user_id: PERSON }]);
+    const r = await recheckDeskGrant(REC, { actorUserId: HR_ADMIN, closed: true, reason: 'relieved', surface: 'test' });
+    expect(r).toMatchObject({ ended: 1, returned: 0 });
+    expect(world.audits[0]).toMatchObject({ action: 'hr.desk_grant.ended' });
+    expect(world.audits[0].diff).toMatchObject({ roleMoved: false, takenBackByHand: true });
+  });
+
+  it('ends a grant on a register made before revoke_surface existed, without the mark', async () => {
+    route(/SELECT grant_source FROM hr_desk_role_grants/, [{ grant_source: 'onboarding' }]);
+    route(/^WITH ended AS.*revoke_surface = CASE/, { code: '42703', message: 'column "revoke_surface" of relation "hr_desk_role_grants" does not exist' });
+    route(/^WITH ended AS/, [{ ended: 1, returned: 1, by_hand: 0, user_id: PERSON }]);
+    const r = await recheckDeskGrant(REC, { closed: true });
+    expect(r).toMatchObject({ ended: 1, returned: 1, error: null });
+    const runs = world.queries.filter((q) => q.text.startsWith('WITH ended AS'));
+    expect(runs).toHaveLength(2);
+    expect(runs[1].text).not.toContain('revoke_surface = CASE');
+    expect(runs[1].text).toContain('NULL::text AS revoke_surface');
   });
 
   it('ends a grant whose record left People & Talent, with that reason', async () => {

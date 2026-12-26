@@ -23,7 +23,7 @@ import { operatorRun } from '@/lib/schema-bootstrap';
 import { resolveIsIntern, needsConversionSignal, type InternSignals } from '@/lib/auth/intern-signals';
 import { readConversion } from '@/lib/auth/intern-conversion';
 import {
-  DESK_ROLE, PERSON_ROLE, RECHECK_REASON, decideDeskGrant, recheckVerdict, recordIsOpen,
+  BY_HAND_SURFACE, DESK_ROLE, PERSON_ROLE, RECHECK_REASON, decideDeskGrant, recheckVerdict, recordIsOpen,
   type DeskGrantOutcome, type DeskGrantResult, type DeskRecheckVerdict, type GrantRecordState, type DeskGrantSource,
 } from '@/lib/workforce/desk-role-rule';
 import { ACCESS_SURFACE, LEAD_SOURCE, inLeadGrantScope } from '@/lib/workforce/desk-access-rule';
@@ -68,7 +68,8 @@ export const DESK_GRANT_DDL: readonly string[] = Object.freeze([
   // WHERE A GRANT CAME FROM, and the lead's own words for it (/portal/hr/access, 2026-12-26). Additive
   // and defaulted, so every row written before reads as the automatic grant it was. revoke_surface
   // says which screen ended a grant, so a take-back on the desk is not undone by the next onboarding
-  // completion (desk-role-rule.ts 'taken-back-on-desk').
+  // completion (desk-role-rule.ts 'taken-back-on-desk'), and a grant that ended after the owner moved
+  // the role by hand keeps that decision (BY_HAND_SURFACE, 'taken-back-by-hand').
   `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS grant_source text NOT NULL DEFAULT 'onboarding'`,
   `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS grant_reason text`,
   `ALTER TABLE hr_desk_role_grants ADD COLUMN IF NOT EXISTS revoke_surface text`,
@@ -209,7 +210,10 @@ export async function readGrantRecord(userId: string): Promise<GrantRecordState>
                WHERE g.user_id = ${userId}::uuid
                ORDER BY g.granted_at DESC LIMIT 1) AS last_revoke_surface`))[0];
     if (r && isTrue(r.open)) return 'open';
-    return r && String(r.last_revoke_surface || '') === ACCESS_SURFACE ? 'taken-back-on-desk' : 'none';
+    const last = String(r?.last_revoke_surface || '');
+    if (last === ACCESS_SURFACE) return 'taken-back-on-desk';
+    if (last === BY_HAND_SURFACE) return 'taken-back-by-hand';
+    return 'none';
   } catch (e: any) {
     // A register made before revoke_surface existed: asked the way it always was. Nothing on it can
     // have been taken back on the desk, which did not exist yet.
@@ -343,17 +347,25 @@ export interface DeskRecheckResult {
 /**
  * END THE OPEN GRANT ON A RECORD, and move its account back to `applicant` while it still holds
  * `hr_staff` and no other open grant. One statement; the role is never moved without the row.
+ *
+ * A GRANT THAT ENDS TO FIND THE ROLE ALREADY GONE IS MARKED as taken back by hand (BY_HAND_SURFACE in
+ * desk-role-rule.ts). Without the mark, a closed row reads as "nothing open, nothing taken back", and a
+ * lead or the next onboarding completion could give back a desk the owner removed by hand.
  */
 async function endGrant(employeeId: string, actor: string | null, reason: string, surface: string | null):
-  Promise<{ ended: number; returned: number; userId: string | null }> {
-  // The NOT EXISTS reads the table as it was before this statement, where the grant being ended is
-  // still open, which is why it skips this record's own row.
-  const r = rowsOf(await db.execute(sql`
+  Promise<{ ended: number; returned: number; byHand: number; userId: string | null }> {
+  // The NOT EXISTS and the role in the mark both read the tables as they were before this statement:
+  // the grant being ended is still open there (which is why the NOT EXISTS skips this record's own
+  // row), and the role is the one it held before `returned` moves it.
+  const run = async (marked: boolean) => rowsOf(await db.execute(sql`
     WITH ended AS (
-      UPDATE hr_desk_role_grants
-         SET revoked_at = NOW(), revoked_by = ${actor}::uuid, revoke_reason = ${reason}
-       WHERE employee_id = ${employeeId}::uuid AND revoked_at IS NULL
-      RETURNING user_id
+      UPDATE hr_desk_role_grants g
+         SET revoked_at = NOW(), revoked_by = ${actor}::uuid, revoke_reason = ${reason}${marked ? sql`,
+             revoke_surface = CASE
+               WHEN EXISTS (SELECT 1 FROM users h WHERE h.id = g.user_id AND h.role::text = 'hr_staff') THEN NULL
+               ELSE ${BY_HAND_SURFACE} END` : sql``}
+       WHERE g.employee_id = ${employeeId}::uuid AND g.revoked_at IS NULL
+      RETURNING g.user_id, ${marked ? sql`g.revoke_surface` : sql`NULL::text AS revoke_surface`}
     ), returned AS (
       UPDATE users u SET role = 'applicant', updated_at = NOW()
         FROM ended
@@ -366,9 +378,19 @@ async function endGrant(employeeId: string, actor: string | null, reason: string
     )
     SELECT (SELECT COUNT(*) FROM ended)::int AS ended,
            (SELECT COUNT(*) FROM returned)::int AS returned,
+           (SELECT COUNT(*) FROM ended WHERE ended.revoke_surface IS NOT NULL)::int AS by_hand,
            (SELECT MIN(user_id::text) FROM ended) AS user_id`))[0] || {};
+  let r: any;
+  try {
+    r = await run(true);
+  } catch (e: any) {
+    // A register made before revoke_surface existed: ended the way it always was, with no mark.
+    if (codeOf(e) !== '42703') throw e;
+    r = await run(false);
+  }
   const ended = Number(r.ended || 0);
   const returned = Number(r.returned || 0);
+  const byHand = Number(r.by_hand || 0);
   const userId = uuidOrNull(r.user_id);
   if (ended > 0) {
     try {
@@ -380,15 +402,15 @@ async function endGrant(employeeId: string, actor: string | null, reason: string
         }
         : {
           // The grant row closed, but the account no longer held hr_staff (somebody changed it by
-          // hand, or another open record still carries it), so no role moved.
+          // hand, and the row is marked so), or another open record still carries it, so no role moved.
           userId: actor, action: 'hr.desk_grant.ended', entity: 'user', entityId: userId || undefined,
-          diff: { employeeId, reason, surface, roleMoved: false },
+          diff: { employeeId, reason, surface, roleMoved: false, takenBackByHand: byHand > 0 },
         });
     } catch (e: any) {
       logFail('end audit', e);
     }
   }
-  return { ended, returned, userId };
+  return { ended, returned, byHand, userId };
 }
 
 /**

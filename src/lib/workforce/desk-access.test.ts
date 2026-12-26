@@ -163,6 +163,13 @@ describe('giveDeskRole', () => {
     expect(wrote('WITH flipped AS')).toBe(false);
   });
 
+  it('does not undo it after that grant has closed either: the register keeps the mark', async () => {
+    qualifyingWorld();
+    world.routes.unshift({ match: /SELECT EXISTS \( SELECT 1 FROM hr_desk_role_grants/, answer: [{ open: false, last_revoke_surface: '/admin/users' }] });
+    expect((await giveDeskRole({ user: lead, employeeId: REC, reason: REASON })).message).toMatch(/moved off the HR desk by hand/);
+    expect(wrote('WITH flipped AS')).toBe(false);
+  });
+
   it('says the database is not set up when the register or the label is missing, and a race as a race', async () => {
     qualifyingWorld();
     world.routes.unshift({ match: /^WITH flipped AS/, answer: { code: '22P02', message: 'invalid input value for enum user_role: "hr_staff"' } });
