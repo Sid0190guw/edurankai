@@ -3,7 +3,7 @@
 // rule) issues a Credential at a stable public URL, independently verifiable with NO login,
 // revocable, and tamper-evident via an HMAC signature over the credential fields. This is a
 // distinct kernel-course credential — the existing universal_certificates system is left intact.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { operatorRun } from '@/lib/schema-bootstrap';
 
 // Stable per-deploy secret: CREDENTIAL_SIGNING_SECRET, else SESSION_SECRET. Changing it invalidates
@@ -49,10 +49,14 @@ export function meetsEligibility(requiredAssessmentIds: string[], officiallyPass
   return requiredAssessmentIds.every((id) => passed.has(id));
 }
 
-/** Short, human-legible public verification code (avoids ambiguous chars). */
+/**
+ * Short, human-legible public verification code (avoids ambiguous chars).
+ * The code is the lookup key on the public verify page, so it is drawn with the CSPRNG (randomInt),
+ * never Math.random: a predictable generator would let anyone walk the register of holders.
+ */
 export function newCode(): string {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let s = ''; for (let i = 0; i < 12; i++) s += A[Math.floor(Math.random() * A.length)];
+  let s = ''; for (let i = 0; i < 12; i++) s += A[randomInt(0, A.length)];
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
 }
 

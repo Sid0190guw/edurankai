@@ -224,3 +224,22 @@ Adds `offers.edit` to `hr_staff`, by the owner's decision of 2026-12-26, for can
 | Mail checks | Clean. |
 | Build | Complete. |
 | Not verified | A signed-in `hr_staff` account issuing a real letter on the live site: that needs such an account and a candidate at the offer stage. Anonymous requests are checked live after deploy. |
+
+## Face sign-in waits for the camera's first picture; public codes from the CSPRNG
+
+No change to access. The face step on the four sign-in pages stops hanging on "Checking...", and three public lookup codes are drawn with `randomInt` instead of `Math.random`, in the same formats.
+
+| Check | Result |
+|---|---|
+| `src/lib/auth/face-first-picture.test.ts` | Runs each sign-in page's `videoReady()` (portal, admin, HEI, AquinTutor) against a stand-in video element: it resolves at once when a picture is there, waits through `loadeddata` for the first one and then drops its listeners, and gives up at its time limit instead of waiting for ever. The button is offered only after the wait, the camera is turned off when no picture comes, every look is preceded by a fresh check, and the added script has no angle brackets (it sits inside a JSX conditional). |
+| `src/lib/public-codes-csprng.test.ts` | `newCode()`, `generateSerial()` and `randomSlug()` draw with `randomInt` from `node:crypto` and never `Math.random`. `newCode()` keeps `XXXX-XXXX-XXXX` and reaches all 32 characters of its alphabet; the serial keeps `ERA-<KIND>-<YEAR>-<6>` and the slug its 10 characters. |
+| `src/lib/auth/second-step-copy.test.ts`, `src/lib/credential.test.ts` | Pass unchanged. |
+| Built output | The four sign-in pages in `dist/server` carry the wait. |
+| Astro check | 79 errors, none in the files this change touches (unchanged). |
+| Type check | No new errors against the recorded baseline. |
+| Unit tests (whole suite) | 325 files, 7,005 tests pass. |
+| Shim suites | 80 of 81 pass; `vod.test.ts` fails on `main` too (pre-existing). |
+| Wiring | Clean. |
+| Mail checks | Clean. |
+| Build | Complete. |
+| Not verified | A face sign-in on a real camera on the live site: that needs an account with a face on file and a device camera. The camera wait is proven against a stand-in element and the vendored library's own load rule (`readyState` 3, or a `load` event a video never fires). |

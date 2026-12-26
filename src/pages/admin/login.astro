@@ -433,6 +433,31 @@ const codeFacts = { offerCode, offerFace, codesLeft, securityPath: '/admin/secur
         statusEl.innerHTML = '<span style="background:rgba(0,0,0,0.75);color:' + (color || '#fff') + ';font-size:11px;padding:3px 10px;border-radius:100px;">' + msg + '</span>';
       }
 
+      // THE FIRST PICTURE, BEFORE THE FIRST LOOK. The face library waits for a video's "load" event
+      // before reading it, and a video element never fires one: asked to look before the camera has
+      // delivered a picture, it waits forever and the button stays on "Checking" for good. So the button
+      // is offered only once a picture is there (readyState 3, what the library itself counts as loaded),
+      // and a camera that sends none in time is reported instead of waited on.
+      function videoReady(v, ms) {
+        return new Promise(function (resolve) {
+          function hasPicture() { return Math.min(v.readyState || 0, 3) === 3; }
+          if (hasPicture()) { resolve(true); return; }
+          var names = ['loadeddata', 'canplay', 'playing'];
+          var done = false;
+          var timer = null;
+          function finish(ok) {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            names.forEach(function (n) { v.removeEventListener(n, check); });
+            resolve(ok);
+          }
+          function check() { if (hasPicture()) finish(true); }
+          names.forEach(function (n) { v.addEventListener(n, check); });
+          timer = setTimeout(function () { finish(hasPicture()); }, ms);
+        });
+      }
+
       async function init() {
         setStatus('Loading face model...', '#fff');
         var MODEL_URL = '/vendor/face-api/models';
@@ -443,6 +468,10 @@ const codeFacts = { offerCode, offerFace, codesLeft, securityPath: '/admin/secur
         ]);
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
         video.srcObject = stream;
+        // Autoplay normally starts it; play() is asked for as well, and if it is refused the missing
+        // picture is what gets reported, by videoReady, rather than the refusal itself.
+        try { var starting = video.play(); if (starting && starting.catch) starting.catch(function () {}); } catch (_) {}
+        if (!(await videoReady(video, 10000))) { shutCamera(); throw new Error('the camera sent no picture'); }
         verifyBtn.disabled = false;
         verifyBtn.style.opacity = '1';
         verifyBtn.textContent = 'Verify my face';
@@ -491,6 +520,13 @@ const codeFacts = { offerCode, offerFace, codesLeft, securityPath: '/admin/secur
         verifyBtn.textContent = 'Checking...';
         setStatus('Scanning...', '#fbbf24');
         try {
+          // A camera that has stopped sending pictures is reported, not waited on (see videoReady).
+          if (!(await videoReady(video, 5000))) {
+            setStatus('The camera stopped sending a picture. Try again, or use a code instead.', '#ef4444');
+            verifyBtn.disabled = false;
+            verifyBtn.textContent = 'Try again';
+            return;
+          }
           var det = await findFace(video, isStopped);
           // They chose something else while the camera looked; that choice stands.
           if (isStopped()) return;
