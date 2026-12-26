@@ -35,9 +35,13 @@ In the order it will be done. Each item names what proves it finished.
    is on offer (`src/lib/xscale/public-role.ts`), asked by the careers listings and counts, the job page,
    /apply, forms linked to a posting, site search, the jobs feed, the posting API, the sitemaps and
    IndexNow (proof: the SQL and the JS compared row by row on an in-memory Postgres, and the live feed,
-   careers and sitemap counts compared after the deploy). Next, C2b-2: automatic filled behind the
-   switch `recruitmentAutoStatus`, with a dry run first; then C2b-3: seat counts on careers pages behind
-   `recruitmentPublicSeats`, and the waitlist at Apply. Then C3: acknowledgements and pay sources.
+   careers and sitemap counts compared after the deploy). C2b-2 done in this pull request: a vacancy
+   whose every approved seat has a joiner is marked filled once a day by `/api/cron/vacancy-lifecycle`,
+   behind the switch `recruitmentAutoStatus` (off), with the preview always on at
+   `/admin/recruitment/seats?show=auto` and `?dry=1` on the run, and every site switch change audited
+   (proof: `src/lib/recruitment/auto-status.test.ts` and the whole run on an in-memory Postgres). Next,
+   C2b-3: seat counts on careers pages behind `recruitmentPublicSeats`, and the waitlist at Apply. Then
+   C3: acknowledgements and pay sources.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -127,6 +131,13 @@ In the order it will be done. Each item names what proves it finished.
   High and Urgent figure are proposals), set a priority on any posting that is not Normal, then switch it
   on. Until then it closes nothing and shows what it would close. Whether HR may set priorities or grant
   extra days is an access change for the owner to decide.
+- Whether to switch on filled on its own (`recruitmentAutoStatus` at `/admin/feature-flags`). First read
+  the preview on `/admin/recruitment/seats`: the tile "Every seat joined: would be filled on its own" is
+  what the daily runs (04:20 UTC) would fill once it is on, at most 20 a run, and each one leaves the
+  careers pages, the jobs feed and the sitemap. The tile "Every seat joined, left for a person" is what
+  they leave alone (closing date passed, overbooked, or a joiner who finished). The filter
+  `?show=auto` lists both, each with its reason. The run needs the vacancy history table (`recruit_vacancy_events`, created by
+  **Create module tables**); without it the run writes nothing and says the history is not set up.
 - A selective forwarding server for calls above five people, and a transcription engine: each costs money
   to run, so each waits on the owner (Directive XX, AD-4).
 - Optional: a relay for participants on networks that block direct calls (many offices, some campus and
@@ -167,3 +178,20 @@ From the one public rule (C2b-1). Neither is made worse by that change.
   same request, that render decides from `is_open` alone: a held or draft posting with its box ticked
   is shown as an ordinary page instead of the "no longer here" notice, and the edge may keep that copy
   for up to twenty minutes. One failed read no longer does this (the status is read again on its own).
+
+From filled on its own (C2b-2). None is reachable until the owner switches it on.
+
+- The write is guarded on the vacancy's status and its open box, not on its seats. Each vacancy is read
+  again, with its offers, joiners and requisitions, just before its write, so the window is the moment
+  between that read and the write: a joiner or seat change recorded inside it is not seen, and the
+  history line says what was counted.
+- The switch is asked again before each write but not inside the write itself, so a switch turned off
+  in that same moment can let one more vacancy be filled. The run stops at the next one.
+- No cohort boundary is stored. A vacancy counting a joiner who finished (completed, concluded,
+  alumni) is never filled on its own; it is left for a person, and the seats page lists it.
+- The vacancy desk's and the specialisations page's own writes guard on the trimmed status, so on a
+  vacancy whose stored status is empty or has a space around it, their action is refused as changed by
+  somebody else. The daily run guards on the status exactly as stored, so it is not affected. Nothing in
+  the editors writes such a status.
+- Reading the switch also checks that its table exists, once per server instance (as every site switch
+  already does).

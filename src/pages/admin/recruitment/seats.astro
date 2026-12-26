@@ -13,6 +13,12 @@
 // the gate asks for and changes the vacancy, each with a logged reason. The confirmations recorded
 // there are read here too, so a role passes or fails the gate on both screens alike.
 //
+// THE PREVIEW OF WHAT FILLS ON ITS OWN, always on. Each role's decision under the vacancy lifecycle
+// (src/lib/recruitment/auto-status.ts): the same decideAutoStatus() over the same reads that the daily
+// run /api/cron/vacancy-lifecycle makes, so what this page says would be filled is what a run fills
+// once the owner switches recruitmentAutoStatus on. The tile, the filter and each role's sentence say
+// which; the switch itself is read strictly, and one that cannot be read is said to be unreadable.
+//
 // NO INDIVIDUAL IS SHOWN. The holder read selects ids, statuses and dates only, and the page prints
 // counts per role.
 //
@@ -27,6 +33,8 @@ import { STATUS_LABEL } from '@/lib/recruitment/seats';
 import { specialisationPlan, HR_SPECIALISATION_LISTINGS, SEATS_PER_SPECIALISATION, SPEC_HOURS_PER_WEEK, PLATFORM_PROVISIONS } from '@/lib/recruitment/internship-terms';
 import { readRoleRegister, readSeatHolders, readLinkedRequisitions, assessVacancy, summarise, byRole, type VacancyAssessment } from '@/lib/recruitment/vacancy-register';
 import { readConfirmations } from '@/lib/recruitment/store';
+import { featureSwitchState } from '@/lib/feature-flags';
+import { autoReads, decideAutoStatus, autoStatusSentence, summariseAutoStatus, fillsOnItsOwn, leftForAPerson, FILL_LIMIT, AUTO_STATUS_CRON } from '@/lib/recruitment/auto-status';
 import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
 
 const PAGE = '/admin/recruitment/seats';
@@ -46,6 +54,8 @@ const SHOWS = [
   { key: 'attention', label: 'Needs a person' },
   { key: 'disagree', label: 'Careers gate and specification disagree' },
   { key: 'waitlist', label: 'Waitlist only' },
+  { key: 'auto', label: 'Every seat joined: filled on its own, or left for a person' },
+  { key: 'filled', label: 'Filled' },
   { key: 'internships', label: 'Internships' },
   { key: 'held', label: 'Internships held by their terms' },
   { key: 'seats', label: 'With seats recorded' },
@@ -57,12 +67,13 @@ const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
 const pageParam = Number.parseInt(String(url.searchParams.get('page') || '1'), 10);
 const PER_PAGE = 50;
 
-// ---- the reads, one after another (four statements, not a fan-out) --------------------------------
+// ---- the reads, one after another (five statements, not a fan-out) --------------------------------
 const today = civilToday();
 const roles = await readRoleRegister();
 const holders = roles.readable ? await readSeatHolders() : { readable: false, joinersReadable: false, rows: [], reason: null };
 const reqs = roles.readable ? await readLinkedRequisitions() : { readable: false, rows: [], reason: null };
 const confirmations = roles.readable ? await readConfirmations() : { readable: false, tableMissing: false, rows: [], reason: null };
+const autoSwitch = await featureSwitchState('recruitmentAutoStatus');
 
 const holdersByRole = byRole(holders.rows);
 const reqsByRole = byRole(reqs.rows);
@@ -70,6 +81,25 @@ const confirmationsByRole = byRole(confirmations.rows);
 const all: VacancyAssessment[] = roles.rows.map((r) => assessVacancy(r, holdersByRole.get(r.id) || [], reqsByRole.get(r.id) || [], { todayIso: today, hoursRequired }, { confirmations: confirmationsByRole.get(r.id) || [] }));
 const recordedConfirmations = confirmations.rows.length;
 const totals = summarise(all);
+// What fills on its own, decided for every role exactly as the daily run decides it.
+const reads = autoReads(holders, reqs);
+const readsComplete = reads.holders && reads.joiners && reads.requisitions;
+const autoById = new Map(all.map((v) => [v.role.id, decideAutoStatus(v, reads, autoSwitch)]));
+const autoTotals = summariseAutoStatus([...autoById.values()]);
+const autoFull = autoTotals.move + autoTotals['switched-off'];
+const autoLeft = autoTotals['deadline-passed'] + autoTotals.overbooked + autoTotals['earlier-intake'];
+// The filter lists exactly what the two tiles count. A filled vacancy with a seat empty again is under
+// Filled, where its sentence says a person reopens it.
+const autoShows = (v: VacancyAssessment) => {
+  const d = autoById.get(v.role.id)!;
+  return fillsOnItsOwn(d) || leftForAPerson(d);
+};
+// Under a partial count every live role reads as not counted, so an empty "Every seat joined" list
+// would read as "none is full". It says the list is unknown instead.
+const autoListUnknown = show === 'auto' && !readsComplete;
+const switchLead = autoSwitch === true ? 'That is switched on'
+  : autoSwitch === false ? 'That is switched off, so nothing moves'
+  : 'The switch for it could not be read just now, so nothing moves';
 const linkedRequisitions = reqs.rows.length;
 
 // ---- the seventeen HR specialisations -----------------------------------------------------------
@@ -104,6 +134,8 @@ const filtered = all.filter((v) => {
     case 'attention': return v.distribution.attention.length > 0;
     case 'disagree': return v.disagreements.length > 0;
     case 'waitlist': return v.distribution.accepting === 'waitlist';
+    case 'auto': return autoShows(v);
+    case 'filled': return v.status === 'filled';
     case 'internships': return v.internship;
     case 'held': return !!v.terms && !v.terms.compliant;
     case 'seats': return v.counts.total != null;
@@ -128,8 +160,11 @@ const shown = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((v) => 
   syndicated: v.distribution.syndicated,
   validThrough: v.distribution.validThrough,
   reason: v.distribution.reason,
-  wouldMove: v.wouldMove ? STATUS_LABEL[v.wouldMove] : '',
-  overbooked: v.counts.overbooked,
+  // The page-level warning already says when the seats could not be counted, so the sentence is not
+  // repeated on every role.
+  autoText: readsComplete ? autoStatusSentence(autoById.get(v.role.id)!, v, autoSwitch) : '',
+  // An overbooked vacancy whose every seat has joined already says so in its sentence above.
+  overbooked: v.counts.overbooked && !(readsComplete && autoById.get(v.role.id) === 'overbooked'),
   attention: [...v.disagreements, ...v.distribution.attention],
   internship: v.internship,
   hours: v.hoursPerWeek,
@@ -166,6 +201,13 @@ const tiles = [
   { label: 'Still to fill', value: totals.toFill },
   { label: 'Waitlist only', value: totals.waitlist },
   { label: 'Overbooked', value: totals.overbooked },
+  {
+    label: autoSwitch === true ? 'Every seat joined: filled on the next daily run, at most ' + FILL_LIMIT + ' a run'
+      : autoSwitch === false ? 'Every seat joined: would be filled on its own (switched off, nothing moves)'
+      : 'Every seat joined: would be filled on its own (switch unreadable, nothing moves)',
+    value: readsComplete ? autoFull : 'Unknown',
+  },
+  { label: 'Every seat joined, left for a person', value: readsComplete ? autoLeft : 'Unknown' },
   { label: 'Pass the publication gate', value: totals.publishable },
   { label: 'Blocked from publication', value: totals.blocked },
 ];
@@ -220,6 +262,20 @@ const tiles = [
       {recordedConfirmations === 0 ? ' none is recorded yet.' : ' ' + recordedConfirmations + ' are recorded and in force.'}
       Being blocked here unpublishes nothing: what is live stays live until a person acts.
       No cohort boundary is stored, so joiners from earlier intakes count against a role's seats.
+    </p>
+  )}
+
+  {roles.readable && (
+    <p class="note" id="filled-on-its-own">
+      <strong>Filled on its own.</strong> When every approved seat of a live vacancy has a joiner, the daily run ({AUTO_STATUS_CRON})
+      marks it filled, at most {FILL_LIMIT} a run, which takes it off the careers pages, the jobs feed and the sitemap, with a line in
+      its history by Vacancy lifecycle. <strong>{switchLead}</strong>; the owner changes it on <a href="/admin/feature-flags">Feature flags</a>. It never fills a vacancy whose closing date has passed,
+      that is overbooked, or that has a joiner who finished (no cohort boundary is stored, so they may be an earlier intake): those are
+      left for a person. Both kinds are under <a href={qs({ show: 'auto' })}>Every seat joined</a>
+      ({readsComplete ? autoFull + (autoSwitch === true ? ' to be filled on its own, ' : ' that would be filled on its own, ') + autoLeft + ' left for a person' : 'unknown just now'}). Nothing is filled
+      while the seats cannot be counted completely. Reopening on its own stays dormant: the lifecycle reopens a filled vacancy only for
+      an approved requisition linked to it, nothing writes that link yet, and the daily run reopens nothing. A person reopens a vacancy
+      on its desk.
     </p>
   )}
 
@@ -283,7 +339,8 @@ const tiles = [
         {hoursRequired !== SPEC_HOURS_PER_WEEK && <input type="hidden" name="hours" value={String(hoursRequired)} />}
         <button type="submit">Show</button>
       </form>
-      <p class="sub">{filtered.length === 0 ? 'No role matches.' : 'Roles ' + firstShown + ' to ' + lastShown + ' of ' + filtered.length + '.'}</p>
+      <p class="sub">{autoListUnknown ? 'The seats could not be counted completely just now, so which roles have every seat joined is unknown.'
+        : filtered.length === 0 ? 'No role matches.' : 'Roles ' + firstShown + ' to ' + lastShown + ' of ' + filtered.length + '.'}</p>
 
       {shown.map((v) => (
         <article class={'role' + (v.attention.length ? ' att' : '')}>
@@ -311,7 +368,7 @@ const tiles = [
           {v.noOfInterns != null && v.seats === 'None recorded' && (
             <p class="hint">The AICTE form says {v.noOfInterns} intern(s). That figure is not an approval, so it is not read as seats.</p>
           )}
-          <p class="why">{v.reason}{v.wouldMove && ' On its own the lifecycle would move this to: ' + v.wouldMove + '.'}{v.overbooked && ' More people hold seats than there are seats; resolve by hand.'}</p>
+          <p class="why">{v.reason}{v.autoText && ' ' + v.autoText}{v.overbooked && ' More people hold seats than there are seats; resolve by hand.'}</p>
           {v.attention.length > 0 && <ul class="attn">{v.attention.map((a) => <li>{a}</li>)}</ul>}
           {(v.blockers.length > 0 || v.internship) && (
             <details>

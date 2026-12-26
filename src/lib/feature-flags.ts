@@ -45,6 +45,14 @@ export const FLAG_CATALOG: FlagDef[] = [
   // beyond the approved seats. Off until the owner decides, because most roles have no approved seats
   // recorded yet and every offer on them would be refused.
   { key: 'recruitmentSeatGate', env: 'RECRUITMENT_SEAT_GATE', label: 'Recruitment seat gate', desc: 'Refuse an offer (a letter issued, sent again or extended) when every approved seat of its role is held by a joiner or a live offer, when the role has no approved seats, when the vacancy is not open, or when the seats cannot be counted. Only when every seat is held can the candidate be put on the waitlist instead. Off: offers are issued as before and the offer page says when one goes beyond the seats.', def: false, group: 'Recruitment' },
+  // Read by the daily run /api/cron/vacancy-lifecycle (src/lib/recruitment/auto-status.ts), by
+  // /admin/recruitment/seats and by both vacancy desks, always through featureSwitchState(), so a switch
+  // that cannot be read writes nothing. On: a live vacancy whose every approved seat has a joiner is
+  // marked filled, which takes it off the careers pages, the jobs feed and the sitemap. Off, the default:
+  // the seats page shows what would be filled and nothing moves. Off until the owner decides, because no
+  // cohort boundary is stored yet (such vacancies are left for a person, never filled, but the owner
+  // should read the preview first).
+  { key: 'recruitmentAutoStatus', env: 'RECRUITMENT_AUTO_STATUS', label: 'Recruitment: filled on its own', desc: 'Once a day, mark a live vacancy filled when every approved seat has a joiner (at most 20 a run), which takes it off the careers pages, the jobs feed and the sitemap, with a line in its history. Never one whose closing date has passed, that is overbooked, that has a joiner who finished, or whose seats could not be counted completely: those are left for a person. Never reopens a vacancy. Off: /admin/recruitment/seats shows what would be filled, and nothing moves.', def: false, group: 'Recruitment' },
   { key: 'samarthEngagementCheckout', env: 'SAMARTH_ENGAGEMENT_CHECKOUT', label: 'SAMARTH engagement checkout', desc: 'Online payment of accepted SAMARTH quotations whose payment method is online. Off: engagements are invoiced.', def: true, group: 'SAMARTH' },
 ];
 
