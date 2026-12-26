@@ -331,7 +331,15 @@ const myDisplayName = user.email?.split('@')[0] || 'Guest';
   .era-fab, [class*="era-fab"] { display: none !important; }
 </style>
 
-<style>
+<style is:global>
+  /* GLOBAL ON PURPOSE. This block was scoped, and Astro scopes a rule by an attribute it adds only
+     to elements the TEMPLATE renders. Almost everything in a call is built by the script below
+     instead: every video tile, its name bar and icons, each chat message, caption line, flying
+     reaction, poll option row and the control-bar labels rewritten on each toggle. None of those
+     carried the attribute, so none matched a rule here, and the call grid rendered as unstyled
+     boxes with videos at their natural size. Every selector in this block starts from an mt- class
+     used only on this page, so making it global changes nothing anywhere else. */
+
   /* ===========================================================
      MEETING ROOM LAYOUT
      =========================================================== */
@@ -905,6 +913,23 @@ const myDisplayName = user.email?.split('@')[0] || 'Guest';
   .mt-toast.show { display: block; animation: toastIn 0.3s; }
   @keyframes toastIn { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
+  /* Call state on a participant's tile, and the bar that turns sound on where the browser held it. */
+  .mt-tile-state {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(0,0,0,0.62); color: #fbbf24;
+    font-family: 'Geist Mono', monospace; font-size: 10px; letter-spacing: 0.08em; font-weight: 600;
+    padding: 3px 7px; border-radius: 5px; pointer-events: none;
+  }
+  .mt-tile-state.bad { color: #fca5a5; }
+  .mt-sound {
+    position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 520;
+    display: none; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px;
+    background: #f2731c; color: #fff; border: 0; border-radius: 10px;
+    font-weight: 700; font-size: 13px; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  .mt-sound.show { display: inline-flex; }
+  .mt-sound svg { width: 16px; height: 16px; }
+
   /* Misc */
   .hidden { display: none !important; }
   .mt-empty { padding: 20px; text-align: center; color: #6e6e78; font-size: 12.5px; }
@@ -1472,6 +1497,11 @@ const myDisplayName = user.email?.split('@')[0] || 'Guest';
   <!-- Hidden video pipes -->
   <video id="localVideoPipe" autoplay muted playsinline class="hidden"></video>
   <video id="peerVideoPipe" autoplay playsinline class="hidden"></video>
+  <div id="remoteAudio" class="hidden" aria-hidden="true"></div>
+  <button type="button" class="mt-sound" id="soundUnlock">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+    Turn on sound to hear the others
+  </button>
   <canvas id="blurCanvas" width="640" height="360" class="hidden"></canvas>
   <canvas id="recordCanvas" width="1280" height="720" class="hidden"></canvas>
 
@@ -1480,7 +1510,7 @@ const myDisplayName = user.email?.split('@')[0] || 'Guest';
 <script src="/aquin-bkt.js" is:inline></script>
 <script src="/aquin-palette.js" is:inline></script>
 <script src="/aquintutor-animator-engine.js" is:inline></script>
-<script src="/meet-mesh.js" is:inline></script>
+<script src="/meet-mesh.js?v=2" is:inline></script>
 <script src="/aquin-anim-templates.js" is:inline></script>
 <script src="/aquin-scene-engine.js" is:inline></script>
 <script src="/aquin-huddle-anim.js" is:inline></script>
@@ -1563,21 +1593,76 @@ function escapeHtml(s) {
 /* ==========================================================================
    1. GET USER MEDIA  -> local stream
    ========================================================================== */
+const VIDEO_C = { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
+const AUDIO_C = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+// Camera and microphone together, then the microphone alone, then the camera alone. Asking for both
+// at once fails outright when either is missing or busy, and that used to leave the person with
+// neither: a laptop whose camera another app held could not even be heard.
 async function startLocalMedia() {
-  try {
-    state.localStream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    });
-    $('#localVideoPipe').srcObject = state.localStream;
+  const md = navigator.mediaDevices;
+  if (md && md.getUserMedia) {
+    for (const c of [{ video: VIDEO_C, audio: AUDIO_C }, { audio: AUDIO_C }, { video: VIDEO_C }]) {
+      try { state.localStream = await md.getUserMedia(c); break; } catch (e) { state.localStream = null; }
+    }
+  }
+  const hasA = !!(state.localStream && state.localStream.getAudioTracks().length);
+  const hasV = !!(state.localStream && state.localStream.getVideoTracks().length);
+  state.audioOn = hasA; state.videoOn = hasV;
+  updateMicBtn(); updateCamBtn();
+  if (!hasA && !hasV) {
+    toast('No camera or microphone could be opened. You can still see and hear everyone.');
     renderTiles();
+    return false;
+  }
+  if (!hasV) toast('No camera available: you are in the call with sound only.');
+  else if (!hasA) toast('No microphone available: the others can see you but not hear you.');
+  $('#localVideoPipe').srcObject = state.localStream;
+  renderTiles();
+  populateDeviceLists();
+  return true;
+}
+
+// Open a camera or microphone that was not there when the call started, and send it.
+async function acquireTrack(kind) {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(kind === 'video' ? { video: VIDEO_C } : { audio: AUDIO_C });
+    const t = kind === 'video' ? s.getVideoTracks()[0] : s.getAudioTracks()[0];
+    if (!t) return false;
+    if (!state.localStream) state.localStream = new MediaStream();
+    state.localStream.addTrack(t);
+    $('#localVideoPipe').srcObject = state.localStream;
+    if (kind === 'audio' && !state.speakerWatch) startActiveSpeakerDetection();
     populateDeviceLists();
     return true;
   } catch (e) {
-    toast('Camera/mic permission denied — joining audio-off');
-    state.audioOn = false; state.videoOn = false;
-    updateMicBtn(); updateCamBtn();
+    toast(kind === 'video' ? 'The camera could not be opened.' : 'The microphone could not be opened.');
     return false;
+  }
+}
+
+// Change camera or microphone mid-call. The new track replaces the old one in what is being sent,
+// so nobody has to reconnect.
+async function switchDevice(kind, deviceId) {
+  if (!deviceId || !navigator.mediaDevices) return;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(kind === 'video'
+      ? { video: Object.assign({}, VIDEO_C, { deviceId: { exact: deviceId } }) }
+      : { audio: Object.assign({}, AUDIO_C, { deviceId: { exact: deviceId } }) });
+    const t = kind === 'video' ? s.getVideoTracks()[0] : s.getAudioTracks()[0];
+    if (!t) return;
+    if (!state.localStream) state.localStream = new MediaStream();
+    const old = kind === 'video' ? state.localStream.getVideoTracks() : state.localStream.getAudioTracks();
+    state.localStream.addTrack(t);
+    if (kind === 'video') state.videoOn = true; else state.audioOn = true;
+    t.enabled = true;
+    $('#localVideoPipe').srcObject = state.localStream;
+    updateMicBtn(); updateCamBtn();
+    syncOutgoing();
+    old.forEach(o => { state.localStream.removeTrack(o); o.stop(); });
+    renderTiles();
+    toast(kind === 'video' ? 'Camera changed' : 'Microphone changed');
+  } catch (e) {
+    toast('That device could not be opened. It may be in use by another app.');
   }
 }
 
@@ -1596,6 +1681,11 @@ async function populateDeviceLists() {
     if (spks.length) {
       $('#spkSelect').innerHTML = spks.map(d => `<option value="${d.deviceId}">${escapeHtml(d.label || 'Speaker')}</option>`).join('');
     }
+    // Show the device actually in use, not the first in the list.
+    const cur = (k) => { const t = state.localStream && (k === 'video' ? state.localStream.getVideoTracks()[0] : state.localStream.getAudioTracks()[0]); try { return t ? (t.getSettings().deviceId || '') : ''; } catch (e) { return ''; } };
+    if (cur('video') && cams.some(d => d.deviceId === cur('video'))) $('#camSelect').value = cur('video');
+    if (cur('audio') && mics.some(d => d.deviceId === cur('audio'))) $('#micSelect').value = cur('audio');
+    if (state.sinkId && spks.some(d => d.deviceId === state.sinkId)) $('#spkSelect').value = state.sinkId;
   } catch {}
 }
 
@@ -1653,31 +1743,176 @@ async function startLoopbackPC() {
   await state.pcLocal.setRemoteDescription(answer);
 }
 
-// Real multi-peer MESH — every participant who opens this room connects to every other
-// over WebRTC (signaling via /api/portal/meet/<room>/signal). Falls back to the loopback
-// demo if the mesh client or signaling isn't available, so the room never breaks.
-function startMesh() {
-  if (!window.AquinMesh || !state.localStream) return startLoopbackPC();
-  const stream = (state.blurOn && state.blurredStream) ? state.blurredStream : state.localStream;
+// Real multi-peer MESH: every participant connects to every other over WebRTC, signalling through
+// /api/portal/meet/<room>/signal (public/meet-mesh.js). Built for small calls, two to five people.
+//
+// EVERYBODY JOINS, with or without a camera or microphone. This used to start the call only when a
+// camera or microphone had opened, so a person without one sat in an empty room while the others
+// saw them in the attendance list.
+
+// Address-discovery and relay servers for this call. Fetched once. A failure falls back to the
+// mesh's built-in default, which is what every call used before a relay could be configured.
+async function meetIce() {
+  if (state.ice !== undefined) return state.ice;
+  try {
+    const r = await fetch('/api/portal/meet/ice', { credentials: 'same-origin', cache: 'no-store' });
+    const j = await r.json();
+    state.ice = (j && j.ok && Array.isArray(j.iceServers)) ? j : null;
+  } catch (e) { state.ice = null; }
+  return state.ice;
+}
+
+async function startMesh() {
+  if (!window.AquinMesh) return startLoopbackPC();
+  const room = state.roomId || roomId;
+  const ice = await meetIce();
+  if (state.mesh || (state.roomId || roomId) !== room) return;   // moved room while waiting
   state.mesh = window.AquinMesh.join({
-    roomId: (state.roomId || roomId), peerId: userId, name: myDisplayName, localStream: stream,
+    roomId: room, peerId: userId, name: myDisplayName,
+    iceServers: ice && ice.iceServers,
     onPeerStream: (pid, s) => {
-      let p = state.participants.find(x => x.id === pid);
-      if (!p) state.participants.push({ id: pid, name: 'Participant', muted: false, camOff: false, hand: false, signal: 3, isLocal: false, color: hsl(pid), srcObject: s, isHost: false, role: 'attendee' });
-      else p.srcObject = s;
+      const p = participantFor(pid);
+      p.srcObject = s;
+      attachRemoteAudio(pid, s);
       renderTiles();
     },
-    onPeerLeave: (pid) => { state.participants = state.participants.filter(x => x.id !== pid); renderTiles(); },
-    onData: (from, payload) => onDataChannelMessage(JSON.stringify(payload)),
-    onRoster: (list) => {
-      (list || []).forEach(r => { const p = state.participants.find(x => x.id === r.peerId); if (p && r.name) p.name = r.name; });
-      const live = new Set((list || []).map(r => r.peerId).concat([userId]));
-      state.participants = state.participants.filter(x => x.isLocal || live.has(x.id) || x.srcObject);
+    onPeerLeave: (pid) => {
+      state.participants = state.participants.filter(x => x.id !== pid);
+      forgetPeerMedia(pid);
+      if (state.pinnedId === pid) state.pinnedId = null;
       renderTiles();
-      // H1 late-join: when the roster changes, the presenter re-broadcasts the current board state
-      if (window.huddleAnim && isHost) window.huddleAnim.onMessage({ type: 'aquin-anim-req' });
-    }
+    },
+    onPeerState: onPeerState,
+    onData: (from, payload) => onDataChannelMessage(JSON.stringify(payload), from),
+    onRoster: onRoster,
   });
+  syncOutgoing();
+}
+
+function participantFor(pid, name) {
+  let p = state.participants.find(x => x.id === pid);
+  if (!p) {
+    p = { id: pid, name: name || 'Participant', muted: false, camOff: false, hand: false, screen: false, signal: 2, conn: 'connecting', isLocal: false, color: hsl(pid), srcObject: null, isHost: false, role: 'attendee' };
+    state.participants.push(p);
+  } else if (name) {
+    p.name = name;
+  }
+  return p;
+}
+
+// The roster arrives on every poll (every second or two). The tiles are redrawn, and the board and
+// my microphone/camera state re-sent, only when who is here has actually changed: redrawing on every
+// poll restarted every video, and re-sending on every poll was a database write per second per host.
+function onRoster(list) {
+  list = list || [];
+  list.forEach(r => { if (r && r.peerId != null && String(r.peerId) !== String(userId)) participantFor(String(r.peerId), r.name); });
+  const live = new Set(list.map(r => String(r.peerId)).concat([String(userId)]));
+  const gone = state.participants.filter(x => !(x.isLocal || live.has(String(x.id)) || x.srcObject));
+  if (gone.length) {
+    state.participants = state.participants.filter(x => gone.indexOf(x) < 0);
+    gone.forEach(x => forgetPeerMedia(x.id));
+  }
+  const key = state.participants.map(p => p.id + ':' + p.name).sort().join('|');
+  if (key === state.rosterKey) return;
+  state.rosterKey = key;
+  renderTiles();
+  announceAv();
+  sizeNotice();
+  // H1 late-join: when the roster changes, the presenter re-broadcasts the current board state
+  if (window.huddleAnim && isHost) window.huddleAnim.onMessage({ type: 'aquin-anim-req' });
+}
+
+function sizeNotice() {
+  const n = state.participants.length;
+  if (n > 5 && !state.sizeWarned) {
+    state.sizeWarned = true;
+    toast(n + ' people are in this room. Calls here are built for up to five, so video may stutter.');
+  }
+  if (n <= 5) state.sizeWarned = false;
+}
+
+function onPeerState(pid, st) {
+  const p = participantFor(pid);
+  p.conn = st;
+  p.signal = st === 'connected' ? 3 : st === 'reconnecting' ? 1 : 0;
+  if (st === 'unreachable' && !p.warned) {
+    p.warned = true;
+    const relay = !!(state.ice && state.ice.relay);
+    toast('Cannot connect to ' + p.name + '. A network on one side may be blocking calls' + (relay ? '. Still trying.' : ', and no relay server is set up to get around that. Still trying.'));
+  }
+  if (st === 'connected') p.warned = false;
+  renderTiles();
+}
+
+// What this page sends. A shared screen takes the place of the camera, the blurred picture takes the
+// place of the plain one, and switching between them replaces the track: nobody reconnects.
+function outgoingVideo() {
+  const sv = state.screenStream && state.screenStream.getVideoTracks()[0];
+  if (sv && sv.readyState !== 'ended') return { track: sv, screen: true };
+  const bv = state.blurOn && state.blurredStream && state.blurredStream.getVideoTracks()[0];
+  if (bv) return { track: bv, screen: false };
+  const cv = state.localStream && state.localStream.getVideoTracks()[0];
+  return { track: cv || null, screen: false };
+}
+function syncOutgoing() {
+  if (state.mesh && state.mesh.setTrack) {
+    const a = state.localStream && state.localStream.getAudioTracks()[0];
+    state.mesh.setTrack('audio', a || null);
+    const v = outgoingVideo();
+    state.mesh.setTrack('video', v.track, { screen: v.screen });
+  }
+  announceAv();
+}
+// Microphone, camera, hand and screen state, told to the others. A muted microphone sends silence and
+// a camera turned off sends black, so without this the others could not tell either from a fault.
+let avTimer = null;
+function announceAv() {
+  clearTimeout(avTimer);
+  avTimer = setTimeout(() => {
+    if (!state.mesh) return;
+    sendData({ type: 'av-state', audio: !!state.audioOn, video: !!state.videoOn, hand: !!state.handRaised, screen: !!state.screenStream });
+  }, 250);
+}
+
+// Sound plays through one audio element per person, kept outside the tile grid, so a redraw of the
+// grid (or class mode hiding a tile) never cuts anybody off. Every video element is muted.
+state.audioEls = {};
+state.videoEls = {};
+function attachRemoteAudio(pid, stream) {
+  let a = state.audioEls[pid];
+  if (!a) {
+    a = document.createElement('audio');
+    a.autoplay = true;
+    state.audioEls[pid] = a;
+    $('#remoteAudio').appendChild(a);
+    if (state.sinkId && a.setSinkId) a.setSinkId(state.sinkId).catch(() => {});
+  }
+  if (a.srcObject !== stream) a.srcObject = stream;
+  playOrAsk(a);
+}
+function forgetPeerMedia(pid) {
+  const a = state.audioEls[pid];
+  if (a) { try { a.srcObject = null; a.remove(); } catch {} delete state.audioEls[pid]; }
+  const v = state.videoEls[pid];
+  if (v) { try { v.srcObject = null; } catch {} delete state.videoEls[pid]; }
+}
+// A browser may refuse to start sound until the person has clicked something on the page. When it
+// does, say so with one button rather than leaving a silent call that looks like a broken one.
+function playOrAsk(el) {
+  let pr = null;
+  try { pr = el.play(); } catch (e) { pr = null; }
+  if (pr && pr.catch) pr.catch(e => { if (e && e.name === 'NotAllowedError') $('#soundUnlock').classList.add('show'); });
+}
+function unlockSound() {
+  $('#soundUnlock').classList.remove('show');
+  Object.keys(state.audioEls).forEach(k => playOrAsk(state.audioEls[k]));
+  Object.keys(state.videoEls).forEach(k => { const v = state.videoEls[k]; if (v.srcObject && v.paused) playOrAsk(v); });
+}
+function setSpeaker(id) {
+  state.sinkId = id;
+  if (!('setSinkId' in HTMLMediaElement.prototype)) { toast('This browser cannot choose a speaker; it uses the system default.'); return; }
+  Object.keys(state.audioEls).forEach(k => { state.audioEls[k].setSinkId(id).catch(() => {}); });
+  toast('Speaker changed');
 }
 
 // Send an app-level message (chat, whiteboard stroke, reaction) to everyone — over the
@@ -1687,10 +1922,19 @@ function sendData(obj) {
   if (state.dc && state.dc.readyState === 'open') { try { state.dc.send(JSON.stringify(obj)); } catch {} }
 }
 
-function onDataChannelMessage(raw) {
+function onDataChannelMessage(raw, from) {
   try {
     const msg = JSON.parse(raw);
-    if (msg.type === 'chat') {
+    if (msg.type === 'av-state') {
+      // `from` is the sender as the signalling server recorded it, never a field of the message.
+      if (!from || String(from) === String(userId)) return;
+      const p = participantFor(String(from));
+      p.muted = !msg.audio;
+      p.camOff = !msg.video && !msg.screen;
+      p.hand = !!msg.hand;
+      p.screen = !!msg.screen;
+      renderTiles();
+    } else if (msg.type === 'chat') {
       appendChatMsg({ display_name: msg.from || 'Peer', body: msg.body, is_private_to: null });
     } else if (msg.type === 'stroke') {
       drawRemoteStroke(msg);
@@ -1735,7 +1979,9 @@ function haFire(kind, payload, summary) {
 function switchMeshRoom(newId) {
   if (state.roomId === newId) return;
   if (state.mesh) { try { state.mesh.leave(); } catch {} state.mesh = null; }
+  state.participants.filter(p => !p.isLocal).forEach(p => forgetPeerMedia(p.id));
   state.participants = state.participants.filter(p => p.isLocal);   // drop peers from the old room
+  state.rosterKey = null;
   renderTiles();
   state.roomId = newId; window.huddleAnim = null;                   // re-init the board for the new room
   startMesh(); initHuddleAnim();
@@ -1854,20 +2100,29 @@ if (typeof document !== 'undefined') { if (document.readyState !== 'loading') in
    ========================================================================== */
 async function startScreenShare() {
   if (state.screenStream) return stopScreenShare();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot share its screen. Most phones cannot.'); return; }
   try {
     state.screenStream = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: 30 },
       audio: true
     });
-    state.screenStream.getVideoTracks()[0].onended = () => stopScreenShare();
+    const sv = state.screenStream.getVideoTracks()[0];
+    if (sv) {
+      sv.onended = () => stopScreenShare();
+      try { sv.contentHint = 'detail'; } catch {}   // keep text sharp rather than motion smooth
+    }
+    // Sent in place of the camera. This used to show only on the sharer's own screen.
+    syncOutgoing();
     renderTiles();
     $('#shareBtn').classList.add('on');
     toast('Sharing screen');
   } catch (e) { toast('Share cancelled'); }
 }
 function stopScreenShare() {
-  if (state.screenStream) state.screenStream.getTracks().forEach(t => t.stop());
+  const old = state.screenStream;
   state.screenStream = null;
+  syncOutgoing();   // back to the camera before the screen track stops, so nobody sees a gap
+  if (old) old.getTracks().forEach(t => t.stop());
   $('#shareBtn').classList.remove('on');
   renderTiles();
 }
@@ -1988,15 +2243,18 @@ function startBlur() {
   }
   loop();
   state.blurredStream = cv.captureStream(24);
-  // Replace local video tile with blurred stream
+  // The blurred picture is what the others receive too. It used to replace only this page's own tile.
+  syncOutgoing();
   renderTiles();
 }
 function stopBlur() {
   state.blurOn = false;
   $('#blurState').textContent = 'OFF';
   if (blurRafId) cancelAnimationFrame(blurRafId);
-  if (state.blurredStream) state.blurredStream.getTracks().forEach(t => t.stop());
+  const old = state.blurredStream;
   state.blurredStream = null;
+  syncOutgoing();
+  if (old) old.getTracks().forEach(t => t.stop());
   renderTiles();
 }
 
@@ -2060,40 +2318,82 @@ function visibleTiles() {
   const ids = new Set(set.map(v => v.id));
   return state.participants.filter(p => ids.has(p.id));
 }
+// Video elements live across redraws. The grid's HTML is rebuilt on every change, and rebuilding it
+// used to create a new element for every person each time, so every video went black and restarted
+// whenever anyone joined, left, muted or raised a hand. Each person's element is made once, and put
+// back into the new grid in the same task the grid was rebuilt in: a media element taken out of the
+// page and put back before the browser next settles never pauses.
+function videoEl(key) {
+  let v = state.videoEls[key];
+  if (!v) {
+    v = document.createElement('video');
+    v.autoplay = true; v.playsInline = true; v.muted = true;   // sound comes from the audio elements
+    v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+    state.videoEls[key] = v;
+  }
+  return v;
+}
+function streamFor(key) {
+  if (key === '__share') return state.screenStream;
+  if (String(key) === String(userId)) return state.blurOn && state.blurredStream ? state.blurredStream : state.localStream;
+  const p = state.participants.find(x => String(x.id) === String(key));
+  return p ? p.srcObject : null;
+}
+function bindVideo(v, stream) {
+  if (v.srcObject !== (stream || null)) v.srcObject = stream || null;
+  if (stream && v.paused) playOrAsk(v);
+}
+
 function renderTiles() {
   const grid = $('#tileGrid');
-  const hasShare = !!state.screenStream;
   const tiles = visibleTiles();
+  // A shared screen takes the stage: this page's own, or a participant's. A participant's is known
+  // from their av-state message, because the picture alone cannot say it is a screen.
+  const remoteSharer = state.screenStream ? null : state.participants.find(p => !p.isLocal && p.screen && p.srcObject);
+  const hasShare = !!state.screenStream || !!remoteSharer;
   grid.className = 'mt-grid' + (hasShare ? ' share-on' : '');
 
   let html = '';
 
   if (hasShare) {
+    // The count rule is declared after the share rule and would otherwise override its columns.
+    grid.removeAttribute('data-count');
+    const who = remoteSharer ? remoteSharer.name : myDisplayName;
+    const key = remoteSharer ? remoteSharer.id : '__share';
     html += `
       <div class="mt-tile share-tile">
-        <video autoplay playsinline id="shareVideo"></video>
+        <div data-vslot="${escapeHtml(key)}"></div>
         <div class="mt-tile-overlay">
           <span class="mt-tile-name">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
-            ${escapeHtml(myDisplayName)} - presenting
+            ${escapeHtml(who)} - presenting
           </span>
         </div>
       </div>
       <div class="tile-strip" id="tileStrip"></div>
     `;
   } else {
-    const n = tiles.length;
-    grid.setAttribute('data-count', String(Math.min(n, 49)));
+    grid.setAttribute('data-count', String(Math.min(tiles.length, 49)));
   }
 
   const tileHtml = (p) => {
     const isMe = p.isLocal;
     const ringClass = (state.pinnedId === p.id) ? ' pinned' : '';
-    const signalClass = `s${p.signal || 3}`;
+    const picture = isMe
+      ? !!(state.localStream && state.localStream.getVideoTracks().length) && state.videoOn
+      : !!p.srcObject && !p.camOff;
+    const signalClass = 's' + (isMe ? 3 : (p.signal == null ? 3 : p.signal));
+    let badge = '';
+    if (!isMe) {
+      if (p.conn === 'unreachable') badge = '<span class="mt-tile-state bad">NO CONNECTION</span>';
+      else if (p.conn === 'reconnecting') badge = '<span class="mt-tile-state">RECONNECTING</span>';
+      else if (p.conn === 'connecting' || !p.srcObject) badge = '<span class="mt-tile-state">CONNECTING</span>';
+    }
     return `
       <div class="mt-tile${ringClass}" data-pid="${escapeHtml(p.id)}">
-        ${(isMe || p.srcObject) ? `<video autoplay playsinline ${isMe ? 'muted' : ''} id="vid-${escapeHtml(p.id)}"></video>` : ''}
-        ${(!isMe && !p.srcObject) ? `<div class="placeholder" style="background: linear-gradient(135deg, ${p.color}, #0c0e14);">${escapeHtml((p.name||'?').slice(0,1).toUpperCase())}</div>` : ''}
+        ${(isMe || p.srcObject) ? `<div data-vslot="${escapeHtml(p.id)}"></div>` : ''}
+        ${!picture ? `<div class="placeholder" style="background: linear-gradient(135deg, ${p.color}, #0c0e14);">${escapeHtml((p.name||'?').slice(0,1).toUpperCase())}</div>` : ''}
+        ${badge}
         <div class="mt-signal ${signalClass}"><span></span><span></span><span></span></div>
         <div class="mt-tile-overlay">
           <span class="mt-tile-name">
@@ -2110,28 +2410,24 @@ function renderTiles() {
     `;
   };
 
+  // The person presenting is on the stage, so their element is not also wanted in the strip.
+  const list = remoteSharer ? tiles.filter(p => p.id !== remoteSharer.id) : tiles;
   if (hasShare) {
-    const inner = tiles.slice(0, 6).map(tileHtml).join('');
+    const inner = list.slice(0, 6).map(tileHtml).join('');
     html = html.replace('<div class="tile-strip" id="tileStrip"></div>', `<div class="tile-strip" id="tileStrip">${inner}</div>`);
   } else {
-    html += tiles.slice(0, 49).map(tileHtml).join('');
+    html += list.slice(0, 49).map(tileHtml).join('');
   }
 
   grid.innerHTML = html;
 
-  // Wire video srcObjects after DOM update
-  state.participants.forEach(p => {
-    const v = document.getElementById('vid-' + p.id);
-    if (!v) return;
-    if (p.isLocal) {
-      v.srcObject = state.blurOn && state.blurredStream ? state.blurredStream : state.localStream;
-    } else if (p.srcObject) {
-      v.srcObject = p.srcObject;
-    }
+  // Same task as the rebuild above: put each person's own video element back in its slot.
+  grid.querySelectorAll('[data-vslot]').forEach(slot => {
+    const key = slot.getAttribute('data-vslot');
+    const v = videoEl(key);
+    slot.replaceWith(v);
+    bindVideo(v, streamFor(key));
   });
-  if (hasShare) {
-    const sv = $('#shareVideo'); if (sv) sv.srcObject = state.screenStream;
-  }
 
   // Wire tile click -> pin
   $$('.mt-tile').forEach(t => {
@@ -2143,14 +2439,16 @@ function renderTiles() {
   });
 
   // Update attendee count
-  $('#attendeeCount').textContent = `${state.participants.length} IN ROOM`;
+  const n = state.participants.length;
+  $('#attendeeCount').textContent = `${n} IN ROOM` + (n > 5 ? ' - BEST WITH 5 OR FEWER' : '');
 }
 
 /* ==========================================================================
    ACTIVE-SPEAKER DETECTION via WebAudio analyser on local stream
    ========================================================================== */
 function startActiveSpeakerDetection() {
-  if (!state.localStream) return;
+  if (!state.localStream || !state.localStream.getAudioTracks().length || state.speakerWatch) return;
+  state.speakerWatch = true;
   try {
     const ac = state.audioCtx = state.audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     const src = ac.createMediaStreamSource(state.localStream);
@@ -2194,22 +2492,38 @@ function updateCamBtn() {
   state.participants[0].camOff = !state.videoOn;
 }
 
-function toggleMic() {
-  state.audioOn = !state.audioOn;
+async function toggleMic() {
+  const has = !!(state.localStream && state.localStream.getAudioTracks().length);
+  if (!has) {
+    // No microphone when the call started: open one now and send it.
+    if (!(await acquireTrack('audio'))) return;
+    state.audioOn = true;
+  } else {
+    state.audioOn = !state.audioOn;
+  }
   if (state.localStream) state.localStream.getAudioTracks().forEach(t => t.enabled = state.audioOn);
   updateMicBtn();
+  syncOutgoing();
   renderTiles();
 }
-function toggleCam() {
-  state.videoOn = !state.videoOn;
+async function toggleCam() {
+  const has = !!(state.localStream && state.localStream.getVideoTracks().length);
+  if (!has) {
+    if (!(await acquireTrack('video'))) return;
+    state.videoOn = true;
+  } else {
+    state.videoOn = !state.videoOn;
+  }
   if (state.localStream) state.localStream.getVideoTracks().forEach(t => t.enabled = state.videoOn);
   updateCamBtn();
+  syncOutgoing();
   renderTiles();
 }
 function toggleHand() {
   state.handRaised = !state.handRaised;
   state.participants[0].hand = state.handRaised;
   $('#handBtn').classList.toggle('on', state.handRaised);
+  announceAv();
   renderTiles();
   toast(state.handRaised ? 'Hand raised' : 'Hand lowered');
 }
@@ -2689,6 +3003,7 @@ async function endCall() {
   try {
     stopRecording();
     stopCaptions();
+    if (state.mesh) state.mesh.leave();
     if (state.localStream) state.localStream.getTracks().forEach(t => t.stop());
     if (state.screenStream) state.screenStream.getTracks().forEach(t => t.stop());
     if (state.pcLocal) state.pcLocal.close();
@@ -2870,12 +3185,16 @@ async function init() {
     if (act === 'ask-mute') { toast('Asked to mute'); }
   }));
 
-  // Setup pipelines
+  // Devices chosen mid-call, and the sound bar.
+  $('#camSelect')?.addEventListener('change', (e) => { const o = e.target.selectedOptions && e.target.selectedOptions[0]; if (o && o.hasAttribute('value')) switchDevice('video', e.target.value); });
+  $('#micSelect')?.addEventListener('change', (e) => { const o = e.target.selectedOptions && e.target.selectedOptions[0]; if (o && o.hasAttribute('value')) switchDevice('audio', e.target.value); });
+  $('#spkSelect')?.addEventListener('change', (e) => { const o = e.target.selectedOptions && e.target.selectedOptions[0]; if (o && o.hasAttribute('value')) setSpeaker(e.target.value); });
+  $('#soundUnlock')?.addEventListener('click', unlockSound);
+
+  // Setup pipelines. The call starts whether or not a camera or microphone opened.
   await startLocalMedia();
-  if (state.localStream) {
-    startMesh();
-    startActiveSpeakerDetection();
-  }
+  startMesh();
+  startActiveSpeakerDetection();
 
   // Whiteboard
   setupWhiteboard();
@@ -2907,7 +3226,10 @@ async function init() {
   }
 }
 
-window.addEventListener('beforeunload', () => {
+// Leaving, on every way a page goes away. beforeunload alone misses a phone switching apps and a tab
+// closed by the system, which fire only pagehide; without a leave the others wait out the roster
+// timeout looking at a frozen tile. leave() is safe to call twice.
+function leaveCall() {
   try {
     if (state.mesh) state.mesh.leave();
     if (state.localStream) state.localStream.getTracks().forEach(t => t.stop());
@@ -2915,7 +3237,11 @@ window.addEventListener('beforeunload', () => {
     if (state.pcLocal) state.pcLocal.close();
     if (state.pcRemote) state.pcRemote.close();
   } catch {}
-});
+}
+window.addEventListener('beforeunload', leaveCall);
+window.addEventListener('pagehide', leaveCall);
+// A page restored from the back/forward cache has a closed call and stopped devices: start again.
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
 init();
 </script>

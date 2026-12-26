@@ -33,6 +33,7 @@ Last updated: 2026-12-26.
 ## Directive XX: Meet, Calendar, Forms
 
 Traced requirement by requirement in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first
-audit 2026-12-26). Built so far: the owner's hiring deadline rule (XX-H), closing nothing until the owner
-switches it on. Conferencing media infrastructure (XX-2) and transcription (XX-3) wait on owner decisions
-that involve spending (AD-4).
+audit 2026-12-26). Built so far: the owner's hiring deadline rule (XX-H, #81), closing nothing until the
+owner switches it on; and calls of two to five people that hold up (XX-1), with a relay as an optional
+connector the owner can configure (XX-2). A forwarding server for larger calls (XX-2) and transcription
+(XX-3) wait on owner decisions that involve spending (AD-4).

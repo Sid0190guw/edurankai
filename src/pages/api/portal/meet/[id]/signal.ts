@@ -2,8 +2,15 @@
 // participants can find each other and exchange SDP/ICE. Serverless-friendly (HTTP polling over
 // Postgres, no persistent socket). Self-bootstraps its tables.
 //
-//   POST { action:'join'|'heartbeat'|'leave'|'signal', peerId, name?, to?, kind?, payload? }
+//   POST { action:'join'|'heartbeat'|'leave'|'signal', peerId, sid?, name?, to?, kind?, payload? }
+//        join -> { roster, cursor }   (cursor: the room's last signal id BEFORE this join)
 //   GET  ?peerId=X&since=<cursor>  -> { roster:[...live peers...], signals:[...], cursor }
+//
+// `sid` is the page load's own id (public/meet-mesh.js version 2). With it, the join and leave
+// notices this endpoint writes carry the same envelope the client uses for everything else —
+// { v:2, sid, to:null, gen:0, body } — so the other participants can tell a reload from a second
+// person and ignore a late 'leave' from the page that was just replaced. Without it (an old cached
+// page) the notices keep their old shape, which version 2 ignores and version 1 still understands.
 //
 // ═══ THE HOLE THIS FILE USED TO BE ═══
 //
@@ -47,6 +54,7 @@ import { sql } from 'drizzle-orm';
 // by every other participant's ticks, until the instance has no connections left for anything else.
 // Bounded, and deliberately NOT retried — see the note at the admit() call.
 import { withDbTimeout } from '@/lib/db-timeout';
+import { sidOf, noticePayload } from '@/lib/meet-signal';
 
 export const prerender = false;
 
@@ -134,6 +142,7 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
   try { b = await request.json(); } catch { return json({ ok: false, error: 'bad json' }, 400); }
   const peerId = String(b.peerId || '').slice(0, 80);
   if (!peerId) return json({ ok: false, error: 'peerId required' }, 400);
+  const sid = sidOf(b.sid);
 
   // AUTHORISE BEFORE THE HANDLER RUNS — before any read of the roster and before any write.
   const verdict = await admit(roomId, peerId, locals);
@@ -148,19 +157,30 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
       const displayName = verdict.managed
         ? String((locals as any)?.user?.name || (locals as any)?.user?.email || claimed || '').slice(0, 120)
         : claimed;
+      // The joiner reads signals from here on, not from the start of the room's last minute: what
+      // came before this join was addressed to whoever was in the room then (often this same person's
+      // previous page load), and acting on it is how a reload used to break the call. Read BEFORE the
+      // join notice is written, so the cursor sits just below it.
+      let cursor = 0;
+      if (b.action === 'join') {
+        const top = rows(await db.execute(sql`SELECT COALESCE(MAX(id), 0) AS c FROM meet_signals WHERE room_id = ${roomId}`));
+        cursor = Number(top[0]?.c || 0) || 0;
+      }
       await db.execute(sql`INSERT INTO meet_presence (room_id, peer_id, name, last_seen)
         VALUES (${roomId}, ${peerId}, ${displayName}, NOW())
         ON CONFLICT (room_id, peer_id) DO UPDATE SET last_seen = NOW(), name = COALESCE(EXCLUDED.name, meet_presence.name)`);
       if (b.action === 'join') {
         // announce join to the room so existing peers initiate a connection
-        await db.execute(sql`INSERT INTO meet_signals (room_id, from_peer, to_peer, kind, payload) VALUES (${roomId}, ${peerId}, NULL, 'join', ${JSON.stringify({ name: displayName })}::jsonb)`);
+        await db.execute(sql`INSERT INTO meet_signals (room_id, from_peer, to_peer, kind, payload) VALUES (${roomId}, ${peerId}, NULL, 'join', ${noticePayload('join', sid, displayName)}::jsonb)`);
       }
       const roster = rows(await db.execute(sql`SELECT peer_id, name FROM meet_presence WHERE room_id = ${roomId} AND last_seen > NOW() - ${sql.raw(LIVE)}`));
-      return json({ ok: true, roster: roster.map((r: any) => ({ peerId: r.peer_id, name: r.name })) });
+      const out: any = { ok: true, roster: roster.map((r: any) => ({ peerId: r.peer_id, name: r.name })) };
+      if (b.action === 'join') out.cursor = cursor;
+      return json(out);
     }
     if (b.action === 'leave') {
       await db.execute(sql`DELETE FROM meet_presence WHERE room_id = ${roomId} AND peer_id = ${peerId}`).catch((e: any) => console.error('[api/portal/meet/signal] leave presence', causeOf(e)));
-      await db.execute(sql`INSERT INTO meet_signals (room_id, from_peer, to_peer, kind, payload) VALUES (${roomId}, ${peerId}, NULL, 'leave', '{}'::jsonb)`).catch((e: any) => console.error('[api/portal/meet/signal] leave signal', causeOf(e)));
+      await db.execute(sql`INSERT INTO meet_signals (room_id, from_peer, to_peer, kind, payload) VALUES (${roomId}, ${peerId}, NULL, 'leave', ${noticePayload('leave', sid, '')}::jsonb)`).catch((e: any) => console.error('[api/portal/meet/signal] leave signal', causeOf(e)));
       return json({ ok: true });
     }
     if (b.action === 'signal') {

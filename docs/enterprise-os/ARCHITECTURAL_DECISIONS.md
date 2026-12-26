@@ -61,11 +61,17 @@ change), or deciding that HR may set priorities or grant extensions (an access c
 ## AD-4. Conferencing media infrastructure: not chosen yet
 
 Today's meetings connect every participant to every other directly, with signalling over Postgres and a
-public STUN server. That is enough for small calls and nothing more: there is no TURN relay for networks
-that block direct connections, and no selective forwarding server for group calls, webinars or server-side
-recording. Choosing one is a spending decision (servers, bandwidth, TURN traffic, storage) that the
-directive reserves for the owner (XX-36). Until it is taken, conferencing work stays on what does not
-depend on it: scheduling, calendar entries, attendance records and governance.
+public STUN server. That is enough for small calls and nothing more: there is no selective forwarding
+server for group calls, webinars or server-side recording. Choosing one is a spending decision (servers,
+bandwidth, storage) that the directive reserves for the owner (XX-36). Until it is taken, conferencing work
+stays on what does not depend on it: scheduling, calendar entries, attendance records and governance.
+
+**Decided 2026-12-26, on the owner's word that two to five people is enough for now:** the direct mesh is
+made reliable for that size rather than replaced (`public/meet-mesh.js` version 2). A TURN relay, for
+networks that block direct connections, is an optional connector under the sovereignty rule: the code reads
+`MEET_TURN_URLS` and a shared secret or fixed credentials, issues short-lived credentials to signed-in
+callers only, and does nothing at all until the owner configures a relay. The forwarding server is still
+not chosen.
 
 ## AD-5. Forms build on the existing form builder, not on the talent tables
 

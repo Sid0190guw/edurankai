@@ -162,6 +162,20 @@ export const REQUIREMENTS: readonly EnvRequirement[] = Object.freeze([
   { name: 'LIVE_EGRESS_CHANNEL_LABEL', severity: 'optional',
     breaks: 'The connected channel is described generically in the admin screen.' },
 
+  // ---- the meeting relay connector (src/lib/meet-ice.ts) ----
+  // All absent is the normal state: calls connect directly, which works on most home and mobile
+  // networks and fails on networks that block traffic between devices.
+  { name: 'MEET_STUN_URLS', severity: 'optional',
+    breaks: 'Meetings use the built-in public address-discovery server.' },
+  { name: 'MEET_TURN_URLS', severity: 'optional',
+    breaks: 'Meetings have no relay: a participant on a network that blocks direct calls (many offices, some campus and hotel Wi-Fi) is in the roster but never gets a picture or sound.' },
+  { name: 'MEET_TURN_SECRET', severity: 'optional',
+    breaks: 'No short-lived relay credentials are issued; the fixed username and credential are used if set, otherwise there is no relay.' },
+  { name: 'MEET_TURN_USERNAME', severity: 'optional',
+    breaks: 'Used only when no relay secret is set: without it (and the credential) there is no relay.' },
+  { name: 'MEET_TURN_CREDENTIAL', severity: 'optional',
+    breaks: 'Used only when no relay secret is set: without it (and the username) there is no relay.' },
+
   { name: 'S3_ENDPOINT', severity: 'optional', breaks: 'S3 storage is not used; the Blob store or the dev store is used instead.' },
   { name: 'S3_BUCKET', severity: 'optional', breaks: 'S3 storage is not used.' },
   { name: 'S3_ACCESS_KEY_ID', severity: 'optional', breaks: 'S3 storage is not used.' },
