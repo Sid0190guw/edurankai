@@ -15,7 +15,11 @@
 // THE GATE: requireHrDesk() and roles.edit, both on every request, the second asked again inside the
 // handler. Whether a blocked posting can still go live is the site switch recruitmentPublicationGate.
 //
-// NO CANDIDATE IS SHOWN. Seat counts come from offers and the register as counts only.
+// NO CANDIDATE IS NAMED, AND THE WAITLIST SHOWS ONLY WHAT THE DESK HANDLES. Seat counts come from offers
+// and the register as counts only. The waitlist lists the places of applications at the offer stage that
+// are not the viewer's own, by application reference, in the order they were added and without numbers
+// (a number would count the places it does not show); every other place is counted, not described, and
+// a removal of one is refused (deskMayTouchWaitlistEntry in desk-post.ts).
 import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
 import { can } from '@/lib/auth/permissions';
 import { civilToday } from '@/lib/page-safety';
@@ -25,7 +29,8 @@ import { requireHrDesk } from '@/lib/workforce/hr-desk';
 import { SPEC_HOURS_PER_WEEK } from '@/lib/recruitment/internship-terms';
 import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
 import { readVacancyEvents, type Actor } from '@/lib/recruitment/store';
-import { runVacancyDeskPost, vacancyDeskView } from '@/lib/recruitment/desk-post';
+import { runVacancyDeskPost, vacancyDeskView, deskWaitlistView, deskMayTouchWaitlistEntry } from '@/lib/recruitment/desk-post';
+import { readWaitlist } from '@/lib/recruitment/waitlist';
 
 const user = Astro.locals.user as any;
 // Lower-cased once, so the same id in either case is one page.
@@ -59,24 +64,31 @@ let errorMsg = '';
 let gateEnforced = false;
 let v = canEdit ? await readOneVacancy(id, ctx) : null;
 let events = canEdit ? await readVacancyEvents(id, 100) : null;
+// Read with the viewer, so the reader can say which places are their own (the comparison stays in the
+// database). Read fresh on the POST too, before the handler, which checks a removal against it.
+const viewer = { id: String(user?.id || ''), email: String(user?.email || '') };
+let waitlist = canEdit ? await readWaitlist(id, { viewer }) : null;
 if (canEdit) gateEnforced = await isFeatureEnabled('recruitmentPublicationGate');
 
 if (Astro.request.method === 'POST' && canEdit && v && events) {
   const r = await runVacancyDeskPost({
     roleId: id, fd: await Astro.request.formData(), vacancy: v, events, actor, canEdit, gateEnforced,
     auditUserId: String(user.id), ipAddress: Astro.clientAddress, surface: 'portal/hr/postings/[id]',
+    mayTouchWaitlistEntry: (applicationId: string, entryId: string) => deskMayTouchWaitlistEntry(waitlist, applicationId, entryId),
   });
   okMsg = r.okMsg;
   errorMsg = r.errorMsg;
   // Show what is stored now, not what was asked for.
   v = await readOneVacancy(id, ctx);
   events = await readVacancyEvents(id, 100);
+  waitlist = await readWaitlist(id, { viewer });
 }
 
 const emptyVacancy = { readable: false, reason: null, assessment: null, holders: { readable: false, joinersReadable: false }, requisitionsReadable: false, confirmations: { readable: false, tableMissing: false, rows: [], reason: null } };
 const emptyEvents = { readable: false, tableMissing: false, rows: [], reason: null };
 const view = vacancyDeskView(v || emptyVacancy, events || emptyEvents, canEdit);
 const a = view.a;
+const wl = deskWaitlistView(waitlist, { seatsFree: a ? a.counts.available : null, open: !!a && a.status === 'open', canEdit, scope: 'desk' });
 const unreadable = canEdit && !!v && !v.readable;
 const holdersUnread = !!a && !!v && !v.holders.readable;
 const joinersUnread = !!a && !!v && v.holders.readable && !v.holders.joinersReadable;
@@ -195,6 +207,43 @@ const gateNote = gateEnforced
             <button class={i.stops ? 'hd-btn quiet' : 'hd-btn'} type="submit" style="justify-self:start;">{i.label}</button>
           </form>
         ))}
+      </div>
+
+      <p class="hd-sec">Waitlist</p>
+      <div class="hd-card">
+        <p class="hd-muted">When every seat is held by a joiner or a live offer, a candidate is put on the waitlist from their offer page instead of being offered a seat. Their place closes as offered when they are issued a letter. The places you handle are listed in the order they were added; a person decides who is offered a seat that comes back.</p>
+        {wl.missing && <p class="hd-muted" style="margin-top:6px;">The waitlist is not set up on this database yet; an administrator sets it up from the admin console.</p>}
+        {wl.unreadable && <p class="hd-muted" style="margin-top:6px;">The waitlist could not be read. That is not the same as nobody waiting.</p>}
+        {wl.seatBackNote && <p class="hd-muted" style="margin-top:6px;">{wl.seatBackNote}</p>}
+        {wl.emptyNote && <p class="hd-muted" style="margin-top:6px;">{wl.emptyNote}</p>}
+        {wl.hiddenNote && <p class="hd-muted" style="margin-top:6px;">{wl.hiddenNote}</p>}
+        {wl.truncatedNote && <p class="hd-muted" style="margin-top:6px;">{wl.truncatedNote}</p>}
+        {wl.waiting.map((w) => (
+          <div class="hd-row" style="display:block;">
+            <p style="margin:0;font-size:13.5px;"><a class="tnum" href={'/portal/hr/offers/' + w.applicationId}>{w.ref}</a> · waiting since <span class="tnum">{w.since}</span></p>
+            <p class="hd-meta" style="margin:2px 0 0;">Added by {w.by}{w.note ? ' · ' + w.note : ''}</p>
+            {wl.canRemove && (
+              <details style="margin-top:6px;">
+                <summary class="hd-meta" style="cursor:pointer;">Take off the waitlist</summary>
+                <form method="POST" style="display:grid;gap:8px;margin-top:8px;">
+                  <input type="hidden" name="_intent" value="waitlist-remove" />
+                  <input type="hidden" name="application" value={w.applicationId} />
+                  <input type="hidden" name="entry" value={w.id} />
+                  <label class="hd-meta">Why (kept with your name)
+                    <input class="hd-input" type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" style="width:100%;" />
+                  </label>
+                  <button class="hd-btn quiet" type="submit" style="justify-self:start;">Take off the waitlist</button>
+                </form>
+              </details>
+            )}
+          </div>
+        ))}
+        {wl.hasClosed && (
+          <details style="margin-top:8px;">
+            <summary class="hd-meta" style="cursor:pointer;">Closed places you handle ({wl.closedLabel})</summary>
+            {wl.closed.map((c) => <p class="hd-meta" style="margin:4px 0 0;"><span class="tnum">{c.ref}</span> · {c.what} on {c.when} by {c.closedBy}{c.reason ? ': ' + c.reason : ''}</p>)}
+          </details>
+        )}
       </div>
 
       <p class="hd-sec">History</p>

@@ -7,6 +7,12 @@ import { eq, and, desc } from 'drizzle-orm';
 // THE LETTER ITSELF. What it says and how it looks both come from one module, so this page, the
 // printed copy and the admin preview are the same document. See src/lib/hr/offer-letter-doc.ts.
 import { buildOfferDoc, offerLetterHtml, OFFER_DOC_CSS, OFFER_TERMS_VERSION, type OfferDoc } from '@/lib/hr/offer-letter-doc';
+// Whether the letter may be signed or declined now, decided on the server: the form being hidden is not a
+// refusal. How a letter ended is read as every screen reads it (src/lib/offer-end-state.ts).
+import { signRefusal, declineRefusal, offerClock } from '@/lib/offer-clock';
+import { offerEndState } from '@/lib/offer-end-state';
+import { civilToday } from '@/lib/page-safety';
+import { createHash } from 'node:crypto';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/portal/login');
@@ -142,6 +148,19 @@ const built = buildOfferDoc({
 });
 const { letter, decision: templateDecision } = built;
 
+// A LAPSED LETTER IS NOT SIGNED BY A FORM THE PAGE NO LONGER SHOWS. The sign form is hidden once a letter
+// expires, but the handler below accepted any POST against a row still marked `sent`, so a hand-built
+// (or long-open) form signed an offer whose seat had already gone back. Asked once, here, above the
+// handler that reads it: a const is not hoisted.
+const signRefusedFor = signRefusal(offer, civilToday(), formatDate(offer.expiryDate));
+
+// WHICH LETTER WAS READ. The sign form carries a fingerprint of the document it was shown with, and the
+// POST compares it with the document the record holds now. A letter corrected while the candidate's page
+// sat open is not signed by a form that showed the earlier wording: the signature freezes this document
+// onto the record, so it must be the one they read. buildOfferDoc() reads nothing but the record, so the
+// same record always gives the same fingerprint.
+const letterVersion = createHash('sha256').update(JSON.stringify(built.doc)).digest('hex').slice(0, 32);
+
 // Handle signing — recipient only.
 if (Astro.request.method === 'POST' && isOwner) {
   const _fdPeek = await Astro.request.clone().formData();
@@ -178,21 +197,40 @@ if (Astro.request.method === 'POST' && isOwner) {
       }
     }
   } else if (_action === 'decline') {
-    if (offer.status === 'signed') {
-      errorMsg = 'This offer has already been signed and cannot be declined.';
-    } else if (offer.status === 'withdrawn') {
-      errorMsg = 'This offer has been withdrawn.';
-    } else if (offer.status === 'declined') {
-      errorMsg = 'This offer has already been declined.';
+    // Asked as signing is asked (src/lib/offer-clock.ts declineRefusal): a letter withdrawn, declined,
+    // signed, not issued or past its expiry date has nothing to decline, whatever its status column says.
+    const declineRefusedFor = declineRefusal(offer, civilToday(), formatDate(offer.expiryDate));
+    if (declineRefusedFor) {
+      errorMsg = declineRefusedFor;
+    } else if (app && String(app.status || '') === 'hired') {
+      // A HIRED APPLICATION IS NOT CLOSED FROM HERE. Declining moves the application to `rejected` through
+      // the engine that closes an employee record when somebody hired stops being hired, so a decline
+      // pressed on a letter left open after a hire would end a real employment record.
+      errorMsg = 'Your application is already marked as hired, so this offer cannot be declined from this page. If you do not want to go ahead, write to HR on your application thread.';
     } else {
       const reason = (_fdPeek.get('declineReason') as string || '').trim().substring(0, 500);
+      // ONE DECLINE, OVER THE LETTER AS IT WAS READ. Matched on `sent` inside the UPDATE, as the signature
+      // is: a letter signed, withdrawn or corrected away between the read and this write is not declined.
+      let declinedRows: any[] | null = null;
       try {
-        await db.update(offerLetters).set({
+        declinedRows = await db.update(offerLetters).set({
           status: 'declined',
           declinedAt: new Date(),
           declinedReason: reason || null,
           updatedAt: new Date()
-        }).where(eq(offerLetters.id, offer.id));
+        }).where(and(eq(offerLetters.id, offer.id), eq(offerLetters.status, 'sent')))
+          .returning({ id: offerLetters.id });
+      } catch (err: any) {
+        // `.message` on a drizzle error is only the failed SQL; the reason lives on `.cause`.
+        console.error('[offer] decline failed for offer', offer.id, '-', err?.cause?.message || err?.message);
+        errorMsg = 'Your decline could not be recorded, so nothing has changed. Please try again in a moment. If it keeps failing, reply on your application thread.';
+      }
+      if (declinedRows && declinedRows.length === 0) {
+        console.warn('[offer] a decline POST matched no unsigned row for offer', offer.id);
+        errorMsg = 'This offer changed a moment ago, so your decline was not recorded. Reload the page to see where it stands.';
+      } else if (declinedRows) {
+        // THE DECLINE IS RECORDED. Nothing below may report it as failed: each step after it is guarded on
+        // its own, logs what went wrong, and the sentence shown says only what the candidate needs to know.
 
         // The account is NOT deactivated. Declining one offer used to set isActive = false, which
         // signed the person out and took their application record, their offer letter and their own
@@ -203,21 +241,30 @@ if (Astro.request.method === 'POST' && isOwner) {
 
         if (app) {
           const _oldAppStatus = String(app.status || '');
-          await db.update(applications).set({ status: 'rejected', updatedAt: new Date() }).where(eq(applications.id, app.id));
+          let _appClosed = true;
+          try {
+            await db.update(applications).set({ status: 'rejected', updatedAt: new Date() }).where(eq(applications.id, app.id));
+          } catch (e: any) {
+            _appClosed = false;
+            trackerNotClosed = true;
+            console.error('[offer] the application was NOT closed after the decline of offer', offer.id, '-', e?.cause?.message || e?.message);
+          }
 
           // THE STATUS CHANGE GOES THROUGH THE ENGINE THAT OWNS IT, not only through this UPDATE.
           // onApplicationStatusChange() is what closes an employee record when somebody who was
           // already hired stops being hired; going around it here is the exact shape that produced a
           // second-class employee record on the signing path. Today it is a no-op for offer ->
           // rejected, which is precisely why it was easy to leave out and easy to get wrong later.
-          try {
-            const { onApplicationStatusChange } = await import('@/lib/hr/sync');
-            const _sync = await onApplicationStatusChange(String(app.id), 'rejected', _oldAppStatus, String(user.id));
-            if (_sync && !_sync.ok) {
-              console.error('[offer] HR sync after decline did not complete for application', app.id, '-', _sync.error);
+          if (_appClosed) {
+            try {
+              const { onApplicationStatusChange } = await import('@/lib/hr/sync');
+              const _sync = await onApplicationStatusChange(String(app.id), 'rejected', _oldAppStatus, String(user.id));
+              if (_sync && !_sync.ok) {
+                console.error('[offer] HR sync after decline did not complete for application', app.id, '-', _sync.error);
+              }
+            } catch (e: any) {
+              console.error('[offer] HR sync after decline threw for application', app.id, '-', e?.cause?.message || e?.message);
             }
-          } catch (e: any) {
-            console.error('[offer] HR sync after decline threw for application', app.id, '-', e?.cause?.message || e?.message);
           }
 
           // THE SIX-STEP TRACKER REACHES AN ENDING.
@@ -246,14 +293,19 @@ if (Astro.request.method === 'POST' && isOwner) {
             trackerNotClosed = true;
           }
 
-          await db.insert(applicationMessages).values({
-            applicationId: app.id,
-            senderUserId: user.id,
-            senderRole: 'system',
-            senderName: 'System',
-            body: 'Offer declined by applicant. Account remains active. The candidate cannot reapply for this same role for 30 days; all other roles remain open to them.' + (reason ? ' Reason: ' + reason : ''),
-            isSystem: true
-          });
+          try {
+            await db.insert(applicationMessages).values({
+              applicationId: app.id,
+              senderUserId: user.id,
+              senderRole: 'system',
+              senderName: 'System',
+              body: 'Offer declined by applicant. Account remains active. The candidate cannot reapply for this same role for 30 days; all other roles remain open to them.' + (reason ? ' Reason: ' + reason : ''),
+              isSystem: true
+            });
+          } catch (e: any) {
+            // The decline is recorded on the letter; the thread line is the record HR reads beside it.
+            console.error('[offer] the decline was NOT noted on the thread for application', app.id, '-', e?.cause?.message || e?.message);
+          }
         }
 
         try {
@@ -271,16 +323,11 @@ if (Astro.request.method === 'POST' && isOwner) {
         (offer as any).declinedReason = reason || null;
         successMsg = 'You have declined this offer. Your account stays active and your records remain available to you. You can apply for this same role again after 30 days, and every other open role is available now.'
           + (trackerNotClosed ? ' Your application tracker may still show the previous step for a little while; your decline is recorded regardless.' : '');
-      } catch (err: any) {
-        // `.message` on a drizzle error is only the failed SQL; the reason lives on `.cause`.
-        console.error('[offer] decline failed for offer', offer.id, '-', err?.cause?.message || err?.message);
-        errorMsg = 'Failed to record decline: ' + (err?.cause?.message || err?.message || 'Unknown error');
       }
     }
-  } else if (offer.status === 'signed') {
-    errorMsg = 'This offer has already been signed.';
-  } else if (offer.status === 'withdrawn') {
-    errorMsg = 'This offer has been withdrawn and cannot be signed.';
+  } else if (signRefusedFor) {
+    // Already signed, withdrawn, declined, not issued, or past its expiry date (src/lib/offer-clock.ts).
+    errorMsg = signRefusedFor;
   } else {
     const fd = await Astro.request.formData();
     const signatureDataUrl = (fd.get('signatureDataUrl') as string || '').trim();
@@ -299,8 +346,14 @@ if (Astro.request.method === 'POST' && isOwner) {
     const typedName = (fd.get('typedName') as string || '').trim();
 
     const hrCleared = (fd.get('hrCleared') as string || '') === 'yes';
+    // The fingerprint of the letter the form was shown with (see letterVersion above).
+    const signedVersion = (fd.get('letterVersion') as string || '').trim();
 
-    if (!hrCleared) {
+    if (!signedVersion) {
+      errorMsg = 'This page was opened before the current copy of the letter, so nothing was signed. The letter is shown again below: read it, then sign.';
+    } else if (signedVersion !== letterVersion) {
+      errorMsg = 'This letter was changed after you opened it, so nothing was signed. The current letter is shown below: read it again, then sign.';
+    } else if (!hrCleared) {
       errorMsg = 'Confirm that HR has answered your questions, or that you have none. Once you sign, the letter is binding.';
     } else if (!consented) {
       errorMsg = 'Please tick the box confirming you have read and accept the terms before signing.';
@@ -319,7 +372,7 @@ if (Astro.request.method === 'POST' && isOwner) {
 
         // ONE SIGNATURE PER OFFER, DECIDED BY THE DATABASE AND NOT BY THIS PAGE.
         //
-        // The status test that guards this branch (`else if (offer.status === 'signed')`) reads a
+        // The refusal that guards this branch (`else if (signRefusedFor)`) reads a
         // row fetched at the TOP of the render, before the form was even parsed. Two POSTs arriving
         // together — a double tap on a phone, a resubmitted form on a flaky connection, the browser
         // retrying a request it thinks timed out — both read 'sent', both passed that test, and both
@@ -348,9 +401,25 @@ if (Astro.request.method === 'POST' && isOwner) {
 
         if (signedRows.length === 0) {
           // Nothing was changed by this request. Say so rather than running the handoff again on
-          // the strength of a statement that matched no row.
-          console.warn('[offer] a second signature POST matched no unsigned row for offer', offer.id);
-          errorMsg = 'This offer has already been signed. Nothing was recorded twice.';
+          // the strength of a statement that matched no row, and say WHY from the row as it is now: a
+          // second tap finds it signed, but a letter withdrawn or lapsed a moment ago is not "signed".
+          console.warn('[offer] a signature POST matched no unsigned row for offer', offer.id);
+          let why = '';
+          try {
+            const now = await db.select().from(offerLetters).where(eq(offerLetters.id, offer.id)).limit(1);
+            if (now.length === 0) {
+              why = 'This offer letter no longer exists.';
+            } else {
+              why = signRefusal(now[0], civilToday(), formatDate(now[0].expiryDate));
+              // The page below shows the letter as it stands now, not as it was read.
+              Object.assign(offer, now[0]);
+            }
+          } catch (e: any) {
+            console.error('[offer] the letter could not be read again after a signature matched no row, offer', offer.id, '-', e?.cause?.message || e?.message);
+          }
+          errorMsg = why === 'This offer has already been signed.'
+            ? 'This offer has already been signed. Nothing was recorded twice.'
+            : (why || 'This offer changed a moment ago') + (why ? ' Nothing was signed.' : ', so nothing was signed. Reload the page to see where it stands.');
         } else {
 
         // -----------------------------------------------------------------------------------------
@@ -403,20 +472,28 @@ if (Astro.request.method === 'POST' && isOwner) {
         // "Status updated to: Hired." unconditionally, including on the days no employee record was
         // created — so the one durable, human-readable record of this moment asserted something that
         // was not true.
+        //
+        // AFTER THE SIGNATURE, so it is guarded: the signature above is committed and is what legally
+        // matters, and a thread line that could not be written must not turn "accepted" into "your
+        // signature could not be recorded". It is logged with the real reason instead.
         if (app) {
-          await db.insert(applicationMessages).values({
-            applicationId: app.id,
-            senderUserId: user.id,
-            senderRole: 'system',
-            senderName: 'System',
-            body: 'Offer accepted and signed by the applicant. Status updated to: Hired.'
-              + (handoff && handoff.ok
-                ? ' Employee record created' + (handoff.employeeCode ? ' (' + handoff.employeeCode + ')' : '') + '.'
-                : ' NO employee record was created: '
-                  + ((handoff && handoff.error) || 'the handoff could not be run')
-                  + ' — this hire is listed on /admin/hr/reconciliation until it is.'),
-            isSystem: true
-          });
+          try {
+            await db.insert(applicationMessages).values({
+              applicationId: app.id,
+              senderUserId: user.id,
+              senderRole: 'system',
+              senderName: 'System',
+              body: 'Offer accepted and signed by the applicant. Status updated to: Hired.'
+                + (handoff && handoff.ok
+                  ? ' Employee record created' + (handoff.employeeCode ? ' (' + handoff.employeeCode + ')' : '') + '.'
+                  : ' NO employee record was created: '
+                    + ((handoff && handoff.error) || 'the handoff could not be run')
+                    + ' — this hire is listed on /admin/hr/reconciliation until it is.'),
+              isSystem: true
+            });
+          } catch (e: any) {
+            console.error('[offer] the signature was NOT noted on the thread for application', app.id, '-', e?.cause?.message || e?.message);
+          }
         }
 
         // PRIVILEGE ESCALATION, REMOVED.
@@ -550,20 +627,27 @@ if (offer.createdUserId) {
     console.error('[offer] internal handle lookup failed for user', offer.createdUserId, '-', e?.cause?.message || e?.message);
   }
 }
-const isWithdrawn = offer.status === 'withdrawn';
-const isSigned = offer.status === 'signed';
-const isDeclined = offer.status === 'declined';
-const isAvailable = offer.status === 'sent';
+// How the letter ended, read as every screen reads it (src/lib/offer-end-state.ts): the status first, then
+// the dates under a status that names no ending. A letter corrected after it was withdrawn once kept its
+// withdrawal date under a `sent` status, and this page offered it for signing.
+const endState = offerEndState(offer);
+const isSigned = endState === 'signed';
+const isWithdrawn = endState === 'withdrawn';
+const isDeclined = endState === 'declined';
+const isAvailable = offer.status === 'sent' && !endState;
 
-// Expiry check
+// The expiry, in civil days in India, as the offer pages and the seat count read it. It used to compare
+// the date as midnight UTC with the clock, so the page closed the letter at half past five in the morning
+// of its last day while every other screen still counted it live until the day was out.
+const pageClock = offerClock(offer, civilToday());
 let expiryStatus = 'ok';
-let daysLeft = null;
-if (offer.expiryDate && !isSigned) {
-  const exp = new Date(offer.expiryDate);
-  const diff = exp.getTime() - Date.now();
-  daysLeft = Math.ceil(diff / 86400000);
-  if (diff <= 0) expiryStatus = 'expired';
-  else if (daysLeft <= 3) expiryStatus = 'warning';
+let daysLeft: number | null = null;
+if (!endState) {
+  if (pageClock.state === 'expired') expiryStatus = 'expired';
+  else if (pageClock.expiryDays !== null) {
+    daysLeft = pageClock.expiryDays;
+    if (daysLeft <= 3) expiryStatus = 'warning';
+  }
 }
 
 // A signed letter is the copy that was signed; everything else is built from the record.
@@ -595,7 +679,9 @@ if (!isAdmin && app && isAvailable) {
   }
 }
 const threadUrl = '/portal/applications/' + offer.applicationId;
-const canRespond = !isAdmin && !isSigned && !isDeclined && isAvailable && expiryStatus !== 'expired';
+// The forms show exactly when the POST above would take them: the same question, asked again after it,
+// of the letter as it stands now.
+const canRespond = !isAdmin && isAvailable && !signRefusal(offer, civilToday(), formatDate(offer.expiryDate));
 const printName = 'EduRankAI-Offer-' + String(built.doc.candidateName || 'Letter').replace(/[^a-zA-Z0-9]+/g, '-');
 ---
 <BaseLayout title={'Offer letter - ' + (built.doc.candidateName || 'EduRankAI')} description="Your EduRankAI offer letter" noindex={true}>
@@ -635,11 +721,11 @@ const printName = 'EduRankAI-Offer-' + String(built.doc.candidateName || 'Letter
     {isWithdrawn && (
       <p class="op-msg bad">EduRankAI has withdrawn this offer.{offer.withdrawnReason ? ' Reason: ' + offer.withdrawnReason : ''} {!isAdmin && <a href={threadUrl}>Ask HR about it on your message thread</a>}</p>
     )}
-    {expiryStatus === 'expired' && !isSigned && !isWithdrawn && !isDeclined && (
-      <p class="op-msg bad">This offer closed on {formatDate(offer.expiryDate)} and can no longer be signed. If you still want to accept, write to <a href="mailto:hr@edurankai.in">hr@edurankai.in</a> and ask for it to be reissued.</p>
+    {expiryStatus === 'expired' && (
+      <p class="op-msg bad">This offer {offer.expiryDate ? 'closed on ' + formatDate(offer.expiryDate) : 'has closed'} and can no longer be signed. If you still want to accept, write to <a href="mailto:hr@edurankai.in">hr@edurankai.in</a> and ask for it to be reissued.</p>
     )}
     {expiryStatus === 'warning' && canRespond && (
-      <p class="op-msg">This offer closes {daysLeft === 1 ? 'tomorrow' : 'in ' + daysLeft + ' days'}, on {formatDate(offer.expiryDate)}.</p>
+      <p class="op-msg">This offer closes {daysLeft === 0 ? 'at the end of today' : daysLeft === 1 ? 'tomorrow' : 'in ' + daysLeft + ' days'}, on {formatDate(offer.expiryDate)}.</p>
     )}
 
     <div class={'op-grid' + (canRespond || isSigned || offer.createdUserId ? '' : ' one')}>
@@ -670,6 +756,7 @@ const printName = 'EduRankAI-Offer-' + String(built.doc.candidateName || 'Letter
             <h2>Accept and sign</h2>
             <form method="POST" id="signForm" class="op-form">
               <input type="hidden" name="signatureDataUrl" id="signatureDataUrl" />
+              <input type="hidden" name="letterVersion" value={letterVersion} />
               <label for="typedName">Your full legal name</label>
               <input type="text" id="typedName" name="typedName" required minlength="3" maxlength="120" autocomplete="name" />
               <div id="sigPreview" class="op-sig" aria-hidden="true">&nbsp;</div>
@@ -681,7 +768,7 @@ const printName = 'EduRankAI-Offer-' + String(built.doc.candidateName || 'Letter
           </section>
         )}
 
-        {!isAdmin && !isSigned && !isWithdrawn && !isDeclined && isAvailable && (
+        {canRespond && (
           <details class="op-panel op-decline">
             <summary>Decline this offer</summary>
             <form method="POST" class="op-form" onsubmit="return confirm('Decline this offer? This cannot be undone. You can apply for this role again after 30 days.');">

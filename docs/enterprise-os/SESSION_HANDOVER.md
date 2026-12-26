@@ -42,7 +42,7 @@ Last updated: 2026-12-26.
   and on each application's page. A daily run (`/api/cron/hiring-deadlines`) closes overdue applications
   only after the owner switches it on, telling each candidate it was for time and not merit. Directive
   XX's text and its first traceability are in this folder. Merged as #81 on 2026-12-26.
-- Meetings for two to five people (this pull request, Directive XX-1 and XX-2): `public/meet-mesh.js`
+- Meetings for two to five people (#82, Directive XX-1 and XX-2): `public/meet-mesh.js`
   version 2 and the room page `/portal/meet/<code>`. One side of each pair offers; a page-load id and a
   generation number keep a reload or a rebuilt connection from being fed the old one's messages; a blip
   gets a grace period, a failure an ICE restart, then a fresh connection with back-off; tracks are
@@ -50,12 +50,38 @@ Last updated: 2026-12-26.
   room page joins without devices, keeps video elements across redraws, plays sound through its own
   elements, shows call state on each tile, and wires the device pickers. A relay is an optional connector
   (`src/lib/meet-ice.ts`, `/api/portal/meet/ice`). `scripts/meet-browser-check.mjs` runs it all in
-  headless Chrome; it needs no database.
+  headless Chrome; it needs no database. Merged as #82 on 2026-12-26.
+- Recruitment C2a (this pull request): an offer takes a seat, and a seat is never taken twice
+  (`src/lib/recruitment/seat-guard.ts`). With the site switch `recruitmentSeatGate` on, an offer that
+  takes a seat is written in one transaction under a row lock on its role and refused when no approved
+  seat is free; off, offers are issued as before and the result says when one went beyond the seats.
+  The stored waitlist (`src/lib/recruitment/waitlist.ts`, `recruit_waitlist`): a candidate is put on it
+  from either offer page when every seat is held, told on their thread, and their place closes as
+  offered when they are issued a letter; both vacancy desks show the order and take people off with a
+  reason. Both offer pages show the role's seats (`src/components/recruitment/OfferSeatPanel.astro`).
+  Reverse scripts for the waitlist and for the hiring clock's tables. A review before merge found 26
+  issues (25 confirmed); all 25 are fixed and listed in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Offers
+  take seats, and the waitlist"). Among them: a letter sent again after a withdrawal or decline now
+  clears it and is counted as a new offer; the reads under the lock run in savepoints, so a missing HR
+  table no longer rolls back the letter; the candidate's page refuses a late signature on the server;
+  the HR desk sees only the waitlist places it handles.
+  Three further checks of those fixes found 30 more (the lock and handler, the waitlist and desks,
+  signing); all 30 are fixed, among them one rule for how a letter ended (`src/lib/offer-end-state.ts`),
+  the switch read strictly (an unread switch enforces the gate), guarded withdrawals, corrections and
+  declines, and the candidate's page counting the expiry day to its end in India time. Three narrower
+  limits are left and recorded in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits").
+- The C2b survey (careers pages, syndication, the apply flow, automatic status, cost) ran on
+  2026-12-26, but its design brief was not written (the agent hit a usage limit). The five surveys are
+  kept outside the repository, with the directive's audits. Write the brief from them before building
+  C2b. One finding to start from: the careers page's "Positions" reads `role_aicte.no_of_interns`, not
+  the approved seats.
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2 is next: the lines still marked C.
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b is next: seat counts and the
+   waitlist on the careers pages, one distribution decision read by every surface (V1, V10, V11), and the
+   automatic filled and reopen behind a switch with a dry run (V6, O6).
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

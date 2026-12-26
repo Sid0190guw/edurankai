@@ -28,8 +28,84 @@
 // are facts about what happened, and a date can never overrule them — showing "expires in 2 days"
 // over an offer somebody has already signed would be read as the signature not having counted.
 
+import { offerEndState, offerStatusWord } from './offer-end-state';
+
+/** The sentence for a letter whose expiry has passed, with the date as the page prints it. */
+function closedSentence(on: string, tail: string): string {
+  return 'This offer ' + (on ? 'closed on ' + on : 'has closed') + tail;
+}
+
+/**
+ * Why the candidate may not sign this letter now, or '' when they may. Never throws.
+ *
+ * The candidate's page asks this on its POST, so a letter that has lapsed, been withdrawn or declined,
+ * or not yet been issued is never signed by a form the page no longer shows; and it asks it again to
+ * decide whether to show the form at all, so the two cannot disagree. How a letter ended is read as the
+ * seat count reads it (offerEndState in src/lib/offer-end-state.ts): a letter withdrawn after it was
+ * signed is withdrawn. A row the expiry sweep marked 'expired' is expired whatever its date says. Only a
+ * letter stored exactly as `sent` is signable, because the signature is written only over that status.
+ * `closedOn` is the expiry date as the page prints it.
+ */
+export function signRefusal(offer: OfferRowLike | null | undefined, today: string, closedOn: string): string {
+  if (!offer) return 'There is no offer letter to sign.';
+  const ended = offerEndState(offer);
+  if (ended === 'withdrawn') return 'This offer has been withdrawn and cannot be signed.';
+  if (ended === 'declined') return 'This offer has been declined, so it can no longer be signed.';
+  if (ended === 'signed') return 'This offer has already been signed.';
+  const c = offerClock(offer, today);
+  if (c.state === 'draft') return 'This offer has not been issued yet, so it cannot be signed.';
+  if (c.state === 'expired') {
+    return closedSentence(String(closedOn || c.expiryDate || '').trim(), ' and can no longer be signed. '
+      + 'If you still want to accept, write to hr@edurankai.in and ask for it to be reissued.');
+  }
+  if (offer.status !== 'sent') return 'This offer is not open for signing. Ask HR about it on your application thread.';
+  if (!c.live) return 'This offer can no longer be signed.';
+  return '';
+}
+
+/**
+ * Why the candidate may not decline this letter now, or '' when they may. The same reading as
+ * signRefusal(), in the words of a decline: there is nothing to decline on a letter that has ended,
+ * lapsed or not been issued. Never throws.
+ */
+export function declineRefusal(offer: OfferRowLike | null | undefined, today: string, closedOn: string): string {
+  if (!offer) return 'There is no offer letter to decline.';
+  const ended = offerEndState(offer);
+  if (ended === 'withdrawn') return 'This offer has been withdrawn, so there is nothing to decline.';
+  if (ended === 'declined') return 'This offer has already been declined.';
+  if (ended === 'signed') return 'This offer has already been signed and cannot be declined. If you no longer want to go ahead, write to HR on your application thread.';
+  const c = offerClock(offer, today);
+  if (c.state === 'draft') return 'This offer has not been issued yet, so there is nothing to decline.';
+  if (c.state === 'expired') {
+    return closedSentence(String(closedOn || c.expiryDate || '').trim(), ', so there is nothing to decline. '
+      + 'If you want to withdraw your application, say so on your application thread.');
+  }
+  if (offer.status !== 'sent') return 'This offer is not open for a reply. Ask HR about it on your application thread.';
+  return '';
+}
+
 /** Dates are stored as 'YYYY-MM-DD' strings, so they are compared as civil dates, never as instants. */
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The civil day a stored date names: its first ten characters when they read YYYY-MM-DD, as the seat
+ * count (src/lib/recruitment/seat-guard.ts) and the expiry sweep (hire-completion.ts expireOffer) read
+ * the same column. Null for anything else. A Date is read as its UTC day, as the seat count reads one.
+ */
+export function civilDay(v: unknown): string | null {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+}
+
+/** Is this exactly a real calendar date written YYYY-MM-DD? For what a form submits. */
+export function isCivilDate(v: unknown): v is string {
+  if (typeof v !== 'string' || !DATE_RE.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
 
 export type OfferState =
   | 'none'       // no letter exists yet
@@ -118,16 +194,21 @@ export function offerClock(offer: OfferRowLike | null | undefined, today: string
   };
   if (!offer) return base;
 
-  const deadline = isDate(offer.responseDeadline) ? offer.responseDeadline : null;
-  const expiry = isDate(offer.expiryDate) ? offer.expiryDate : null;
+  // The first ten characters, when they are a date: the seat count and the expiry sweep read the column
+  // the same way, so a value they treat as a date is never "no date" here.
+  const deadline = civilDay(offer.responseDeadline);
+  const expiry = civilDay(offer.expiryDate);
   const deadlineDays = deadline ? daysBetween(today, deadline) : null;
   const expiryDays = expiry ? daysBetween(today, expiry) : null;
   const dates = { responseDeadline: deadline, expiryDate: expiry, deadlineDays, expiryDays };
 
-  const status = String(offer.status || '').toLowerCase();
+  const status = offerStatusWord(offer);
 
   // ---- terminal states, which the calendar never overrules ----
-  if (status === 'signed' || offer.signedAt) {
+  // Read in the one order every screen reads them (src/lib/offer-end-state.ts): the status first, then
+  // the dates. A letter withdrawn after it was signed is withdrawn, as the seat count says.
+  const ended = offerEndState(offer);
+  if (ended === 'signed') {
     return {
       ...base, ...dates, state: 'signed', label: 'Signed',
       sentence: 'The candidate signed this offer. It does not expire.',
@@ -136,13 +217,13 @@ export function offerClock(offer: OfferRowLike | null | undefined, today: string
       canRevoke: true, revokeIsRescission: true,
     };
   }
-  if (status === 'withdrawn' || offer.withdrawnAt) {
+  if (ended === 'withdrawn') {
     return {
       ...base, ...dates, state: 'withdrawn', label: 'Revoked',
       sentence: 'This offer was revoked. A corrected letter can still be issued from the form below.',
     };
   }
-  if (status === 'declined' || offer.declinedAt) {
+  if (ended === 'declined') {
     return {
       ...base, ...dates, state: 'declined', label: 'Declined',
       sentence: 'The candidate declined this offer. A revised letter can still be issued below.',
@@ -152,6 +233,15 @@ export function offerClock(offer: OfferRowLike | null | undefined, today: string
     return {
       ...base, ...dates, state: 'draft', label: 'Draft',
       sentence: 'This letter is saved but has not been sent, so no clock is running and the candidate cannot see it.',
+    };
+  }
+  // Marked expired by the expiry sweep (hire-completion.ts expireOffer): expired whatever its date says,
+  // as the seat count and the candidate's page read it.
+  if (status === 'expired') {
+    return {
+      ...base, ...dates, state: 'expired', label: 'Expired', canRevoke: true, revokeIsRescission: false,
+      sentence: 'This offer was closed as expired' + (expiry ? ' (its expiry date was ' + expiry + ')' : '') + '. The candidate can no longer sign it. '
+        + 'Reissue it with a new date below, or revoke it so the record says what happened.',
     };
   }
 

@@ -26,8 +26,10 @@
 /** The applications.status value that puts a candidate on the desk. */
 export const DESK_OFFER_STAGE = 'offer';
 
+// waitlist_add and waitlist_leave (Recruitment C2): a place on the waitlist of a role whose every seat
+// is held, and taking it back with a reason. Less than issuing a letter, which the desk already does.
 /** The form actions the desk takes. extend_offer is the console's alone. */
-export const DESK_OFFER_ACTIONS: readonly string[] = Object.freeze(['generate', 'email_offer', 'withdraw']);
+export const DESK_OFFER_ACTIONS: readonly string[] = Object.freeze(['generate', 'email_offer', 'withdraw', 'waitlist_add', 'waitlist_leave']);
 
 const low = (v: unknown): string => String(v ?? '').trim().toLowerCase();
 

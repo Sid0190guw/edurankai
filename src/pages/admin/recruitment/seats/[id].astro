@@ -24,7 +24,9 @@
 // WHO: viewing needs applications.view, like every recruitment page. Any change needs roles.edit,
 // the permission the role editor asks to change a role. Both through can(), the compiled matrix.
 //
-// NO CANDIDATE IS SHOWN. Seat counts come from offers and the HR register as ids and dates only.
+// NO CANDIDATE IS NAMED. Seat counts come from offers and the HR register as ids and dates only. The
+// waitlist lists each place by its application reference (the first eight characters of the id), linked
+// to that application's offer page, with who added it and their note; never a name or an address.
 export const prerender = false;
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { can } from '@/lib/auth/permissions';
@@ -35,7 +37,8 @@ import { readOneVacancy } from '@/lib/recruitment/vacancy-register';
 import { readVacancyEvents, type Actor } from '@/lib/recruitment/store';
 // The handler and the view model are shared with the HR desk's copy of this page
 // (/portal/hr/postings/[id]), so the two doors to one vacancy cannot drift apart.
-import { runVacancyDeskPost, vacancyDeskView } from '@/lib/recruitment/desk-post';
+import { runVacancyDeskPost, vacancyDeskView, deskWaitlistView } from '@/lib/recruitment/desk-post';
+import { readWaitlist } from '@/lib/recruitment/waitlist';
 
 const user = Astro.locals.user as any;
 const id = String(Astro.params.id || '');
@@ -58,6 +61,7 @@ let okMsg = '';
 let errorMsg = '';
 let v = await readOneVacancy(id, ctx);
 let events = await readVacancyEvents(id, 100);
+let waitlist = await readWaitlist(id);
 
 if (Astro.request.method === 'POST') {
   const r = await runVacancyDeskPost({
@@ -69,6 +73,7 @@ if (Astro.request.method === 'POST') {
   // Show what is stored now, not what was asked for.
   v = await readOneVacancy(id, ctx);
   events = await readVacancyEvents(id, 100);
+  waitlist = await readWaitlist(id);
 }
 
 // ---- view model: every comparison here, never in the markup (src/lib/recruitment/desk-post.ts) ----
@@ -77,6 +82,7 @@ const {
   hasHistory, hasAttention, hasBlockers, hasIntents, wouldMoveText, statusText, title, noOfInternsNote,
   confirmTableMissing, confirmUnreadable,
 } = vacancyDeskView(v, events, canEdit);
+const wl = deskWaitlistView(waitlist, { seatsFree: a ? a.counts.available : null, open: !!a && a.status === 'open', canEdit, scope: 'console' });
 ---
 <AdminLayout title={'Desk: ' + title} activeNav="recruitment-seats">
 <div class="wrap">
@@ -208,6 +214,91 @@ const {
 
   {a && (
     <section class="block">
+      <h2>Waitlist</h2>
+      <p class="sub">
+        When every seat is held by a joiner or a live offer, a candidate is put on the waitlist from their offer page instead of being
+        offered a seat. Their place closes as offered when they are issued a letter. The order is shown; who is offered a seat that
+        comes back is a person's decision.
+      </p>
+      {wl.missing && <p class="flash warn">The waitlist is not set up on this database yet. Press Create module tables on <a href="/admin/setup">/admin/setup</a>.</p>}
+      {wl.unreadable && <p class="flash bad">The waitlist could not be read. That is not the same as nobody waiting.</p>}
+      {wl.seatBackNote && <p class="ok">{wl.seatBackNote}</p>}
+      {wl.emptyNote && <p class="sub">{wl.emptyNote}</p>}
+      {wl.truncatedNote && <p class="flash warn">{wl.truncatedNote}</p>}
+      {wl.hasWaiting && (
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>No.</th><th>Application</th><th>Waiting since</th><th>Added by</th><th>Note</th><th></th></tr></thead>
+            <tbody>
+              {wl.waiting.map((w) => (
+                <tr>
+                  <td class="mono">{w.position}</td>
+                  <td class="mono"><a href={'/admin/applications/' + w.applicationId + '/offer-letter'}>{w.ref}</a></td>
+                  <td class="mono">{w.since}</td>
+                  <td>{w.by}</td>
+                  <td>{w.note}</td>
+                  <td>
+                    {wl.canRemove && (
+                      <details>
+                        <summary>Take off</summary>
+                        <form method="POST" class="act">
+                          <input type="hidden" name="_intent" value="waitlist-remove" />
+                          <input type="hidden" name="application" value={w.applicationId} />
+                          <input type="hidden" name="entry" value={w.id} />
+                          <label>Why (kept with your name)
+                            <input type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" />
+                          </label>
+                          <button type="submit" class="quiet">Take off the waitlist</button>
+                        </form>
+                      </details>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {wl.hasStale && (
+        <div class="block-inner">
+          <h3>Still marked as waiting, not counted</h3>
+          <p class="sub">These places are still open on the waitlist, but their application has since closed or gone, so they are left out of the order. Take each one off with a reason.</p>
+          <ul class="todo">
+            {wl.stale.map((w) => (
+              <li>
+                <span class="mono"><a href={'/admin/applications/' + w.applicationId + '/offer-letter'}>{w.ref}</a></span> &middot; {w.why} Waiting since {w.since}, added by {w.by}.
+                {wl.canRemove && (
+                  <details>
+                    <summary>Take off</summary>
+                    <form method="POST" class="act">
+                      <input type="hidden" name="_intent" value="waitlist-remove" />
+                      <input type="hidden" name="application" value={w.applicationId} />
+                      <input type="hidden" name="entry" value={w.id} />
+                      <label>Why (kept with your name)
+                        <input type="text" name="reason" required minlength="5" maxlength="1000" autocomplete="off" />
+                      </label>
+                      <button type="submit" class="quiet">Take off the waitlist</button>
+                    </form>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {wl.hasClosed && (
+        <details>
+          <summary>Closed places ({wl.closedLabel})</summary>
+          <ul class="todo">
+            {wl.closed.map((c) => <li><span class="mono">{c.ref}</span> &middot; {c.what} on {c.when} by {c.closedBy}{c.reason && ': ' + c.reason}</li>)}
+          </ul>
+        </details>
+      )}
+    </section>
+  )}
+
+  {a && (
+    <section class="block">
       <h2>History</h2>
       {events.tableMissing && <p class="sub">The vacancy history is not set up on this database yet.</p>}
       {!events.readable && !events.tableMissing && <p class="flash bad">The history could not be read. That is not the same as there being none.</p>}
@@ -282,5 +373,7 @@ const {
   th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
   td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
   .mono { font-family: var(--o-font-mono); white-space: nowrap; }
+  .block-inner { border-top: 1px solid var(--o-stroke); margin-top: 10px; padding-top: 10px; }
+  h3 { font-size: 13.5px; color: var(--o-hi); margin: 0 0 4px; }
 </style>
 </AdminLayout>

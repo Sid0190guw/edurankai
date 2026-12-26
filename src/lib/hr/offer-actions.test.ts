@@ -144,14 +144,20 @@ describe('writing a letter', () => {
 
   it('issuing a new letter makes the account, moves the tracker, notifies, emails and is recorded', async () => {
     world.selects.push([]);                                                  // no account under that address
-    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);    // the new account
     world.returns.push([{ id: 'eeeeeeee-0000-4000-8000-000000000005' }]);    // the new letter
+    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);    // the new account
     const out = await run(fdOf(letterFields()));
+    // The letter is written first, then the account, which is linked to it by a second write: a letter
+    // refused under the seat lock leaves no account behind (src/lib/hr/offer-seat-flow.test.ts).
     const offerInsert = writes().find((o) => o.kind === 'insert' && o.table === offerLetters);
     expect(offerInsert.values.status).toBe('sent');
-    expect(offerInsert.values.createdUserId).toBe('ffffffff-0000-4000-8000-000000000006');
+    expect(offerInsert.values.createdUserId).toBeNull();
     const userInsert = writes().find((o) => o.kind === 'insert' && o.table === users);
     expect(userInsert.values.role).toBe('applicant');
+    expect(world.ops.indexOf(userInsert)).toBeGreaterThan(world.ops.indexOf(offerInsert));
+    const link = writes().find((o) => o.kind === 'update' && o.table === offerLetters);
+    expect(link.values).toEqual({ createdUserId: 'ffffffff-0000-4000-8000-000000000006' });
+    expect(world.ops.indexOf(link)).toBeGreaterThan(world.ops.indexOf(userInsert));
     expect(world.stages).toEqual([expect.objectContaining({ applicationId: APP_ID, toStage: 'decision' })]);
     expect(world.pushes.some((p) => p.to === 'ffffffff-0000-4000-8000-000000000006')).toBe(true);
     expect(world.emails).toHaveLength(1);
@@ -169,8 +175,8 @@ describe('writing a letter', () => {
 
   it('on the desk, a new account is made the same way but its password is never shown', async () => {
     world.selects.push([]);
-    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);
     world.returns.push([{ id: 'eeeeeeee-0000-4000-8000-000000000005' }]);
+    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);
     const out = await run(fdOf(letterFields()), { surface: 'desk', surfacePath: '/portal/hr/offers/[id]' });
     expect(writes().some((o) => o.kind === 'insert' && o.table === users)).toBe(true);
     expect(out.successMsg).toMatch(/^Offer letter issued\. A portal account was made for the candidate under candidate@example\.org\./);
@@ -181,7 +187,8 @@ describe('writing a letter', () => {
   it('on the desk, a draft sent later says the same and shows no password', async () => {
     const draft = sentLetter({ status: 'draft', createdUserId: null, token: 'tok-draft' });
     world.selects.push([]);
-    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);
+    world.returns.push([{ id: draft.id }]);                                  // the draft, matched on its status
+    world.returns.push([{ id: 'ffffffff-0000-4000-8000-000000000006' }]);    // the new account
     const out = await run(fdOf(letterFields()), { existingOffer: draft, surface: 'desk', surfacePath: '/portal/hr/offers/[id]' });
     expect(out.successMsg).toMatch(/^Offer issued\. A portal account was made/);
     expect(out.successMsg).not.toMatch(/PASSWORD \(/);
@@ -197,10 +204,16 @@ describe('writing a letter', () => {
   });
 });
 
+const LETTER_ID = 'dddddddd-0000-4000-8000-000000000004';
+/** The withdrawal is written only over the status it was read with; this is the row it matched. */
+const matched = () => world.returns.push([{ id: LETTER_ID }]);
+
 describe('withdrawing a letter', () => {
   it('records it, tells the candidate, and keeps the console\'s sentence', async () => {
+    matched();
     const out = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.' }), { existingOffer: sentLetter() });
     const upd = writes().find((o) => o.kind === 'update' && o.table === offerLetters);
+    expect(upd.returning).toBe(true);
     expect(upd.values.status).toBe('withdrawn');
     expect(upd.values.withdrawnReason).toBe('The role was closed.');
     expect(world.pushes.some((p) => p.to === 'bbbbbbbb-0000-4000-8000-000000000002' && /withdrawn: The role was closed\./.test(p.body))).toBe(true);
@@ -212,12 +225,65 @@ describe('withdrawing a letter', () => {
   });
 
   it('on the desk, names a step the desk can act on instead of a console page', async () => {
+    matched();
     const out = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.' }), {
       existingOffer: sentLetter(), surface: 'desk', surfacePath: '/portal/hr/offers/[id]',
     });
     expect(out.successMsg).not.toContain('/admin/');
     expect(out.successMsg).toMatch(/set in the admin console by whoever runs applications/);
     expect(world.audit[0].diff.surface).toBe('/portal/hr/offers/[id]');
+  });
+
+  const CHANGED = 'This letter changed after you opened the page (it may have just been signed), so nothing was withdrawn. Reload the page, read where it stands, and revoke it from there if you still mean to.';
+
+  it('a letter that changed after the page was opened is not withdrawn under the words for what it was', async () => {
+    // The page was opened on a live letter; it has been signed since.
+    const out = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.', seenStatus: 'sent' }), { existingOffer: sentLetter({ status: 'signed', signedAt: '2026-12-20T10:00:00Z' }) });
+    expect(out.errorMsg).toBe(CHANGED);
+    expect(out.successMsg).toBe('');
+    expect(writes()).toEqual([]);
+    expect(world.pushes).toEqual([]);
+    expect(world.audit).toEqual([]);
+    // The status the page was shown with, matched: withdrawn, as a rescission.
+    matched();
+    const ok = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.', seenStatus: 'signed' }), { existingOffer: sentLetter({ status: 'signed', signedAt: '2026-12-20T10:00:00Z' }) });
+    expect(ok.successMsg).toMatch(/^Offer withdrawn\./);
+    // A page from before the form carried its status: decided by the guarded write alone.
+    matched();
+    expect((await run(fdOf({ action: 'withdraw', reason: 'The role was closed.' }), { existingOffer: sentLetter() })).successMsg).toMatch(/^Offer withdrawn\./);
+  });
+
+  it('a letter signed or answered between the read and the write is not overwritten, and nobody is told', async () => {
+    // No row matched the status it was read with.
+    const out = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.', seenStatus: 'sent' }), { existingOffer: sentLetter() });
+    expect(out.errorMsg).toBe(CHANGED);
+    expect(out.successMsg).toBe('');
+    expect(writes()).toHaveLength(1);
+    expect(world.pushes).toEqual([]);
+    expect(world.audit).toEqual([]);
+  });
+
+  it('refuses what cannot be revoked: a draft nobody was sent, or a letter already withdrawn or declined', async () => {
+    const said: Array<[any, string]> = [
+      [sentLetter({ status: 'draft' }), 'This letter cannot be revoked: it is draft. Nothing was changed.'],
+      [sentLetter({ status: 'withdrawn', withdrawnAt: '2026-12-20T10:00:00Z' }), 'This letter cannot be revoked: it is revoked. Nothing was changed.'],
+      [sentLetter({ status: 'declined' }), 'This letter cannot be revoked: it is declined. Nothing was changed.'],
+      // A withdrawal date left under `sent` is a withdrawal, as every screen reads it.
+      [sentLetter({ status: 'sent', withdrawnAt: '2026-12-20T10:00:00Z' }), 'This letter cannot be revoked: it is revoked. Nothing was changed.'],
+    ];
+    for (const [letter, sentence] of said) {
+      expect((await run(fdOf({ action: 'withdraw', reason: 'The role was closed.' }), { existingOffer: letter })).errorMsg, letter.status).toBe(sentence);
+    }
+    expect(writes()).toEqual([]);
+    expect(world.pushes).toEqual([]);
+    expect(world.audit).toEqual([]);
+  });
+
+  it('an expired letter may still be revoked, so the record says what happened', async () => {
+    matched();
+    const out = await run(fdOf({ action: 'withdraw', reason: 'Lapsed without a reply.' }), { existingOffer: sentLetter({ status: 'expired', expiryDate: '2026-12-01' }) });
+    expect(out.successMsg).toMatch(/^Offer withdrawn\./);
+    expect(writes()[0].values.status).toBe('withdrawn');
   });
 });
 
@@ -232,6 +298,7 @@ describe('emailing a letter', () => {
 describe('an audit row that could not be written', () => {
   it('is reported beside the result, never in place of it', async () => {
     world.auditResult = { ok: false, error: 'relation "audit_log" is unavailable' };
+    matched();
     const out = await run(fdOf({ action: 'withdraw', reason: 'The role was closed.' }), { existingOffer: sentLetter() });
     expect(out.successMsg).toMatch(/^Offer withdrawn\./);
     expect(out.errorMsg).toMatch(/The change is made, but its audit entry was not written: relation "audit_log" is unavailable\./);
@@ -247,6 +314,17 @@ describe('the form', () => {
     expect(m.letterStatusLabel).toBe('Not sent');
     expect(m.offerExtended).toBe(true);
   });
+  it('reads the letter as every other screen does, and names a draft for what it is', () => {
+    const m = (o: any) => offerFormModel({ applicationId: APP_ID, app: baseApp(), payRole, currentOffer: o, signatory: { name: 'Desk Person', title: '' } });
+    expect(m(sentLetter({ status: 'draft' })).letterStatusLabel).toBe('Draft - not sent');
+    // Withdrawn after it was signed: withdrawn, as the seat count and the candidate's page say.
+    expect(m(sentLetter({ status: 'withdrawn', signedAt: '2026-12-10T10:00:00Z', withdrawnAt: '2026-12-20T10:00:00Z' }))).toMatchObject({ isWithdrawn: true, isSigned: false, letterStatusLabel: 'Revoked' });
+    // A withdrawal date left under `sent`: withdrawn.
+    expect(m(sentLetter({ status: 'sent', withdrawnAt: '2026-12-20T10:00:00Z' }))).toMatchObject({ isWithdrawn: true, isSigned: false });
+    expect(m(sentLetter({ status: 'sent', signedAt: '2026-12-20T10:00:00Z' }))).toMatchObject({ isSigned: true, letterStatusLabel: 'Signed by candidate' });
+    expect(m(sentLetter({ status: 'expired', expiryDate: '2026-12-01' })).letterStatusLabel).toBe('Expired - no longer signable');
+  });
+
   it('words an application status the way the application page does', () => {
     expect(appStatusWord('offer')).toBe('Offer Extended');
     expect(appStatusWord('')).toBe('unset');

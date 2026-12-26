@@ -360,6 +360,8 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'profile', run: async () => (await import('@/lib/profile')).ensureProfileSchema() },
   { name: 'projects', run: async () => (await import('@/lib/projects')).ensureProjectSchema() },
   { name: 'recruitment-store', run: async () => (await import('@/lib/recruitment/store')).ensureRecruitmentSchema() },
+  // The waitlist of a vacancy whose every seat is held (Recruitment C2). One table, no REFERENCES.
+  { name: 'recruitment-waitlist', run: async () => (await import('@/lib/recruitment/waitlist')).ensureWaitlistSchema() },
   // The hiring clock's four tables: settings, posting priorities, extensions and closures. No REFERENCES.
   { name: 'hiring-deadlines', run: async () => (await import('@/lib/recruitment/hiring-deadlines')).ensureHiringDeadlineSchema() },
   { name: 'referrals', run: async () => (await import('@/lib/referrals')).ensureReferralSchema() },
