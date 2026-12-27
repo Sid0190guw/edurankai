@@ -7,6 +7,7 @@ import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { fetchOrderPayments } from '@/lib/razorpay';
 import { operatorRun } from '@/lib/schema-bootstrap';
+import { applicationMadeFromForm, formRoleId, isUniqueRefusal, numberForForm } from '@/lib/one-form';
 
 function rows(r: any): any[] { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -210,7 +211,17 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
   // rows. The intent row is deleted once the application is created.
   if (pay.purpose === 'application_fee_intent' || pay.reference_type === 'application_intent') {
     const intent = rows(await db.execute(sql`SELECT * FROM application_intents WHERE id = ${pay.reference_id} LIMIT 1`))[0] as any;
-    if (!intent) return; // intent already materialised by a prior call; idempotent.
+    if (!intent) {
+      // The order's payment no longer names a form that exists. An earlier run for this order, or one at
+      // the same moment that finished first, made the application and pointed the payment at it; or it
+      // attached the payment to the person's active application for another role and kept the form, and
+      // the payment names that application. Either way that application is the answer, so the payer's
+      // page shows it instead of "still processing". A payment that still names a form that is gone is
+      // left as it was (REMAINING_WORK.md, "Known limits").
+      const now = rows(await db.execute(sql`SELECT reference_type, reference_id FROM payments WHERE order_id = ${orderId} LIMIT 1`).catch(() => []))[0] as any;
+      if (now && now.reference_type === 'application' && now.reference_id) return { applicationId: String(now.reference_id) };
+      return;
+    }
     const d = (intent.data || {}) as any;
     let newAppId: string | undefined;
     // Make sure programme columns exist (best effort) so PD applications can land them.
@@ -224,8 +235,10 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
     // missing user, or a level outside role_level are the usual reasons the insert
     // blew up — sanitize them so the application lands cleanly on the FIRST try
     // (these are also reused by the fallbacks below).
-    let roleIdSafe: any = null;
-    try { if (d.roleId) { const rr = rows(await db.execute(sql`SELECT 1 FROM roles WHERE id = ${d.roleId} LIMIT 1`)); roleIdSafe = rr.length ? d.roleId : null; } } catch (_) {}
+    // A check that fails keeps the role (formRoleId() in one-form.ts says why); only a role the check
+    // finds missing is dropped. A failed check used to drop it, so the application was stored with no role.
+    let roleIdSafe: any = formRoleId(d.roleId);
+    try { if (roleIdSafe) { const rr = rows(await db.execute(sql`SELECT 1 FROM roles WHERE id = ${roleIdSafe} LIMIT 1`)); if (!rr.length) roleIdSafe = null; } } catch (_) { /* kept */ }
     let userIdSafe: any = intent.user_id || null;
     try { if (userIdSafe) { const uu = rows(await db.execute(sql`SELECT 1 FROM users WHERE id = ${userIdSafe} LIMIT 1`)); if (!uu.length) userIdSafe = null; } } catch (_) {}
 
@@ -242,6 +255,75 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
     // for the role whatever its status, so that payment was attached to the closed
     // application and flagged for refund, and the new one was lost.
     const dupeEmail = String(d.email || intent.email || '').trim().toLowerCase();
+
+    // ONE FORM, ONE APPLICATION (src/lib/one-form.ts). The payer's browser and the provider's notice can
+    // confirm one payment at the same moment, and both runs read the form before either has made the
+    // application. What follows lets only one of them make it, and the other take it.
+    //
+    // The provider's id for this order's payment, which a run for this order writes on the application.
+    // The stuck-payment sweep passes none, so it is read from the order. The credit path passes the same
+    // word for every order, which says nothing about which order made an application.
+    let paidWith: string | null = paymentId && paymentId !== 'credit' ? String(paymentId) : null;
+    if (!paidWith && paymentId !== 'credit') {
+      const stored = rows(await db.execute(sql`SELECT razorpay_payment_id FROM payments WHERE order_id = ${orderId} LIMIT 1`).catch(() => []))[0] as any;
+      if (stored?.razorpay_payment_id) paidWith = String(stored.razorpay_payment_id);
+    }
+    const ownNumber = numberForForm(intent.id);
+    // The application another run for this form made: by the role, or by a number a run may write
+    // together with the form's role title.
+    const madeFromThisForm = () => applicationMadeFromForm({
+      applicationNumbers: [d.applicationNumber, ownNumber], roleId: roleIdSafe, roleTitle: d.roleTitleSnapshot,
+      userId: userIdSafe, email: dupeEmail, formWrittenAt: intent.created_at,
+    });
+    // Whether an application was made by this same order: its payment already names it, or it carries
+    // this order's payment. A failed read is "no", so a person looks at it.
+    const madeByThisOrder = async (appId: string): Promise<boolean> => {
+      try {
+        const p = rows(await db.execute(sql`SELECT reference_type, reference_id FROM payments WHERE order_id = ${orderId} LIMIT 1`))[0] as any;
+        if (p && p.reference_type === 'application' && String(p.reference_id) === appId) return true;
+        if (!paidWith) return false;
+        const a = rows(await db.execute(sql`SELECT fee_payment_id FROM applications WHERE id = ${appId} LIMIT 1`))[0] as any;
+        return !!a && a.fee_payment_id != null && String(a.fee_payment_id) === paidWith;
+      } catch (e: any) {
+        console.error('[payments] could not tell which order made application', appId, '-', e?.cause?.message || e?.message);
+        return false;
+      }
+    };
+    // The application this form already became. The payment is attached to it and the form is spent.
+    // Made by this same order, that is all: one payment, one application. Otherwise this is a second
+    // payment for it, flagged for a person to refund or credit; money is never touched automatically.
+    const takeMade = async (appId: string) => {
+      const same = await madeByThisOrder(appId);
+      await db.execute(sql`UPDATE payments SET reference_id = ${appId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
+      await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
+      if (same) return { applicationId: appId };
+      try {
+        await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS duplicate_of_application UUID`);
+        await db.execute(sql`UPDATE payments SET duplicate_of_application = ${appId} WHERE order_id = ${orderId}`);
+      } catch (_) {}
+      try {
+        const { sendPushToAdmins } = await import('@/lib/push');
+        const nm = ((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant';
+        await sendPushToAdmins({ type: 'duplicate_application_fee', title: 'Duplicate application fee', body: nm + ' paid again for a role they already applied to — review for refund/credit.', url: '/admin/applications/' + appId, tag: 'dup-fee-' + orderId });
+      } catch (_) {}
+      return { applicationId: appId, duplicate: true } as any;
+    };
+
+    // THE NUMBER ON THE FORM MAY BE TAKEN BY NOW. It was worked out from the applications that existed
+    // when the person reached the last step, so two people paying around the same time hold the same
+    // one. The column is unique, so the second insert failed and that person's application was saved
+    // in the reduced form below, without their education, dates or links. Same check as fee-waiver.ts.
+    // When it is taken, the form takes its own number (numberForForm), the same for every run for this
+    // form, where it used to take a random one each run: two runs with two numbers were two
+    // applications wherever the database has no index of one live application per person and role.
+    // Worked out BEFORE the checks for an existing application below, as fee-waiver.ts does. Worked out
+    // after them, a run whose checks missed the other run's application could then find the form's
+    // number taken by that very application, take its own number, and store a second application.
+    let appNumber = cut(d.applicationNumber, 20);
+    const numberTaken = !appNumber || rows(await db.execute(sql`
+      SELECT 1 FROM applications WHERE application_number = ${appNumber} LIMIT 1`).catch(() => [])).length > 0;
+    if (numberTaken) appNumber = ownNumber;
+
     // ONE ACTIVE APPLICATION PER PERSON, ACROSS ROLES (src/lib/reapply-eligibility.ts). Step 6 refuses
     // a second one before payment; this is the backstop for an intent that was started before the
     // first application existed and paid afterwards. The money is attached to the active application
@@ -252,6 +334,17 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       const { activeApplicationFor } = await import('@/lib/reapply-eligibility');
       const act = await activeApplicationFor({ userId: userIdSafe, email: dupeEmail });
       if (act && (!roleIdSafe || act.roleId !== String(roleIdSafe))) {
+        // Unless it is this form's own, made a moment ago by another run: a form whose role is gone
+        // stores no role, so its application reads as one for another role. Only an application with
+        // no role can be that, and the one rule decides (applicationMadeFromForm(): a number of this form
+        // and its role title), never the number alone: step 6 gives the same number to every form first
+        // written before the next EDU-<year>- application is stored, and a form keeps it when step 6
+        // rewrites it, so the person's form for another role can carry it. A look that fails refuses, as
+        // before.
+        if (!act.roleId) {
+          const mine = await madeFromThisForm();
+          if (mine.id) return await takeMade(mine.id);
+        }
         await db.execute(sql`UPDATE payments SET reference_id = ${act.id}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
         try {
           const { sendPushToAdmins } = await import('@/lib/push');
@@ -266,32 +359,11 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       // user-id-only guard let their duplicate rows through.
       const { existingApplicationFor } = await import('@/lib/reapply-eligibility');
       const dupeId = await existingApplicationFor({ roleId: String(roleIdSafe), userId: userIdSafe, email: dupeEmail, formWrittenAt: intent.created_at });
-      if (dupeId) {
-        await db.execute(sql`UPDATE payments SET reference_id = ${dupeId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
-        await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
-        try {
-          await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS duplicate_of_application UUID`);
-          await db.execute(sql`UPDATE payments SET duplicate_of_application = ${dupeId} WHERE order_id = ${orderId}`);
-        } catch (_) {}
-        try {
-          const { sendPushToAdmins } = await import('@/lib/push');
-          const nm = ((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant';
-          await sendPushToAdmins({ type: 'duplicate_application_fee', title: 'Duplicate application fee', body: nm + ' paid again for a role they already applied to — review for refund/credit.', url: '/admin/applications/' + dupeId, tag: 'dup-fee-' + orderId });
-        } catch (_) {}
-        return { applicationId: dupeId, duplicate: true } as any;
-      }
+      // A second payment for it is flagged for a person. The same payment confirmed twice (this order's
+      // other run made it a moment ago) is not.
+      if (dupeId) return await takeMade(dupeId);
     }
 
-    // THE NUMBER ON THE FORM MAY BE TAKEN BY NOW. It was worked out from the applications that existed
-    // when the person reached the last step, so two people paying around the same time hold the same
-    // one. The column is unique, so the second insert failed and that person's application was saved
-    // in the reduced form below, without their education, dates or links. Same check as fee-waiver.ts.
-    let appNumber = cut(d.applicationNumber, 20);
-    const numberTaken = !appNumber || rows(await db.execute(sql`
-      SELECT 1 FROM applications WHERE application_number = ${appNumber} LIMIT 1`).catch(() => [])).length > 0;
-    if (numberTaken) {
-      appNumber = 'ERA-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase();
-    }
     // Somebody who was invited has now applied. Bookkeeping: it never costs a person their application.
     const spendInvitation = async (applicationId: string) => {
       try {
@@ -300,8 +372,8 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       } catch (_) { /* the module logs its own reason */ }
     };
 
-    try {
-      const inserted = rows(await db.execute(sql`
+    // The full insert, under the number given.
+    const insertFull = (num: string) => db.execute(sql`
         INSERT INTO applications (
           application_number, role_id, applicant_user_id,
           first_name, last_name, email, phone, city, linkedin,
@@ -315,7 +387,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           fee_paid, fee_payment_id, fee_paid_at,
           programme_choice, programme_engagement_note, programme_engagement_url
         ) VALUES (
-          ${appNumber}, ${roleIdSafe}, ${userIdSafe},
+          ${num}, ${roleIdSafe}, ${userIdSafe},
           ${cut(d.firstName, 100) || ''}, ${cut(d.lastName, 100) || ''}, ${cut(d.email || intent.email, 255) || ''}, ${cut(d.phone, 50) || ''},
           ${cut(d.city, 200) || ''}, ${d.linkedin || null},
           ${d.portfolioUrl || ''}, ${d.photoUrl || null}, ${cut(d.dob, 20)}, ${cut(d.birthTime, 20)}, ${cut(d.birthPlace, 200)},
@@ -326,11 +398,34 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           ${d.ethicsExperience || null}, ${d.ethicsIdeal || null}, ${cut(d.availability, 100)}, ${cut(d.engagementType, 100)}, ${cut(d.remoteComfort, 100)},
           ${cut(d.compensation, 200)}, ${cut(d.source, 100)}, 'submitted', ${JSON.stringify(d.rawSubmission || {})}::jsonb,
           ${d.ipAddress || null}, ${d.userAgent || null},
-          true, ${paymentId}, NOW(),
+          true, ${paymentId || paidWith}, NOW(),
           ${cut(d.programmeChoice, 80)}, ${d.programmeEngagementNote || null}, ${d.programmeEngagementUrl || null}
         )
         RETURNING id
-      `));
+      `);
+    // The number for the inserts after a refusal (see below), or the one worked out above; and whether
+    // anything more may be inserted at all.
+    let retryNumber: string = appNumber || ownNumber;
+    let retry = true;
+    try {
+      let inserted: any[];
+      try {
+        inserted = rows(await insertFull(appNumber || ownNumber));
+      } catch (first: any) {
+        // ONE FORM, ONE APPLICATION (src/lib/one-form.ts). A refusal by the database's uniqueness is not
+        // bad data, and the reduced inserts below are for bad data: the last of them stores no role,
+        // which is how the second of two runs for one payment left a copy of the application with no
+        // role. The refused run takes the application the other run made. When there is none, the
+        // number was somebody else's, and the whole application is stored again under another; when
+        // the lookup could not be made, nothing is inserted and the form is kept for the recovery below.
+        if (!isUniqueRefusal(first)) throw first;
+        const other = await madeFromThisForm();
+        if (other.id) return await takeMade(other.id);
+        if (!other.checked) { retry = false; throw first; }
+        retryNumber = appNumber !== ownNumber ? ownNumber
+          : 'ERA-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase();
+        inserted = rows(await insertFull(retryNumber));
+      }
       newAppId = inserted[0]?.id as string | undefined;
       // Re-point the payments row at the new application + delete the intent.
       if (newAppId) {
@@ -372,10 +467,17 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
       // applicant's data). RETRY with a minimal, type-safe insert so a PAID
       // application is never lost — risky typed columns are nulled and the full
       // submission is preserved in raw_submission for later backfill.
-      try {
-        // ALWAYS a fresh unique number (a reused one collides on a reattempt).
+      if (retry && isUniqueRefusal(e)) {
+        // The full insert under the retry number was refused as well, by a run that finished in
+        // between: its application is this form's. Never the reduced inserts after a unique refusal.
+        const other = await madeFromThisForm();
+        if (other.id) return await takeMade(other.id);
+        retry = false;
+      }
+      if (retry) try {
+        // The number of the insert above, unless that one was refused as taken (see above).
         // roleIdSafe / userIdSafe / cut() are validated once above and reused here.
-        const appNum = 'ERA-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase();
+        const appNum = retryNumber;
         // NOTE: every NOT-NULL column (first_name, last_name, email, phone, city,
         // portfolio_url) MUST be supplied here or the insert fails outright. `level`
         // is dropped on purpose — it is an enum, and a value outside role_level is
@@ -393,7 +495,7 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
             ${cut(d.firstName, 100) || ''}, ${cut(d.lastName, 100) || ''}, ${cut(d.email || intent.email, 255) || ''}, ${cut(d.phone, 50) || ''}, ${cut(d.city, 200) || ''}, ${d.portfolioUrl || ''},
             ${cut(d.departmentSnapshot, 120)}, ${cut(d.roleTitleSnapshot, 200) || ''},
             ${JSON.stringify(d.techSkills || {})}::jsonb, ${d.whyERA || null}, ${d.whyRole || null}, ${d.whyAIEdu || null}, ${cut(d.source, 60)}, 'submitted', ${JSON.stringify(d.rawSubmission || d)}::jsonb,
-            true, ${paymentId}, NOW()
+            true, ${paymentId || paidWith}, NOW()
           ) RETURNING id
         `));
         const minId = insMin[0]?.id as string | undefined;
@@ -409,33 +511,47 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
           return { applicationId: minId };
         }
       } catch (e2: any) {
-        // Last resort: a BARE insert with only the columns that cannot be null,
-        // role_id omitted, every detail kept in raw_submission. Practically cannot
-        // fail unless the schema itself is broken.
-        try {
-          const bareNum = 'ERA-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
-          // Includes EVERY NOT-NULL column with a safe '' default and touches no
-          // enum / FK / date-typed column — so it cannot fail on bad applicant data.
-          const insBare = rows(await db.execute(sql`
-            INSERT INTO applications (
-              application_number, applicant_user_id,
-              first_name, last_name, email, phone, city, portfolio_url,
-              role_title_snapshot, status, raw_submission, fee_paid, fee_payment_id, fee_paid_at
-            ) VALUES (
-              ${bareNum}, ${userIdSafe},
-              ${(d.firstName || '').toString().slice(0, 100)}, ${(d.lastName || '').toString().slice(0, 100)}, ${(d.email || intent.email || 'unknown@edurankai.in').toString().slice(0, 200)}, ${(d.phone || '').toString().slice(0, 50)}, ${(d.city || '').toString().slice(0, 200)}, ${(d.portfolioUrl || '').toString()},
-              ${(d.roleTitleSnapshot || 'Application').toString().slice(0, 200)}, 'submitted', ${JSON.stringify(d.rawSubmission || d)}::jsonb, true, ${paymentId}, NOW()
-            ) RETURNING id`));
-          const bareId = insBare[0]?.id as string | undefined;
-          if (bareId) {
-            await db.execute(sql`UPDATE payments SET reference_id = ${bareId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
-            await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
-            await spendInvitation(bareId);
-            try { const { sendPushToAdmins } = await import('@/lib/push'); await sendPushToAdmins({ type: 'application_recovered', title: 'Paid application saved (recovered)', body: (((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant') + ' is now in review (recovered - a few fields need backfill).', url: '/admin/applications/' + bareId, tag: 'recovered-' + bareId }); } catch (_) {}
-            return { applicationId: bareId };
+        if (isUniqueRefusal(e2)) {
+          // Refused by the database's uniqueness: another run for this form finished in between, and its
+          // application is taken, or somebody else's application took the number, and the form is kept for
+          // the recovery below, which takes the form's own number. Never the bare insert, which stores no
+          // role.
+          const other = await madeFromThisForm();
+          if (other.id) return await takeMade(other.id);
+        } else {
+          // Last resort: a BARE insert with only the columns that cannot be null,
+          // role_id omitted, every detail kept in raw_submission. Practically cannot
+          // fail unless the schema itself is broken.
+          try {
+            // The number of the retry above, so two runs at the same moment write the same one.
+            const bareNum = retryNumber;
+            // Includes EVERY NOT-NULL column with a safe '' default and touches no
+            // enum / FK / date-typed column — so it cannot fail on bad applicant data.
+            const insBare = rows(await db.execute(sql`
+              INSERT INTO applications (
+                application_number, applicant_user_id,
+                first_name, last_name, email, phone, city, portfolio_url,
+                role_title_snapshot, status, raw_submission, fee_paid, fee_payment_id, fee_paid_at
+              ) VALUES (
+                ${bareNum}, ${userIdSafe},
+                ${(d.firstName || '').toString().slice(0, 100)}, ${(d.lastName || '').toString().slice(0, 100)}, ${(d.email || intent.email || 'unknown@edurankai.in').toString().slice(0, 200)}, ${(d.phone || '').toString().slice(0, 50)}, ${(d.city || '').toString().slice(0, 200)}, ${(d.portfolioUrl || '').toString()},
+                ${(d.roleTitleSnapshot || 'Application').toString().slice(0, 200)}, 'submitted', ${JSON.stringify(d.rawSubmission || d)}::jsonb, true, ${paymentId || paidWith}, NOW()
+              ) RETURNING id`));
+            const bareId = insBare[0]?.id as string | undefined;
+            if (bareId) {
+              await db.execute(sql`UPDATE payments SET reference_id = ${bareId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
+              await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
+              await spendInvitation(bareId);
+              try { const { sendPushToAdmins } = await import('@/lib/push'); await sendPushToAdmins({ type: 'application_recovered', title: 'Paid application saved (recovered)', body: (((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant') + ' is now in review (recovered - a few fields need backfill).', url: '/admin/applications/' + bareId, tag: 'recovered-' + bareId }); } catch (_) {}
+              return { applicationId: bareId };
+            }
+          } catch (e3: any) {
+            console.error('[payments] BARE materialise also failed for intent', intent.id, '-', (e3 as any)?.cause?.message || e3?.message || e3);
+            if (isUniqueRefusal(e3)) {
+              const other = await madeFromThisForm();
+              if (other.id) return await takeMade(other.id);
+            }
           }
-        } catch (e3: any) {
-          console.error('[payments] BARE materialise also failed for intent', intent.id, '-', (e3 as any)?.cause?.message || e3?.message || e3);
         }
       }
       // All inserts failed — keep the intent + alert so the paid applicant is never

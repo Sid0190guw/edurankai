@@ -54,8 +54,12 @@ In the order it will be done. Each item names what proves it finished.
    every application for the role, a live one first and then the one closed last, as the linked forms
    do, and a status changed from the list of applications now moves the time the cooling period counts
    from, on the rows whose status it changes. Proof: `src/lib/live-application-guard.test.ts`, and the
-   same paths on an in-memory Postgres with the real index. Next, in its own pull request, two requests for one form at the same moment
-   (see "Known limits"); then C3: acknowledgements and pay sources.
+   same paths on an in-memory Postgres with the real index. One form, one application (XXI slice 1),
+   done in this pull request: two requests for one form at the same moment store one application. The
+   second is answered with it when it reads the form before the first has spent it, and on step 6 and
+   the paid path when it reads it after; what is left is in "Known limits" (proof:
+   `src/lib/live-application-guard.test.ts` and the same races on an in-memory Postgres, with and without
+   the index, in TEST_EVIDENCE.md). Next: C3, acknowledgements and pay sources.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -69,9 +73,9 @@ In the order it will be done. Each item names what proves it finished.
    form versioning (XX-29). Calls of two to five people are done (#82). A forwarding server
    for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
-7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** First
-   intake integrity (two requests for one form at the same moment, "Known limits"), then the decision
-   registry (AD-6), then the two lists in their own orders. Items 2 to 4 and 6 above fall inside them
+7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** Intake
+   integrity (XXI slice 1) is done in this pull request. Next the decision registry (AD-6), then the two
+   lists in their own orders. Items 2 to 4 and 6 above fall inside them
    and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
    part of the plan.
 
@@ -241,6 +245,22 @@ In the order it will be done. Each item names what proves it finished.
   closed application (`fee_waiver_reason`), with no time, so no query can tell those apart from a
   waiver given when the application was made; an offline payment confirmed by staff left no mark on the
   application at all.
+- Whether a double press of step 6, or one payment confirmed twice, left a copy of an application
+  before the one-form fix (XXI slice 1). Such a copy has no role and was made within moments of the
+  person's other application. One read-only query, run on its own in the Supabase SQL editor:
+  `SELECT c.application_number AS copy, c.created_at AS copy_made, c.fee_paid AS copy_paid,
+    o.application_number AS other, o.status::text AS other_status, o.created_at AS other_made
+    FROM applications c JOIN applications o ON o.id <> c.id
+    AND ((c.applicant_user_id IS NOT NULL AND o.applicant_user_id = c.applicant_user_id) OR LOWER(o.email) = LOWER(c.email))
+    AND o.created_at BETWEEN c.created_at - interval '2 minutes' AND c.created_at + interval '2 minutes'
+    WHERE c.role_id IS NULL ORDER BY c.created_at DESC;`
+  No rows means none was. Each row is a list to look through by hand, not a verdict: an application
+  with no role beside another application of the same person made within two minutes of it. Where it is
+  a copy, `other` is the application and the copy holds the same details. A paid copy is the one its
+  payment names (the `payments` row whose `reference_id` is the copy's id): point that payment at the
+  other application before the copy goes to Trash. A second live application for one role, which the
+  paid path could leave where the database has no one-live index, is listed on
+  `/admin/applications/dedup`, which can also turn that index on.
 - Whether a screen should set the closing date the careers pages read (`roles.application_deadline`).
   No screen writes it today: the role editor's "Valid through" writes another column
   (`roles.valid_through`), so a passed date can only be changed in the database. The desks now say so
@@ -350,25 +370,124 @@ From the claim-link fix. Not made worse by it; they were there before it.
   optional, so a person whose account already existed and who has none on file can get in only
   through HR.
 
+From one form, one application (XXI slice 1). The fault it fixes is gone: two requests that make an
+application from one form at the same moment (a double press of step 6, or the browser and the payment
+provider confirming one payment together) now write the same application number and store one
+application, with or without the index `applications_one_live_per_user_role`. Step 6, which rewrites a
+form it reuses with what the person sent again, keeps the number the form carries, so a request already
+turning that form into an application and a request that reads it after the rewrite write the same
+number as well; step 6 used to write the number it had just worked out over it. What is left, including
+the cases where a look for an existing application fails and where two presses write two copies of the
+form:
+
+- Two forms for two DIFFERENT roles turned into applications at the same moment, on /apply or the paid
+  path, can both pass the one-active-application check, which spans roles, and the person holds two
+  active applications. Two linked forms cannot: `/api/forms/submit` takes one lock per person. Nothing
+  else takes that lock, so a linked form sent while a form on /apply or the paid path is being turned
+  into an application is not held back by it: for two roles both can pass the one-active check, and for
+  one role both pass their checks and, where `applications_one_live_per_user_role` is missing, two live
+  applications for that role are stored. /apply and the paid path make an application in several
+  statements with no transaction around them, and holding a lock there would keep a second connection
+  for the whole of the work, mail and alerts included.
+- Two presses of step 6 can each write a copy of the form, when both read that there was none before
+  either wrote one, or when the second press looks after the first has spent and deleted its copy:
+  nothing makes an unsent form unique per person and role. Two copies are two forms.
+  A copy step 6 reuses keeps the number it was first written with, and a copy it inserts carries the
+  number worked out at that press. So the two copies carry one number only when both presses inserted
+  their copy and no application with a higher `EDU-<year>-` number was stored between them; then, where
+  that number is free, they write it and one application is stored. They carry two numbers when the
+  first press reused an older form of the person's (the second press then looks after that form was
+  spent and inserts its own copy), or when such an application was stored between the presses; and
+  where somebody else's application took the one number, each copy takes a number of its own. Then,
+  when both copies' own checks ran before either was stored, both are stored, unless the one-live
+  index refuses the second, which it cannot for a form with no role (a general application, or one whose
+  posting's role was deleted). When one copy's checks ran after the other was stored, it is taken into
+  that application if the form has a role, and shown the error message if it has none. An index alone
+  would not close this. Step 6 writes its form by looking for one and then inserting, so a second press
+  would be shown the database's refusal; it passes over a form that has a paid payment, which an index
+  cannot see, so a person whose paid form waits for recovery could never write another; the index would
+  treat every form with no role as different; and copies already stored stop the index being made.
+  Closing it needs a change to step 6 as well as the table change the owner runs.
+- When the database refuses an insert and the look for the other request's application then fails,
+  nothing more is inserted and the form is kept. On the paid path that is the recovery the stuck-payment
+  alert already covers, so a person may be told to recover an application the other run did make.
+- A failed read of the person's active application, or of their application for the role, before the
+  insert is read as none, as before this change. A request whose read failed, and which reached the form
+  after the other request had stored its application under the form's number, finds that number taken,
+  takes the one made from the form's id and, without the one-live index or for a form with no role (a
+  general application, or one whose role is gone), stores a second application.
+- When the person's active application has no role, the one-active check first looks for this form's
+  own application, and a look that fails refuses the form, as the check did before this change. On the
+  paid path the payment is then pointed at that application, and admins are told the person paid for
+  another role while it is active and asked to review the fee for a refund or a credit, even when it is
+  the application the other run made for the same payment. On /apply, step 6 looks once more (below),
+  and the other callers get no application back.
+- An application with no role is named by one of the form's numbers together with the form's role title.
+  The person's form for another posting with the same title carries the same number from step 6 when no
+  application with a higher `EDU-<year>-` number (one numbered by step 6 or by staff entry) was stored
+  between the two forms first being written (step 6 keeps a reused form's number, so walking a form
+  again later does not change it); linked-form numbers and numbers made from a form's id do not raise
+  step 6's count (it reads only the 50 newest applications, so enough of them in a row can lower it).
+  When that posting's role is deleted, before its application is stored or after (deleting a role clears
+  it from its applications), this form is taken to have become that application. Where this form is
+  turned into an application without the paid path (step 6, the fee page, an approved request, a coupon
+  or an approved waiver), the form is spent into it and its waiver or its coupon is recorded against
+  that application, with no flag. An international payment that staff confirm spends the form the same
+  way, but the payment is recorded against no application: the request is left paid, naming the deleted
+  form, and staff are told the application was created. On the paid path the payment is attached to it
+  and flagged for a person as a second fee. The one-active rule refuses this form while that application
+  is active (submitted to offer) in any case, and then what is lost is the kept form. But where the
+  check of whether the form's number is taken fails, the insert under the shared number is refused by
+  that application, and the look takes it if it is hired, and if it is closed when it was made after
+  this form was last written, as it is unless step 6 rewrote this form after it was made: a form the
+  one-active rule would let through is spent into the other posting's application, and no application is
+  made for its own.
+- When the check of the role fails and the role is in fact gone, the role is kept and the database
+  refuses it. The full and the reduced insert both carry the role, so the application is stored by the
+  bare insert, and its typed details are kept only in the stored submission. Before this change a failed
+  check dropped the role, and the full insert stored everything; a check now drops the role only when it
+  finds the role missing, which keeps the role on every application whose check merely failed.
+- One request can store nothing where the code before this change stored the application: its full
+  insert fails for a reason other than uniqueness (bad data, or a kept role that is gone) while the
+  form's number is free, somebody else's application takes that number before the reduced insert, or,
+  where the reduced insert also fails for such a reason, before the bare insert (which now takes the
+  same number, where it took a fresh one before), and the look behind that refusal finds nothing. The
+  form is kept, and on the paid path the stuck-payment alert asks for its recovery; the next attempt, or
+  the sweep, stores it.
+- One order confirmed twice where neither run has the provider's payment id to compare (an order paid
+  from wallet credit, beside the stuck-payment sweep) is told apart from a second payment only by the
+  order's own record, which names the application once the run that made it has attached the payment.
+  A run that finds the application before then flags the order as a second fee, and so does a run that
+  cannot read the order's record or the application's payment id, whatever paid the order, the
+  provider's payment id included. A person looks at each flag; no money moves on one.
+- A second press of step 6 that finds the form already used is shown the application the first press
+  made; one whose own checks run after the first press stored it is told it has applied already, as
+  before. It is shown the error message, although the first press made the application, when a look
+  fails, or when the two presses wrote two copies of the form that carry two numbers (above: the first
+  press reused an older form, a higher number was stored between the presses, or somebody else's
+  application took the number) and the form has no role: a general application, a posting whose role
+  was already gone when step 6 read it, or one whose role was deleted while the form was being sent.
+- A second 'Mark paid' on /admin/intl-payments (a repeated submit, or two members of staff) that reads
+  the request after the first has spent its form finds no form. The page reports that no application
+  was created and that the person has paid with nothing in the queue, and the applicant is told only
+  that the payment was recorded, although the first request made the application. Every caller of
+  `materialiseFromIntent()` but step 6 gets no application back for a form already spent; step 6 and the
+  paid path look for the one the first request made.
+
+Found by its review, and there before it:
+
+- An international payment that staff confirm, for a person who already has a live application for the
+  role, is taken into that application but does not mark it paid: `takeExisting()` in
+  `src/lib/fee-waiver.ts` records only a waiver, as the guard before it did.
+- A second order paid for a form after the first order has made it an application is left pointing at
+  the form, which no longer exists. Nothing flags it for a refund or a credit, the stuck-payment page
+  does not list it (the page lists forms), and the sweep finds it on every pass and does nothing. The
+  first order's payment no longer names the form either, so which application the second payment
+  belongs to cannot be read from the payments alone. It needs the form's id kept on the application or
+  on the payment.
+
 From the re-application fix. Not made worse by it; it was there before it.
 
-- Two requests that make an application from one form at the same moment can both pass the check for
-  an existing application before either has stored one: a double press of the submit button on step 6
-  of /apply, or, for a paid fee, the browser's confirmation and the payment provider's notice arriving
-  together. On /apply both requests carry the form's application number, which is unique in the
-  table, so the second request's full insert and its reduced one are refused whether or not the
-  database has the index `applications_one_live_per_user_role`, and its last fallback, which takes a
-  fresh number and names no role, stores a second copy without a role. For a paid fee the reduced
-  insert takes a fresh number: where the index exists and the form's account still exists, it refuses
-  that insert too and the same copy without a role is stored; where the index does not exist, or the
-  account is gone (the index covers only rows that name an account), the reduced insert lands and the
-  person has two live applications for the role. Either way the payment then points at the second row, and admins are told
-  a paid application was saved after a recovery. Checked on an in-memory Postgres with the index and
-  without it. A failed check leads to the same place. A double press can also end on "We could not
-  complete your submission" although the first press made the application, when the second request
-  reaches the form after the first has used it. It is the next pull request: on a refusal by the index
-  or by the number, take the application the other request made, and for a paid fee tell one order run
-  twice from a second payment.
 - The cooling period before applying again to a role is counted from the closed application's last
   change, not from when it closed (`checkReapply()`, and `decidePriorApplication()` for linked forms):
   a message sent on a closed application, or any later edit, starts it again. Applications have no

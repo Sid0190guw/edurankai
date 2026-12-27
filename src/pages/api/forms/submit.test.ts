@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   account: null as any,
   roleRow: null as any,
   txStatements: [] as string[],
+  txQueries: [] as any[],
   form: null as any,
   blocked: false,
   failLookup: false,
@@ -102,6 +103,7 @@ function execute(query: any): any[] {
 async function txExecute(query: any): Promise<any[]> {
   const text = queryText(query);
   state.txStatements.push(text);
+  state.txQueries.push(query);
   if (/FROM roles r/.test(text)) return state.roleRow ? [state.roleRow] : [];
   if (/pg_advisory_xact_lock/.test(text)) throw new Error('stopped after the posting check');
   throw new Error(`Unexpected SQL in submit transaction test: ${text}`);
@@ -113,6 +115,7 @@ beforeEach(() => {
   state.account = null;
   state.roleRow = null;
   state.txStatements.length = 0;
+  state.txQueries.length = 0;
   state.transaction.mockImplementation(async (fn: any) => fn({ execute: txExecute }));
   state.blocked = false;
   state.failLookup = false;
@@ -281,5 +284,18 @@ describe('POST /api/forms/submit, a form linked to a posting', () => {
     }
     expect(state.txStatements[0]).toContain("to_jsonb(r)->>'job_status' AS job_status");
     log.mockRestore();
+  });
+
+  it('takes one lock per person whatever the role, as its one-active check spans roles', async () => {
+    linked();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.roleRow = role({ job_status: 'PUBLISHED', application_deadline: new Date(Date.now() + 86_400_000).toISOString() });
+    state.txQueries.length = 0;
+    await submitAsApplicant();
+    log.mockRestore();
+    const lock = state.txQueries.find((q) => /pg_advisory_xact_lock/.test(queryText(q)));
+    expect(lock).toBeTruthy();
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    expect(new PgDialect().sqlToQuery(lock).params).toEqual(['application:' + state.account.id]);
   });
 });

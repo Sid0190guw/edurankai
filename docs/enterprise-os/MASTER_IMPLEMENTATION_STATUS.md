@@ -43,8 +43,15 @@ connector the owner can configure (XX-2). A forwarding server for larger calls (
 Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27): of 54
 sections, 44 partly built and 10 not started; none is finished. Parts exist across requisitions,
 applications and their sources, the HR desk, onboarding completion, transfers and the organisation
-desk. The first slice is intake integrity: two requests for one form at the same moment
-([REMAINING_WORK.md](REMAINING_WORK.md), "Known limits"). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
+desk. Slice 1, intake integrity, is done: two requests for one form at the same moment store one
+application (`src/lib/one-form.ts`). The second is answered with it when it reads the form before the
+first has spent it, and on step 6 and the paid path when it reads it after. A linked form holds one
+lock per person (`src/pages/api/forms/submit.ts`). Two forms for two roles at the same moment, a linked
+form sent while a form on /apply is being turned into an application, two copies of one form written by
+two presses, and a failed look for an existing application can still leave two; they are in
+[REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"), and the proof is in
+[TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One form, one application").
+Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
 
 ## Directive XXII: credentials, leadership recommendations, decision log, founder governance
 

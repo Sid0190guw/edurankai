@@ -103,14 +103,30 @@ export async function activeApplicationFor(opts: { userId?: string | null; email
 export async function existingApplicationFor(opts: {
   roleId?: string | null; userId?: string | null; email?: string | null; formWrittenAt?: Date | string | null;
 }): Promise<string | null> {
+  try {
+    return await findExistingApplication(opts);
+  } catch (e: any) {
+    // A failed lookup does not stop the application being made, as before this was one place.
+    console.error('[reapply] existing application lookup failed:', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/**
+ * existingApplicationFor() without its catch: a failed lookup THROWS, so a caller can tell it from
+ * "there is none". For the request the database has just refused (src/lib/one-form.ts), which must not
+ * make another application on a "none" it does not know.
+ */
+export async function findExistingApplication(opts: {
+  roleId?: string | null; userId?: string | null; email?: string | null; formWrittenAt?: Date | string | null;
+}): Promise<string | null> {
   const roleId = opts.roleId ? String(opts.roleId) : null;
   const uid = opts.userId || null;
   const email = String(opts.email || '').trim().toLowerCase();
   if (!roleId || (!uid && !email)) return null;
   const at = opts.formWrittenAt ? new Date(opts.formWrittenAt as any) : null;
   const formAt = at && Number.isFinite(at.getTime()) ? at.toISOString() : null;
-  try {
-    const r = rows(await db.execute(sql`
+  const r = rows(await db.execute(sql`
       SELECT id FROM applications
        WHERE role_id = ${roleId}
          AND (
@@ -123,12 +139,7 @@ export async function existingApplicationFor(opts: {
              )
        ORDER BY CASE WHEN status IN ('withdrawn', 'rejected') THEN 1 ELSE 0 END, created_at ASC
        LIMIT 1`))[0];
-    return r?.id ? String(r.id) : null;
-  } catch (e: any) {
-    // A failed lookup does not stop the application being made, as before this was one place.
-    console.error('[reapply] existing application lookup failed:', e?.cause?.message || e?.message);
-    return null;
-  }
+  return r?.id ? String(r.id) : null;
 }
 
 /**
