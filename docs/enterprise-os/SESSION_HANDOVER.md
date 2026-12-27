@@ -145,7 +145,7 @@ Last updated: 2026-12-27.
   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md), the order in
   [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) and the proposed decision registry (AD-6). The
   defects noticed while tracing are in the owner's private folder. Merged as #89.
-- One form, one application, XXI slice 1 (this pull request): two requests that turn one form into an
+- One form, one application, XXI slice 1: two requests that turn one form into an
   application at the same moment (a double press of step 6, or the browser and the payment provider
   confirming one payment) stored a second copy without a role, or on the paid path without the index
   two live applications. Every request for one form now writes the same application number (the
@@ -160,18 +160,25 @@ Last updated: 2026-12-27.
   used is shown the application. Two linked forms for one person now take one lock, so they cannot pass
   the one-active check together. No switch, no table, no permission. What
   is left, and one older fault the review found, are in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known
-  limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One form, one application").
+  limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One form, one application"). Merged as #90
+  and checked live.
+- Directive XXIII saved and traced (this pull request): the text, a row per section in
+  [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (43 partly built, 12 not started), 27 slices
+  and 8 owner decisions in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), and AD-7 (an HR partner
+  assignment is information, not access). Two access defects found while tracing are in the owner's
+  private audit register and wait for the owner's approval.
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
 1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) and [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
-   Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment) and XXII
-   (credentials, leadership recommendations, the decision log, founder governance) are saved in this
-   folder and traced section by section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md).
-   XXI slice 1 (intake integrity) is done. Next XXII's decision registry (slices B1 and B2, AD-6:
-   the owner confirms the decision and runs its one ALTER), then the plan's own order, which places Recruitment C3 (stored acknowledgements, pay sources),
-   Recruitment D (the adaptive application) and the HRMS slice inside XXI.
+   Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment), XXII
+   (credentials, leadership recommendations, the decision log, founder governance) and XXIII (employee
+   journey, people care, organisational needs) are saved in this folder and traced section by section in
+   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done.
+   Next XXII's decision registry (slices B1 and B2, AD-6: the owner confirms the decision and runs its
+   schema), then XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
+   acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

@@ -55,7 +55,7 @@ In the order it will be done. Each item names what proves it finished.
    do, and a status changed from the list of applications now moves the time the cooling period counts
    from, on the rows whose status it changes. Proof: `src/lib/live-application-guard.test.ts`, and the
    same paths on an in-memory Postgres with the real index. One form, one application (XXI slice 1),
-   done in this pull request: two requests for one form at the same moment store one application. The
+   done (#90): two requests for one form at the same moment store one application. The
    second is answered with it when it reads the form before the first has spent it, and on step 6 and
    the paid path when it reads it after; what is left is in "Known limits" (proof:
    `src/lib/live-application-guard.test.ts` and the same races on an in-memory Postgres, with and without
@@ -74,8 +74,8 @@ In the order it will be done. Each item names what proves it finished.
    for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** Intake
-   integrity (XXI slice 1) is done in this pull request. Next the decision registry (AD-6), then the two
-   lists in their own orders. Items 2 to 4 and 6 above fall inside them
+   integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. Next the
+   decision registry (AD-6), then XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
    and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
    part of the plan.
 
