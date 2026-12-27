@@ -78,3 +78,19 @@ not chosen.
 `/admin/forms`, `/f/[slug]` and `src/lib/forms/` are extended for Directive XX's forms platform. The
 `tos_form_*` tables belong to one of the two talent systems the owner has not yet chosen between, and are
 not built on.
+
+## AD-6. One decision registry, built on the governance ledger (proposed; the owner confirms)
+
+Directive XXII asks for one register of every decision: who decided, under which authority, why, what
+was recommended and what followed. Decisions are recorded today in five places: the governance ledger
+`hgov_decision_log` (`src/lib/horizon/governance/ledger.ts`), the recommendation log `ai_recommendations`
+and `ai_human_decisions` (`src/lib/ai-boundary.ts`), `hiring_decisions`, the action log `audit_log`
+(`src/lib/audit.ts`) and the approval steps of `src/lib/workflow.ts`. The registry is built on the
+governance ledger, the only one whose subject is generic and which already refuses a decider who is not
+an active person and a decision with no reason. The others keep their jobs and are linked by reference,
+never copied: the action log stays the record of actions, the workflow's steps supply the approval chain
+and under which authority each step was taken, `hiring_decisions` stays the hiring record, and the
+recommendation log stays where recommendations are kept. Nothing new is written to `ai_human_decisions`.
+The ledger needs one additive change the owner runs (its `agreed_with_system` column must allow a
+decision no recommendation preceded). [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), XXII slices B1
+and B2, has the detail.

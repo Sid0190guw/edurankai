@@ -139,19 +139,25 @@ Last updated: 2026-12-27.
   that account's password. Found while tracing Directive XXI; fixed in `src/lib/auth/claim-link.ts` and
   the two pages, which also make no account for an address on a staff record. The owner's read-only query for any link already made is in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Waiting on the owner"). See
-  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Claim links only for an account made with them").
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Claim links only for an account made with them"). Merged
+  as #88 and checked live.
+- Directives XXI and XXII saved and traced (this pull request): the two texts, a row per section in
+  [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md), the order in
+  [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) and the proposed decision registry (AD-6). The
+  defects noticed while tracing are in the owner's private folder.
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). The owner has given two more
-   directives, XXI (applicant intake, HR-controlled onboarding, organisational deployment) and XXII
-   (credentials, leadership recommendations, the decision log, founder governance). Next, in its own
-   pull request, both are saved in this folder and traced section by section against the code, with
-   the order they are built in. The first build after that is two requests for one form at the same
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) and [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
+   Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment) and XXII
+   (credentials, leadership recommendations, the decision log, founder governance) are saved in this
+   folder and traced section by section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md).
+   The first build is two requests for one form at the same
    moment (`materialiseFromIntent()` and the paid path, [REMAINING_WORK.md](REMAINING_WORK.md),
-   "Known limits"), a fault in XXI's intake. Then Recruitment C3: stored acknowledgements (F5a) and pay
-   sources (C2); then Recruitment D, the adaptive application.
+   "Known limits"), a fault in XXI's intake. Then XXII's decision registry (slices B1 and B2, AD-6),
+   then the plan's own order, which places Recruitment C3 (stored acknowledgements, pay sources),
+   Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

@@ -37,3 +37,19 @@ audit 2026-12-26). Built so far: the owner's hiring deadline rule (XX-H, #81), c
 owner switches it on; and calls of two to five people that hold up (XX-1), with a relay as an optional
 connector the owner can configure (XX-2). A forwarding server for larger calls (XX-2) and transcription
 (XX-3) wait on owner decisions that involve spending (AD-4).
+
+## Directive XXI: workforce demand, intake, HR-controlled onboarding, deployment
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27): of 54
+sections, 44 partly built and 10 not started; none is finished. Parts exist across requisitions,
+applications and their sources, the HR desk, onboarding completion, transfers and the organisation
+desk. The first slice is intake integrity: two requests for one form at the same moment
+([REMAINING_WORK.md](REMAINING_WORK.md), "Known limits"). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
+
+## Directive XXII: credentials, leadership recommendations, decision log, founder governance
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27): of 48
+sections, 36 partly built and 12 not started; none is finished. Parts exist across certificates and
+their verification pages, HR letters, completion certificates, the governance ledger and the founder
+console. The first slices are the decision registry (AD-6), then the integrity of issued documents.
+Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).

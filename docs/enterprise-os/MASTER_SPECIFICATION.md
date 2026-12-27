@@ -21,8 +21,10 @@ open defects, the deployment state and the next action.
 |---|---|---|
 | I to XIX | The Enterprise Operating System: organisation, authorisation, workflow, HRMS, recruitment, compensation, accountability, integration, security and the rest | The owner's private directive folder, with the implementation register that traces them (it names open defects, so it is not in this public repository). Phase states: [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md). |
 | XX | Meet, Calendar, Forms, and completing everything before it | [20_MEET_CALENDAR_FORMS.md](20_MEET_CALENDAR_FORMS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
+| XXI | Workforce demand, intake from every source, HR-controlled onboarding, the visual assignment desk and team deployment | [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
+| XXII | Professional credentials, leadership recommendations, the universal decision log and founder governance | [22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md](22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). The order XXI and XXII are built in: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) |
 
-All twenty are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
+All twenty-two are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
 notification system. Nothing is rebuilt beside something that exists.
 
 ## Rules every change follows
