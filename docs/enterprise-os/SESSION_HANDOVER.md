@@ -141,10 +141,26 @@ Last updated: 2026-12-27.
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Waiting on the owner"). See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Claim links only for an account made with them"). Merged
   as #88 and checked live.
-- Directives XXI and XXII saved and traced (this pull request): the two texts, a row per section in
+- Directives XXI and XXII saved and traced: the two texts, a row per section in
   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md), the order in
   [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) and the proposed decision registry (AD-6). The
-  defects noticed while tracing are in the owner's private folder.
+  defects noticed while tracing are in the owner's private folder. Merged as #89.
+- One form, one application, XXI slice 1 (this pull request): two requests that turn one form into an
+  application at the same moment (a double press of step 6, or the browser and the payment provider
+  confirming one payment) stored a second copy without a role, or on the paid path without the index
+  two live applications. Every request for one form now writes the same application number (the
+  form's own, or one made from the form's id where somebody else's application holds it), worked out
+  before it looks for an existing application, so the database lets one insert through and the request
+  it refuses takes the application the other made (`src/lib/one-form.ts`). Step 6 keeps the number of a
+  form it reuses, so a rewrite of the form while another request is turning it into an application does
+  not give the two requests two numbers. A failed check of the role or the account no longer drops it
+  from the application. One payment confirmed twice is no longer flagged as a second fee where either
+  run has the provider's payment id or the order already names the application, unless the refused run
+  cannot read the order or the application, and a second press of step 6 that finds the form already
+  used is shown the application. Two linked forms for one person now take one lock, so they cannot pass
+  the one-active check together. No switch, no table, no permission. What
+  is left, and one older fault the review found, are in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known
+  limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One form, one application").
 
 ## How to resume
 
@@ -153,10 +169,8 @@ Last updated: 2026-12-27.
    Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment) and XXII
    (credentials, leadership recommendations, the decision log, founder governance) are saved in this
    folder and traced section by section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md).
-   The first build is two requests for one form at the same
-   moment (`materialiseFromIntent()` and the paid path, [REMAINING_WORK.md](REMAINING_WORK.md),
-   "Known limits"), a fault in XXI's intake. Then XXII's decision registry (slices B1 and B2, AD-6),
-   then the plan's own order, which places Recruitment C3 (stored acknowledgements, pay sources),
+   XXI slice 1 (intake integrity) is done. Next XXII's decision registry (slices B1 and B2, AD-6:
+   the owner confirms the decision and runs its one ALTER), then the plan's own order, which places Recruitment C3 (stored acknowledgements, pay sources),
    Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

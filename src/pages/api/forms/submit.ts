@@ -169,8 +169,12 @@ export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
         })) {
           return { error: 'This position is no longer accepting applications.' };
         }
+        // One lock per person, whatever the role. The checks below cover every application the person
+        // holds (the one-active rule spans roles), so they are only sound while no other submission of
+        // theirs is between its checks and its insert. The key named the role as well, which let two
+        // forms for two roles, sent at the same moment, both pass the one-active check.
         await tx.execute(sql`
-          SELECT pg_advisory_xact_lock(hashtextextended(${String(account.id) + ':' + String(role.id)}, 0))
+          SELECT pg_advisory_xact_lock(hashtextextended(${'application:' + String(account.id)}, 0))
         `);
         const prior = rows(await tx.execute(sql`
           SELECT id, status, created_at, updated_at

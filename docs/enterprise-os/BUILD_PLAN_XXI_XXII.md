@@ -27,11 +27,11 @@ safe local render. Any slice that changes what people see ships behind a new swi
 an additive `db/*.sql` with a reverse script and a row in `src/lib/bootstrap-modules.ts`, never DDL on a
 request. Nothing is built on `tal_*` or `tos_*`.
 
-1. **Intake integrity (XXI-9, XXI-12).** One stored application per form submission under concurrent
-   requests (recorded in REMAINING_WORK.md, "Known limits"); the re-application fix in
-   `materialiseFromIntent()` and `payment-effects.ts` is merged (#87). Extends `/api/forms/submit`,
-   `src/lib/fee-waiver.ts`, `src/lib/payment-effects.ts`, `src/lib/reapply-eligibility.ts`. Tested with
-   the driver-faithful fake database (the `seat-guard.test.ts` pattern) and on PGlite.
+1. **Intake integrity (XXI-9, XXI-12). Done.** One stored application per form submission under
+   concurrent requests: `src/lib/one-form.ts` with `materialiseFromIntent()`, `applyPaidEffects()` and
+   step 6, and one lock per person in `/api/forms/submit`. Tested with the fake database in
+   `src/lib/live-application-guard.test.ts` and on an in-memory Postgres (TEST_EVIDENCE.md, "One form,
+   one application"). The cases it leaves are in REMAINING_WORK.md ("Known limits").
 2. **Requisition data model (XXI-2, XXI-4, XXI-12).** Additive columns on `hiring_requisitions`
    (department id, team, position, project, qualifications, experience, deliverables, duration,
    relevance period, reporting authority, priority, evidence links, origin), an append-only
