@@ -39,7 +39,10 @@ export {
 } from './matrix';
 
 // Schema.
-export { ensureGovernanceSchema, GOVERNANCE_SCHEMA_KEY, GOVERNANCE_TABLES } from './schema';
+export {
+  DECISION_REGISTRY_COLUMNS, DECISION_REGISTRY_SCHEMA_KEY, ensureDecisionRegistrySchema, ensureGovernanceSchema,
+  GOVERNANCE_SCHEMA_KEY, GOVERNANCE_TABLES,
+} from './schema';
 
 // The gate, and the concrete access-log sink that visibility.requireAccessLog was missing.
 export {
@@ -51,6 +54,14 @@ export {
 export {
   MIN_RATIONALE, agreementRate, auditAnswer, awaitingHumanReview, decisionsFor, listEngineVersions,
   recordHumanDecision, registerEngineVersion, retireEngineVersion, unregisteredVersions,
+} from './ledger';
+
+// The decision registry (Directive XXII, slice B1): hgov_decision_log as the spine. The rules are pure
+// and live in @/lib/decisions/registry-rule.
+export {
+  VERIFY_CEILING, decisionHistory, decisionRegistryInstalled, recordDecisionEvent, storedDecisionRow,
+  verifyDecisionRegistry,
+  type DecisionEventRecord, type DecisionEventResult, type RegistryCheck,
 } from './ledger';
 
 // Retention and erasure.

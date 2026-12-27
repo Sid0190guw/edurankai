@@ -30,8 +30,13 @@
 //  2. registerEngineVersion() REFUSES to redefine a version that already exists with different
 //     parameters. Two runs claiming one version and producing different answers is exactly what a
 //     version registry exists to make impossible; ship a new version instead.
-import { ensureGovernanceSchema } from './schema';
+import { DECISION_REGISTRY_COLUMNS, ensureDecisionRegistrySchema, ensureGovernanceSchema } from './schema';
 import { impactOfPurpose } from './matrix';
+import {
+  ANONYMISED_SUBJECT, DECISION_REGISTRY_SWITCH, DECISION_STATE_LABELS, GENESIS_HASH, checkDecisionEvent,
+  decisionCategory, decisionContentHash, isDecisionState, newDecisionKey, verifyDecisionRows,
+  type DecisionEventInput, type DecisionRowContent, type DecisionTail, type RegistryVerdict, type StoredDecisionRow,
+} from '@/lib/decisions/registry-rule';
 import type { SubjectRef } from '@/lib/horizon/ids';
 import type {
   AuditAnswer, AuditAnswerEntry, DecisionKind, EngineVersion, GovernanceActor, GovernanceResult,
@@ -41,6 +46,12 @@ import type {
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 const reason = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
 const fail = (message: string): GovernanceResult<never> => ({ ok: false, error: message });
+/** 42703: the registry's columns are not on this database yet. */
+const missingColumn = (e: any): boolean => String(e?.cause?.code || e?.code || '') === '42703'
+  || /column "?[a-z_]+"? (of relation "[^"]+" )?does not exist/i.test(reason(e));
+/** 23505 on one of the registry's unique indexes: another request appended first. */
+const raceLost = (e: any): boolean => /hgov_decision_(chain_seq|chain_prev|step)_uidx|duplicate key/i.test(reason(e))
+  || String(e?.cause?.code || e?.code || '') === '23505';
 
 let _db: any = null;
 async function database(): Promise<any> {
@@ -264,17 +275,32 @@ export async function recordHumanDecision(input: {
   } catch (e: any) { return fail(reason(e)); }
 }
 
+/**
+ * The decisions the older writer above recorded about one subject: a person deciding on one machine
+ * reading. Registry rows (those with a decision_key) are left out, because their `decision` is a
+ * lifecycle state, not one of the four kinds this returns; decisionHistory() reads those.
+ */
 export async function decisionsFor(subject: SubjectRef, limit = 100): Promise<HumanDecisionRecord[]> {
   try {
     await ensureGovernanceSchema();
     const db = await database();
     const sql = await sqlTag();
-    const r = rows(await db.execute(sql`
-      SELECT * FROM hgov_decision_log
-       WHERE organisation_id = ${subject.organisationId} AND subject_kind = ${subject.kind}
-         AND subject_id = ${subject.id}
-       ORDER BY decided_at DESC LIMIT ${Math.min(500, Math.max(1, limit))}`));
-    return r.map(mapDecision);
+    const n = Math.min(500, Math.max(1, limit));
+    try {
+      return rows(await db.execute(sql`
+        SELECT * FROM hgov_decision_log
+         WHERE organisation_id = ${subject.organisationId} AND subject_kind = ${subject.kind}
+           AND subject_id = ${subject.id} AND decision_key IS NULL
+         ORDER BY decided_at DESC LIMIT ${n}`)).map(mapDecision);
+    } catch (e: any) {
+      // A database the registry has not reached has no decision_key, and every row is the older kind.
+      if (!missingColumn(e)) throw e;
+      return rows(await db.execute(sql`
+        SELECT * FROM hgov_decision_log
+         WHERE organisation_id = ${subject.organisationId} AND subject_kind = ${subject.kind}
+           AND subject_id = ${subject.id}
+         ORDER BY decided_at DESC LIMIT ${n}`)).map(mapDecision);
+    }
   } catch { return []; }
 }
 
@@ -313,6 +339,10 @@ export async function awaitingHumanReview(days = 14): Promise<{ count: number; o
 /**
  * How often the humans depart from the machine.
  *
+ * Counted over the decisions a recommendation preceded. Since the registry (slice B1) most rows of
+ * the table follow none, and carry no answer to "agreed with the system"; counting them would make
+ * the departure rate look smaller than it is.
+ *
  * The only honest measure of whether the intelligence layer is worth anything, and the number that
  * makes brief rule 25 visible: if nobody ever disagrees, either the machine is perfect or nobody is
  * really reviewing, and the second is far more likely.
@@ -326,7 +356,8 @@ export async function agreementRate(days = 90): Promise<{ decisions: number; dep
     const r = rows(await db.execute(sql`
       SELECT COUNT(*)::int AS decisions,
              COUNT(*) FILTER (WHERE agreed_with_system = FALSE)::int AS departed
-        FROM hgov_decision_log WHERE decided_at >= ${cutoff}::timestamptz`));
+        FROM hgov_decision_log
+       WHERE decided_at >= ${cutoff}::timestamptz AND agreed_with_system IS NOT NULL`));
     return { decisions: Number(r[0]?.decisions || 0), departed: Number(r[0]?.departed || 0), readable: true };
   } catch { return { decisions: 0, departed: 0, readable: false }; }
 }
@@ -513,18 +544,31 @@ export async function auditAnswer(
   }
 
   for (const r of decisions) {
+    // A registry row (slice B1) is one step in the life of a decision, with its own title, category
+    // and authority. An older row is a person deciding on one machine reading.
+    const registry = !!r.decision_key;
+    const label = (st: unknown): string => (isDecisionState(st) ? DECISION_STATE_LABELS[st].toLowerCase() : String(st || ''));
     answer.entries.push({
       at: String(r.decided_at),
       actorId: String(r.decided_by),
-      actorLabel: String(r.decided_by_name || 'a named person'),
-      what: 'human decision' + (r.recommendation_ref ? ' on ' + String(r.recommendation_ref) : ''),
-      why: String(r.rationale),
-      permission: 'horizon.recommendation.decide',
-      changed: String(r.decision) + (r.action_taken ? ' — ' + String(r.action_taken) : ''),
+      actorLabel: String(r.decided_by_name || 'a named person')
+        + (registry && r.acted_via === 'automation' ? ' (accountable for the automation that acted)' : ''),
+      what: registry
+        ? String(r.title || 'decision') + ' (' + String(decisionCategory(r.category)?.label || r.category || 'decision') + ')'
+        : 'human decision' + (r.recommendation_ref ? ' on ' + String(r.recommendation_ref) : ''),
+      why: String(r.rationale || '') || 'no reason recorded',
+      permission: registry
+        ? 'acted ' + String(r.acted_via || 'without a stated authority') + (r.authority_ref ? ' (' + String(r.authority_ref) + ')' : '')
+        : 'horizon.recommendation.decide',
+      changed: registry
+        ? (r.from_state ? 'moved from ' + label(r.from_state) + ' to ' + label(r.state) : 'recorded as ' + label(r.state))
+        : String(r.decision) + (r.action_taken ? ' — ' + String(r.action_taken) : ''),
       engineVersion: r.engine_version ? String(r.engine_version) : null,
       humanAction: r.agreed_with_system === true
         ? 'Agreed with the system.'
-        : 'Departed from the system.',
+        : r.agreed_with_system === false
+          ? 'Departed from the system.'
+          : 'No recommendation preceded it.',
       source: 'decision',
       sourceId: String(r.id),
     });
@@ -565,6 +609,379 @@ export async function auditAnswer(
   answer.entries.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   return answer;
 }
+
+// ---------------------------------------------------------------------------------------------
+// 4. THE DECISION REGISTRY  --  Directive XXII, sections 21 to 29 (slice B1)
+// ---------------------------------------------------------------------------------------------
+//
+// THE RULES ARE IN src/lib/decisions/registry-rule.ts AND ARE PURE. This part only reads the
+// decision's latest row, asks those rules, and appends. It never updates a row: the trigger in
+// ./schema.ts would refuse it, and no statement here asks.
+//
+// NOTHING WRITES UNTIL THE SWITCH IS ON. recordDecisionEvent() asks featureSwitchState() for
+// DECISION_REGISTRY_SWITCH before anything else, and refuses when the answer is not a plain yes, an
+// unreadable switch included. The switch joins /admin/feature-flags with the first slice that calls
+// the writer (B2 or B3), so it is never shown before it does something.
+
+/** How many times an append that lost a race is tried again, as the mail audit does. */
+const MAX_DECISION_ATTEMPTS = 5;
+
+export interface DecisionEventResult {
+  id: string;
+  decisionKey: string;
+  step: number;
+  chainSeq: number;
+  chainHash: string;
+  correlationId: string;
+  /** False when the decision was recorded and its audit_log row was not; the error is beside it. */
+  auditRecorded: boolean;
+  auditError?: string;
+}
+
+/** One stored row, as a screen reads it. */
+export interface DecisionEventRecord {
+  id: string;
+  decisionKey: string;
+  step: number;
+  fromState: string | null;
+  state: string;
+  category: string;
+  title: string;
+  description: string | null;
+  subject: { kind: string; id: string; idScheme: string; organisationId: string };
+  decidedBy: string;
+  decidedByName: string | null;
+  actedVia: string | null;
+  authorityRef: string | null;
+  rationale: string;
+  recommendationRef: string | null;
+  agreedWithSystem: boolean | null;
+  overrideOf: string | null;
+  correlationId: string | null;
+  recordRef: string | null;
+  workflowInstanceId: string | null;
+  evidence: unknown;
+  details: unknown;
+  effectiveAt: string | null;
+  reviewDueAt: string | null;
+  decidedAt: string;
+  chainSeq: number | null;
+}
+
+const str = (v: any): string | null => (v === null || v === undefined ? null : String(v));
+
+/**
+ * The columns every registry read selects. Timestamps are read as ISO text in UTC, so the content
+ * hash is recomputed from exactly the string it was computed over, whatever the driver does with
+ * dates. The writer stores milliseconds, which is all this format keeps.
+ */
+function registrySelect(sql: any): any {
+  return sql`id, organisation_id, decision_key, step, from_state, state, decision, category, title, description,
+    subject_kind, subject_id, subject_scheme, decided_by, decided_by_name, acted_via, authority_ref, rationale,
+    recommendation_ref, result_id, agreed_with_system, override_of, engine_version, policy_version, impact,
+    action_taken, correlation_id, record_ref, workflow_instance_id, previous_state_ref, proposed_state_ref,
+    final_state_ref, evidence_refs, details, ip_address, content_hash, prev_hash, chain_hash, chain_seq,
+    to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS decided_at_iso,
+    to_char(effective_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS effective_at_iso,
+    to_char(review_due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS review_due_at_iso`;
+}
+
+/** A stored row as the content hash sees it. */
+export function storedDecisionRow(r: any): StoredDecisionRow {
+  const content: DecisionRowContent = {
+    id: String(r.id), organisationId: String(r.organisation_id), decisionKey: String(r.decision_key),
+    step: Number(r.step), fromState: str(r.from_state), state: String(r.state), decision: String(r.decision),
+    category: String(r.category), title: String(r.title), description: str(r.description),
+    subjectKind: String(r.subject_kind), subjectId: String(r.subject_id), subjectScheme: String(r.subject_scheme),
+    decidedBy: String(r.decided_by), decidedByName: str(r.decided_by_name), actedVia: String(r.acted_via),
+    authorityRef: str(r.authority_ref), rationale: String(r.rationale ?? ''), recommendationRef: str(r.recommendation_ref),
+    resultId: str(r.result_id),
+    agreedWithSystem: r.agreed_with_system === true ? true : r.agreed_with_system === false ? false : null,
+    overrideOf: str(r.override_of), engineVersion: str(r.engine_version), policyVersion: str(r.policy_version),
+    impact: String(r.impact), actionTaken: str(r.action_taken), correlationId: String(r.correlation_id),
+    recordRef: str(r.record_ref), workflowInstanceId: str(r.workflow_instance_id),
+    previousStateRef: str(r.previous_state_ref), proposedStateRef: str(r.proposed_state_ref),
+    finalStateRef: str(r.final_state_ref),
+    evidenceRefs: typeof r.evidence_refs === 'string' ? JSON.parse(r.evidence_refs) : (r.evidence_refs ?? []),
+    details: typeof r.details === 'string' ? JSON.parse(r.details) : (r.details ?? {}),
+    effectiveAt: str(r.effective_at_iso), reviewDueAt: str(r.review_due_at_iso), decidedAt: String(r.decided_at_iso),
+    ipAddress: str(r.ip_address),
+  };
+  return {
+    ...content,
+    chainSeq: Number(r.chain_seq), contentHash: String(r.content_hash || ''),
+    prevHash: String(r.prev_hash || ''), chainHash: String(r.chain_hash || ''),
+  };
+}
+
+function eventRecord(r: any): DecisionEventRecord {
+  return {
+    id: String(r.id), decisionKey: String(r.decision_key), step: Number(r.step), fromState: str(r.from_state),
+    state: String(r.state), category: String(r.category), title: String(r.title), description: str(r.description),
+    subject: { kind: String(r.subject_kind), id: String(r.subject_id), idScheme: String(r.subject_scheme), organisationId: String(r.organisation_id) },
+    decidedBy: String(r.decided_by), decidedByName: str(r.decided_by_name), actedVia: str(r.acted_via),
+    authorityRef: str(r.authority_ref), rationale: String(r.rationale ?? ''), recommendationRef: str(r.recommendation_ref),
+    agreedWithSystem: r.agreed_with_system === true ? true : r.agreed_with_system === false ? false : null,
+    overrideOf: str(r.override_of), correlationId: str(r.correlation_id), recordRef: str(r.record_ref),
+    workflowInstanceId: str(r.workflow_instance_id), evidence: r.evidence_refs ?? [], details: r.details ?? {},
+    effectiveAt: str(r.effective_at_iso), reviewDueAt: str(r.review_due_at_iso), decidedAt: String(r.decided_at_iso),
+    chainSeq: r.chain_seq === null || r.chain_seq === undefined ? null : Number(r.chain_seq),
+  };
+}
+
+const NOT_INSTALLED = 'The decision registry is not set up on this database yet. "Create module tables" on /admin/setup '
+  + 'adds it (or db/decision-registry.sql, pasted into the SQL editor). Nothing was recorded.';
+
+/**
+ * Append one event to one decision.
+ *
+ * Opens a decision when `decisionKey` is absent or names none yet, and moves it on otherwise. Every
+ * refusal changes nothing and says why. A race is not a refusal: when another request appended to
+ * the same decision, or to the chain, between this one's read and its insert, the unique indexes
+ * refuse the insert and this tries again from the read, so the transition is checked against the
+ * row that won.
+ *
+ * WHAT IT DOES NOT DO: decide whether the person may take this decision. It records who acted and
+ * the authority they acted under. The screen or engine that performs the act checks the permission,
+ * as it does today.
+ */
+export async function recordDecisionEvent(
+  input: DecisionEventInput & { actor: GovernanceActor },
+): Promise<GovernanceResult<DecisionEventResult>> {
+  // 1. The switch. A switch that cannot be read is not a yes.
+  let on: boolean | null = null;
+  try {
+    const { featureSwitchState } = await import('@/lib/feature-flags');
+    on = await featureSwitchState(DECISION_REGISTRY_SWITCH);
+  } catch { on = null; }
+  if (on === null) return fail('The decision registry switch could not be read, so nothing was recorded.');
+  if (on !== true) return fail('The decision registry is switched off, so nothing was recorded.');
+
+  // 2. Nothing sensitive in the parts a caller shapes freely. The same refusal the AI boundary makes.
+  try {
+    const { refuseProtectedAttributes } = await import('@/lib/ai-boundary');
+    const refused = refuseProtectedAttributes({ details: input?.details ?? {}, evidence: input?.evidence ?? [] }, 'This decision');
+    if (refused) return fail(refused);
+  } catch (e: any) {
+    return fail('The decision could not be checked for sensitive fields, so nothing was recorded: ' + reason(e));
+  }
+
+  // 3. Everything that needs no database, so a malformed call costs no round trip. A decision being
+  //    moved on is checked again below against its latest row.
+  const shape = checkDecisionEvent(input, null);
+  const continuing = !!input?.decisionKey;
+  if (!shape.ok && !continuing) return fail(shape.refusals.join(' '));
+
+  try {
+    await ensureDecisionRegistrySchema();
+    const db = await database();
+    const sql = await sqlTag();
+
+    // 4. A real, active person, as recordHumanDecision() requires.
+    const decidedBy = String(input.decidedBy || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(decidedBy)) {
+      return fail('A decision must name the person who took it, or who is accountable for the automation that did.');
+    }
+    const who = rows(await db.execute(sql`SELECT id, name, is_active FROM users WHERE id = ${decidedBy}::uuid LIMIT 1`));
+    if (who.length === 0) return fail('The person named as deciding is not a person on this system. Nothing was recorded.');
+    if (who[0].is_active === false) return fail('The account named as deciding is deactivated, so it cannot decide anything. Nothing was recorded.');
+    const decidedByName = who[0].name ? String(who[0].name) : null;
+
+    const decisionKey = continuing ? String(input.decisionKey).trim() : newDecisionKey();
+    let lastError = '';
+    for (let attempt = 0; attempt < MAX_DECISION_ATTEMPTS; attempt++) {
+      // 5. Where the decision stands now.
+      let tail: DecisionTail | null = null;
+      try {
+        const t = rows(await db.execute(sql`
+          SELECT step, state, category, subject_kind, subject_id, organisation_id
+            FROM hgov_decision_log WHERE decision_key = ${decisionKey}
+           ORDER BY step DESC LIMIT 1`))[0];
+        if (t) {
+          tail = {
+            step: Number(t.step), state: String(t.state), category: String(t.category),
+            subjectKind: String(t.subject_kind), subjectId: String(t.subject_id), organisationId: String(t.organisation_id),
+          };
+        }
+      } catch (e: any) {
+        return fail(missingColumn(e) ? NOT_INSTALLED : 'The decision could not be read, so nothing was recorded: ' + reason(e));
+      }
+
+      // 6. The rules, against that.
+      const check = checkDecisionEvent({ ...input, decisionKey }, tail);
+      if (!check.ok) return fail(check.refusals.join(' '));
+      const ev = check.event;
+
+      // 7. The row, hashed over exactly what is inserted.
+      const { randomUUID } = await import('node:crypto');
+      const content: DecisionRowContent = {
+        id: randomUUID(), organisationId: ev.organisationId, decisionKey, step: tail ? tail.step + 1 : 1,
+        fromState: tail ? tail.state : null, state: ev.state, decision: ev.state, category: ev.category,
+        title: ev.title, description: ev.description, subjectKind: ev.subjectKind, subjectId: ev.subjectId,
+        subjectScheme: ev.subjectScheme, decidedBy, decidedByName, actedVia: ev.actedVia,
+        authorityRef: ev.authorityRef, rationale: ev.rationale, recommendationRef: ev.recommendationRef,
+        resultId: ev.resultId, agreedWithSystem: ev.agreedWithSystem, overrideOf: ev.overrideOf,
+        engineVersion: ev.engineVersion, policyVersion: ev.policyVersion, impact: ev.impact, actionTaken: null,
+        correlationId: ev.correlationId || randomUUID(), recordRef: ev.recordRef,
+        workflowInstanceId: ev.workflowInstanceId, previousStateRef: ev.previousStateRef,
+        proposedStateRef: ev.proposedStateRef, finalStateRef: ev.finalStateRef, evidenceRefs: ev.evidence,
+        details: ev.details, effectiveAt: ev.effectiveAt, reviewDueAt: ev.reviewDueAt,
+        decidedAt: new Date().toISOString(), ipAddress: input.actor?.ip ? String(input.actor.ip).slice(0, 80) : null,
+      };
+      const ch = decisionContentHash(content);
+
+      // 8. One statement: the chain's tail is read inside the insert, so two writers cannot both
+      //    link to it; the unique indexes refuse the second, and it tries again.
+      try {
+        const r = rows(await db.execute(sql`
+          WITH tail AS (
+            SELECT chain_seq, chain_hash FROM hgov_decision_log
+             WHERE chain_seq IS NOT NULL ORDER BY chain_seq DESC LIMIT 1
+          )
+          INSERT INTO hgov_decision_log (
+            id, organisation_id, decision_key, step, from_state, state, decision, category, title, description,
+            subject_kind, subject_id, subject_scheme, decided_by, decided_by_name, acted_via, authority_ref,
+            rationale, recommendation_ref, result_id, agreed_with_system, override_of, engine_version,
+            policy_version, impact, action_taken, correlation_id, record_ref, workflow_instance_id,
+            previous_state_ref, proposed_state_ref, final_state_ref, evidence_refs, details, effective_at,
+            review_due_at, decided_at, ip_address, content_hash, prev_hash, chain_hash, chain_seq)
+          SELECT
+            ${content.id}::uuid, ${content.organisationId}, ${content.decisionKey}, ${content.step}::int,
+            ${content.fromState}::text, ${content.state}, ${content.decision}, ${content.category}, ${content.title},
+            ${content.description}::text, ${content.subjectKind}, ${content.subjectId}, ${content.subjectScheme},
+            ${content.decidedBy}::uuid, ${content.decidedByName}::text, ${content.actedVia}, ${content.authorityRef}::text,
+            ${content.rationale}, ${content.recommendationRef}::text,
+            ${content.resultId ? sql`${content.resultId}::uuid` : sql`NULL`},
+            ${content.agreedWithSystem === null ? sql`NULL` : sql`${content.agreedWithSystem}::boolean`},
+            ${content.overrideOf}::text, ${content.engineVersion}::text, ${content.policyVersion}::text,
+            ${content.impact}, NULL, ${content.correlationId}, ${content.recordRef}::text,
+            ${content.workflowInstanceId}::text, ${content.previousStateRef}::text, ${content.proposedStateRef}::text,
+            ${content.finalStateRef}::text, ${JSON.stringify(content.evidenceRefs)}::jsonb,
+            ${JSON.stringify(content.details)}::jsonb,
+            ${content.effectiveAt ? sql`${content.effectiveAt}::timestamptz` : sql`NULL`},
+            ${content.reviewDueAt ? sql`${content.reviewDueAt}::timestamptz` : sql`NULL`},
+            ${content.decidedAt}::timestamptz, ${content.ipAddress}::text, ${ch}::text,
+            COALESCE((SELECT chain_hash FROM tail), ${GENESIS_HASH}::text),
+            encode(sha256(convert_to(COALESCE((SELECT chain_hash FROM tail), ${GENESIS_HASH}::text) || ${ch}::text, 'UTF8')), 'hex'),
+            COALESCE((SELECT chain_seq FROM tail), 0) + 1
+          RETURNING id, chain_seq, chain_hash`))[0];
+        if (!r?.id) { lastError = 'The insert returned no row.'; continue; }
+
+        // 9. The action log row carries the same correlation id (XXII-25). A failure is reported
+        //    beside the result, never swallowed: the decision itself is recorded and stays.
+        const { logAudit } = await import('@/lib/audit');
+        const audit = await logAudit({
+          userId: decidedBy, action: 'decision.' + content.state, entity: 'hgov_decision_log', entityId: content.id,
+          diff: {
+            decisionKey, step: content.step, category: content.category, fromState: content.fromState,
+            state: content.state, correlationId: content.correlationId, recordRef: content.recordRef,
+            actedVia: content.actedVia,
+          },
+          ipAddress: content.ipAddress || undefined,
+        });
+        return {
+          ok: true,
+          data: {
+            id: String(r.id), decisionKey, step: content.step, chainSeq: Number(r.chain_seq),
+            chainHash: String(r.chain_hash), correlationId: content.correlationId,
+            auditRecorded: audit?.ok === true,
+            ...(audit?.ok === true ? {} : { auditError: String((audit as any)?.error || 'the audit row was not written') }),
+          },
+        };
+      } catch (e: any) {
+        lastError = reason(e);
+        if (missingColumn(e)) return fail(NOT_INSTALLED);
+        if (raceLost(e)) continue;
+        return fail('The decision was not recorded: ' + lastError);
+      }
+    }
+    return fail('The decision registry was busy and the decision could not be placed after '
+      + MAX_DECISION_ATTEMPTS + ' tries. Nothing was recorded. ' + lastError);
+  } catch (e: any) {
+    return fail(missingColumn(e) ? NOT_INSTALLED : 'The decision was not recorded: ' + reason(e));
+  }
+}
+
+/** Every row of one decision, in order. `readable: false` is "could not be read", never "no history". */
+export async function decisionHistory(decisionKey: string): Promise<{ readable: true; events: DecisionEventRecord[] } | { readable: false; reason: string }> {
+  const key = String(decisionKey || '').trim();
+  if (!key) return { readable: false, reason: 'No decision was named.' };
+  try {
+    await ensureDecisionRegistrySchema();
+    const db = await database();
+    const sql = await sqlTag();
+    const cols = registrySelect(sql);
+    const r = rows(await db.execute(sql`SELECT ${cols} FROM hgov_decision_log WHERE decision_key = ${key} ORDER BY step ASC LIMIT 500`));
+    return { readable: true, events: r.map(eventRecord) };
+  } catch (e: any) {
+    return { readable: false, reason: missingColumn(e) ? 'The decision registry is not set up on this database yet.' : reason(e) };
+  }
+}
+
+/** How many chained rows one verification reads before it says it stopped short. */
+export const VERIFY_CEILING = 20000;
+
+export type RegistryCheck =
+  | {
+    readable: true;
+    verdict: RegistryVerdict;
+    /** True when the chain holds more than VERIFY_CEILING rows and only the first were checked. */
+    stoppedShort: boolean;
+    /** Registry rows with no chain position: none should exist, and any that do are not covered. */
+    unchained: number;
+    /** Rows the older writer made (no decision_key). Outside the chain by design. */
+    olderRows: number;
+  }
+  | { readable: false; reason: string };
+
+/**
+ * Check the whole chain from its first row (XXII-29, "independent audit verification").
+ *
+ * From the first row ever written, against GENESIS_HASH, which is the only strong form. A chain
+ * longer than VERIFY_CEILING is checked up to it and the answer says so; the rows after it are not
+ * called intact.
+ */
+export async function verifyDecisionRegistry(): Promise<RegistryCheck> {
+  try {
+    await ensureDecisionRegistrySchema();
+    const db = await database();
+    const sql = await sqlTag();
+    const cols = registrySelect(sql);
+    const r = rows(await db.execute(sql`
+      SELECT ${cols} FROM hgov_decision_log WHERE chain_seq IS NOT NULL
+       ORDER BY chain_seq ASC LIMIT ${VERIFY_CEILING + 1}`));
+    const counts = rows(await db.execute(sql`
+      SELECT COUNT(*) FILTER (WHERE decision_key IS NOT NULL AND chain_seq IS NULL)::int AS unchained,
+             COUNT(*) FILTER (WHERE decision_key IS NULL)::int AS older
+        FROM hgov_decision_log`))[0] || {};
+    const stoppedShort = r.length > VERIFY_CEILING;
+    const verdict = verifyDecisionRows(r.slice(0, VERIFY_CEILING).map(storedDecisionRow), GENESIS_HASH);
+    return {
+      readable: true, verdict, stoppedShort,
+      unchained: Number(counts.unchained || 0), olderRows: Number(counts.older || 0),
+    };
+  } catch (e: any) {
+    return { readable: false, reason: missingColumn(e) ? 'The decision registry is not set up on this database yet.' : reason(e) };
+  }
+}
+
+/** Whether the registry's columns are on this database. `known: false` when the catalogue could not be read. */
+export async function decisionRegistryInstalled(): Promise<{ known: boolean; missing: string[] }> {
+  try {
+    const db = await database();
+    const sql = await sqlTag();
+    const r = rows(await db.execute(sql`
+      SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'hgov_decision_log'`));
+    const have = new Set(r.map((x: any) => String(x.column_name)));
+    return { known: true, missing: DECISION_REGISTRY_COLUMNS.filter((c) => !have.has(c)) };
+  } catch {
+    return { known: false, missing: [] };
+  }
+}
+
+/** The value retention writes over an anonymised subject. Re-exported for readers of the registry. */
+export { ANONYMISED_SUBJECT };
 
 /** Re-exported so a consuming patch classifies impact the same way the gate does. */
 export { impactOfPurpose };

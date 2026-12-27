@@ -173,6 +173,133 @@ export function ensureGovernanceSchema(): Promise<void> {
   return ensureBatch(GOVERNANCE_SCHEMA_KEY, DDL);
 }
 
+// =================================================================================================
+// THE DECISION REGISTRY (Directive XXII, slice B1): hgov_decision_log becomes its spine.
+// =================================================================================================
+//
+// ADDITIVE ONLY, AND KEPT APART FROM THE DDL ABOVE so that block, its key and its hand-run file are
+// unchanged. Everything here alters the one table this module already owns:
+//
+//   - the columns a decision record needs (XXII-23), all nullable or with a constant default, so
+//     adding them rewrites no row and every row the older writer made stays as it was;
+//   - agreed_with_system may be empty, because most decisions follow no recommendation;
+//   - three unique indexes that turn a race into a refused insert the writer retries: one chain
+//     position, one predecessor per hash, one row per step of a decision;
+//   - triggers that refuse UPDATE, DELETE and TRUNCATE (a row trigger alone lets TRUNCATE empty the
+//     table in one statement). The one exception is retention's anonymisation, which may write
+//     'anonymised' over subject_id and nothing else, and only inside a transaction that set
+//     hgov.anonymise. The policy already refuses to delete this class (setRetentionPolicy), and erasure
+//     keeps it (executeErasure), so no code path is closed off by this.
+//
+// The same statements are in db/decision-registry.sql for a hand run, compared byte for byte by
+// src/lib/horizon/governance/registry-schema-sync.test.ts. Written without backticks: this comment
+// and the block below live inside a template literal.
+export const DECISION_REGISTRY_SCHEMA_KEY = 'horizon_decision_registry_v1';
+
+const REGISTRY_DDL = `
+-- ============================================================================================
+-- hgov_decision_log, extended: one row per event in the life of one decision.
+-- ============================================================================================
+ALTER TABLE hgov_decision_log
+  ADD COLUMN IF NOT EXISTS decision_key TEXT,
+  ADD COLUMN IF NOT EXISTS step INT,
+  ADD COLUMN IF NOT EXISTS from_state TEXT,
+  ADD COLUMN IF NOT EXISTS state TEXT,
+  ADD COLUMN IF NOT EXISTS category TEXT,
+  ADD COLUMN IF NOT EXISTS title TEXT,
+  ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS acted_via TEXT,
+  ADD COLUMN IF NOT EXISTS authority_ref TEXT,
+  ADD COLUMN IF NOT EXISTS correlation_id TEXT,
+  ADD COLUMN IF NOT EXISTS record_ref TEXT,
+  ADD COLUMN IF NOT EXISTS workflow_instance_id TEXT,
+  ADD COLUMN IF NOT EXISTS override_of TEXT,
+  ADD COLUMN IF NOT EXISTS evidence_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS policy_version TEXT,
+  ADD COLUMN IF NOT EXISTS effective_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS review_due_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS previous_state_ref TEXT,
+  ADD COLUMN IF NOT EXISTS proposed_state_ref TEXT,
+  ADD COLUMN IF NOT EXISTS final_state_ref TEXT,
+  ADD COLUMN IF NOT EXISTS content_hash TEXT,
+  ADD COLUMN IF NOT EXISTS prev_hash TEXT,
+  ADD COLUMN IF NOT EXISTS chain_hash TEXT,
+  ADD COLUMN IF NOT EXISTS chain_seq BIGINT;
+-- Most decisions follow no recommendation, so "did they agree with the system" has no answer.
+ALTER TABLE hgov_decision_log ALTER COLUMN agreed_with_system DROP NOT NULL;
+-- The chain: one row per position, one row per predecessor. Two writers that read the same tail
+-- both try the same position and the same predecessor; one insert is refused and retries.
+CREATE UNIQUE INDEX IF NOT EXISTS hgov_decision_chain_seq_uidx
+  ON hgov_decision_log (chain_seq) WHERE chain_seq IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS hgov_decision_chain_prev_uidx
+  ON hgov_decision_log (prev_hash) WHERE prev_hash IS NOT NULL;
+-- One row per step of a decision: two transitions from the same state cannot both be written.
+CREATE UNIQUE INDEX IF NOT EXISTS hgov_decision_step_uidx
+  ON hgov_decision_log (decision_key, step) WHERE decision_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS hgov_decision_category_idx
+  ON hgov_decision_log (organisation_id, category, decided_at DESC) WHERE decision_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS hgov_decision_correlation_idx
+  ON hgov_decision_log (correlation_id) WHERE correlation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS hgov_decision_record_idx
+  ON hgov_decision_log (record_ref) WHERE record_ref IS NOT NULL;
+CREATE INDEX IF NOT EXISTS hgov_decision_workflow_idx
+  ON hgov_decision_log (workflow_instance_id) WHERE workflow_instance_id IS NOT NULL;
+-- ============================================================================================
+-- THE REFUSAL, IN THE DATABASE. No UPDATE, no DELETE and no TRUNCATE, with one exception: inside a
+-- transaction that set hgov.anonymise (transaction-local, so a pooled connection cannot carry it to
+-- the next request), an UPDATE may write 'anonymised' over subject_id and change nothing else. The
+-- inner IF keeps NEW and OLD unread on TRUNCATE, whose statement trigger has no row.
+-- ============================================================================================
+CREATE OR REPLACE FUNCTION hgov_decision_log_guard() RETURNS trigger AS $hgov_decision_log_guard$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF COALESCE(current_setting('hgov.anonymise', true), '') = 'on'
+       AND NEW.subject_id = 'anonymised'
+       AND (to_jsonb(NEW) - 'subject_id') = (to_jsonb(OLD) - 'subject_id') THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+  RAISE EXCEPTION 'hgov_decision_log is append-only: % is refused', TG_OP;
+END;
+$hgov_decision_log_guard$ LANGUAGE plpgsql;
+DO $hgov_decision_log_trigger$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgname = 'hgov_decision_log_no_change' AND tgrelid = 'hgov_decision_log'::regclass) THEN
+    CREATE TRIGGER hgov_decision_log_no_change
+      BEFORE UPDATE OR DELETE ON hgov_decision_log
+      FOR EACH ROW EXECUTE FUNCTION hgov_decision_log_guard();
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgname = 'hgov_decision_log_no_truncate' AND tgrelid = 'hgov_decision_log'::regclass) THEN
+    CREATE TRIGGER hgov_decision_log_no_truncate
+      BEFORE TRUNCATE ON hgov_decision_log
+      FOR EACH STATEMENT EXECUTE FUNCTION hgov_decision_log_guard();
+  END IF;
+END
+$hgov_decision_log_trigger$
+`;
+
+/**
+ * Bring hgov_decision_log up to the registry's shape: the governance tables first, then the block
+ * above. Memoised and swallowed like every bootstrap here, and a no-op in production, where the
+ * "Create module tables" button on /admin/setup (the 'decision-registry' entry in
+ * src/lib/bootstrap-modules.ts) or a paste of db/decision-registry.sql does it.
+ */
+export async function ensureDecisionRegistrySchema(): Promise<void> {
+  await ensureGovernanceSchema();
+  await ensureBatch(DECISION_REGISTRY_SCHEMA_KEY, REGISTRY_DDL);
+}
+
+/** The columns the registry adds. The writer refuses to run, with this list, when one is missing. */
+export const DECISION_REGISTRY_COLUMNS: readonly string[] = Object.freeze([
+  'decision_key', 'step', 'from_state', 'state', 'category', 'title', 'description', 'acted_via',
+  'authority_ref', 'correlation_id', 'record_ref', 'workflow_instance_id', 'override_of', 'evidence_refs',
+  'details', 'policy_version', 'effective_at', 'review_due_at', 'previous_state_ref', 'proposed_state_ref',
+  'final_state_ref', 'content_hash', 'prev_hash', 'chain_hash', 'chain_seq',
+]);
+
 /** The tables this module owns. Nothing else in this layer may create or drop a table. */
 export const GOVERNANCE_TABLES: readonly string[] = Object.freeze([
   'hgov_decision_log',

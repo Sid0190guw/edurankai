@@ -152,9 +152,9 @@ const NAMED: { match: RegExp; why: string }[] = [
   { match: /^UPDATE training_modules SET (sort_order = order_in_course WHERE sort_order IS NULL OR \(sort_order = 0 AND order_in_course <> 0\)|order_in_course = sort_order WHERE order_in_course = 0 AND sort_order <> 0)$/,
     why: 'src/lib/aquintutor-authoring.ts: fills in whichever of the two module-order columns is empty from the other. A filled value is never changed, and the module already runs this on every authoring page.' },
   // --- Schema statements that are not IF NOT EXISTS --------------------------------------------
-  { match: /^CREATE OR REPLACE FUNCTION (hri_access_log_append_only|hr_events_append_only|mti_actions_append_only|mailapi_audit_guard)\(\) RETURNS trigger AS /,
+  { match: /^CREATE OR REPLACE FUNCTION (hri_access_log_append_only|hr_events_append_only|mti_actions_append_only|mailapi_audit_guard|hgov_decision_log_guard)\(\) RETURNS trigger AS /,
     why: 'Append-only guards on audit records: the function a guard trigger calls. Replacing it with the same body changes nothing.' },
-  { match: /^DO \$\w*\$ BEGIN IF NOT EXISTS \( ?SELECT 1 FROM pg_trigger .* THEN CREATE TRIGGER (hri_access_log_no_update_delete|hr_events_no_update_delete|mailapi_audit_no_change) BEFORE UPDATE OR DELETE ON /,
+  { match: /^DO \$\w*\$ BEGIN IF NOT EXISTS \( ?SELECT 1 FROM pg_trigger .* THEN CREATE TRIGGER (hri_access_log_no_update_delete|hr_events_no_update_delete|mailapi_audit_no_change|hgov_decision_log_no_change) BEFORE UPDATE OR DELETE ON /,
     why: 'Append-only guards on audit records, created only where missing.' },
   { match: /^DROP TRIGGER IF EXISTS mti_actions_no_change ON mti_manager_actions$/,
     why: 'src/lib/manager-intelligence/schema.ts: re-creates the append-only guard on manager actions. Sent in one block with the CREATE TRIGGER after it, which the repair never takes apart, so the table is not left unguarded.' },
@@ -170,6 +170,8 @@ const NAMED: { match: RegExp; why: string }[] = [
     why: 'src/lib/xp.ts and src/lib/gamification.ts name the amount differently, and each leaves the other\'s column empty. Relaxing NOT NULL loses nothing.' },
   { match: /^DO \$sa\$ BEGIN IF EXISTS \( SELECT 1 FROM information_schema\.columns .* THEN ALTER TABLE study_abroad_requests ALTER COLUMN applicant_user_id DROP NOT NULL; END IF; END \$sa\$$/,
     why: 'src/lib/study-abroad.ts: relaxes a NOT NULL. Loses nothing.' },
+  { match: /^ALTER TABLE hgov_decision_log ALTER COLUMN agreed_with_system DROP NOT NULL$/,
+    why: 'src/lib/horizon/governance/schema.ts (the decision registry, Directive XXII slice B1): most decisions follow no recommendation, so "did they agree with the system" has no answer for them. Relaxing NOT NULL loses nothing; every row the older writer made keeps its answer. db/decision-registry.sql runs the same statement by hand.' },
   { match: /^ALTER TABLE recruit_waitlist ALTER COLUMN added_by_user_id DROP NOT NULL$/,
     why: 'src/lib/recruitment/waitlist.ts: a place Apply gives an application when every seat is held has no actor, because nobody on the staff acted (Recruitment C2b-3). Relaxing NOT NULL loses nothing, and every staff place keeps its actor. db/recruitment-waitlist-schema.sql runs the same statement by hand.' },
   { match: /^ALTER TABLE employee_tasks ALTER COLUMN status SET DEFAULT 'assigned'$/,
@@ -181,7 +183,8 @@ const NAMED: { match: RegExp; why: string }[] = [
 ];
 
 /** Never, from this button. */
-const FORBIDDEN = /\b(DROP\s+(TABLE|COLUMN|SCHEMA|VIEW|TYPE|SEQUENCE|FUNCTION|CONSTRAINT)|TRUNCATE|DELETE\s+FROM|RENAME|ALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE|CONCURRENTLY)\b/i;
+// A trigger that refuses TRUNCATE ("BEFORE TRUNCATE ON") names the word without doing it.
+const FORBIDDEN = /\b(DROP\s+(TABLE|COLUMN|SCHEMA|VIEW|TYPE|SEQUENCE|FUNCTION|CONSTRAINT)|(?<!BEFORE\s)TRUNCATE|DELETE\s+FROM|RENAME|ALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE|CONCURRENTLY)\b/i;
 
 describe('what the button may send', () => {
   it('never deletes, retypes or renames anything, and never builds an index concurrently', () => {
