@@ -8,6 +8,7 @@ import { pageParam } from '@/lib/page-safety';
 import { uuidIn } from '@/lib/pg-array';
 import { can } from '@/lib/auth/permissions';
 import { csvCell } from '@/lib/csv';
+import { updatedAtForStatus } from '@/lib/reapply-eligibility';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/admin/login');
@@ -77,8 +78,16 @@ if (Astro.request.method === 'POST') {
         okMsg = `Archived ${ids.length} application(s).`;
       } else if (action === 'bulk_status') {
         const newStatus = fd.get('new_status') as string;
+        // The time of change moves with the status, as on the single application page. The cooling period
+        // before applying again is counted from it (checkReapply() in src/lib/reapply-eligibility.ts), so a
+        // rejection made here without it started that period at the application's earlier change, or let
+        // the person apply again at once. Only the rows whose status this changes are stamped: a row
+        // already at the chosen status keeps its time, so selecting it again does not restart its period.
         if (!newStatus) errorMsg = 'Pick a status.';
-        else { await db.update(applications).set({ status: newStatus as any }).where(inArray(applications.id, ids)); okMsg = `Updated ${ids.length} status(es).`; }
+        else {
+          await db.update(applications).set({ status: newStatus as any, updatedAt: updatedAtForStatus(newStatus) }).where(inArray(applications.id, ids));
+          okMsg = `Updated ${ids.length} status(es).`;
+        }
       }
     } else if (action === 'unarchive_one') {
       const id = (fd.get('id') as string || '').trim();

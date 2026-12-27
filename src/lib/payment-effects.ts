@@ -229,11 +229,18 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
     let userIdSafe: any = intent.user_id || null;
     try { if (userIdSafe) { const uu = rows(await db.execute(sql`SELECT 1 FROM users WHERE id = ${userIdSafe} LIMIT 1`)); if (!uu.length) userIdSafe = null; } } catch (_) {}
 
-    // Duplicate guard: if this applicant already has an application for this exact
+    // Duplicate guard: if this applicant already has a LIVE application for this exact
     // role, a second paid intent is a duplicate retry — do NOT create another row
     // (that is the pile-up admins saw). Attach the payment to the existing app,
     // drop the intent, flag the extra charge, and let an admin decide refund/credit
-    // — never auto-touch money.
+    // — never auto-touch money. Live is any status but withdrawn or rejected, as the
+    // database's own index has it; a closed application counts only when it was made
+    // after the form was written, as with a form paid long after it was left
+    // (existingApplicationFor() in reapply-eligibility.ts). A person applying again after
+    // a closed application, once the cooling period has passed, has paid for a new
+    // application, and it is made below. This guard used to take the oldest application
+    // for the role whatever its status, so that payment was attached to the closed
+    // application and flagged for refund, and the new one was lost.
     const dupeEmail = String(d.email || intent.email || '').trim().toLowerCase();
     // ONE ACTIVE APPLICATION PER PERSON, ACROSS ROLES (src/lib/reapply-eligibility.ts). Step 6 refuses
     // a second one before payment; this is the backstop for an intent that was started before the
@@ -257,28 +264,21 @@ export async function applyPaidEffects(orderId: string, paymentId: string | null
     if (roleIdSafe && (userIdSafe || dupeEmail)) {
       // Match by user id OR email: guest applicants have no user id, and the
       // user-id-only guard let their duplicate rows through.
-      const dupe = rows(await db.execute(sql`
-        SELECT id FROM applications
-        WHERE role_id = ${roleIdSafe}
-          AND (
-            (${userIdSafe}::uuid IS NOT NULL AND applicant_user_id = ${userIdSafe})
-            OR (${dupeEmail} <> '' AND LOWER(email) = ${dupeEmail})
-          )
-        ORDER BY created_at ASC LIMIT 1
-      `).catch(() => []))[0] as any;
-      if (dupe?.id) {
-        await db.execute(sql`UPDATE payments SET reference_id = ${dupe.id}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
+      const { existingApplicationFor } = await import('@/lib/reapply-eligibility');
+      const dupeId = await existingApplicationFor({ roleId: String(roleIdSafe), userId: userIdSafe, email: dupeEmail, formWrittenAt: intent.created_at });
+      if (dupeId) {
+        await db.execute(sql`UPDATE payments SET reference_id = ${dupeId}, reference_type = 'application' WHERE order_id = ${orderId}`).catch(() => {});
         await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
         try {
           await db.execute(sql`ALTER TABLE payments ADD COLUMN IF NOT EXISTS duplicate_of_application UUID`);
-          await db.execute(sql`UPDATE payments SET duplicate_of_application = ${dupe.id} WHERE order_id = ${orderId}`);
+          await db.execute(sql`UPDATE payments SET duplicate_of_application = ${dupeId} WHERE order_id = ${orderId}`);
         } catch (_) {}
         try {
           const { sendPushToAdmins } = await import('@/lib/push');
           const nm = ((d.firstName || '') + ' ' + (d.lastName || '')).trim() || d.email || 'Applicant';
-          await sendPushToAdmins({ type: 'duplicate_application_fee', title: 'Duplicate application fee', body: nm + ' paid again for a role they already applied to — review for refund/credit.', url: '/admin/applications/' + dupe.id, tag: 'dup-fee-' + orderId });
+          await sendPushToAdmins({ type: 'duplicate_application_fee', title: 'Duplicate application fee', body: nm + ' paid again for a role they already applied to — review for refund/credit.', url: '/admin/applications/' + dupeId, tag: 'dup-fee-' + orderId });
         } catch (_) {}
-        return { applicationId: dupe.id, duplicate: true } as any;
+        return { applicationId: dupeId, duplicate: true } as any;
       }
     }
 

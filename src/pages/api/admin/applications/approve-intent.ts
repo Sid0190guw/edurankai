@@ -3,8 +3,10 @@
 // applications row with the fee WAIVED (no payment taken). This is the admin lever
 // for anyone parked at "Form complete - awaiting fee" — e.g. fee-exempt interns whose
 // auto-waive failed, or a hardship approval. Uses the SAME materialisation path a real
-// payment uses, so the resulting application row is identical. Idempotent: if an
-// application already exists for that role + applicant, the existing id is returned.
+// payment uses, so the resulting application row is identical. Idempotent: if the
+// applicant has a live application for that role, or a closed one made after the
+// form was written, that id is returned (existingApplicationFor() in
+// src/lib/reapply-eligibility.ts).
 import type { APIRoute } from 'astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';

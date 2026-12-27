@@ -45,9 +45,17 @@ In the order it will be done. Each item names what proves it finished.
    switch `recruitmentPublicSeats` (off), with the preview always on at
    `/admin/recruitment/seats?show=public`; the job page no longer shows Positions as a second seat
    number (proof: `src/lib/recruitment/public-seats.test.ts`, `apply-waitlist.test.ts`, and the list's
-   statements compared with the desks' on an in-memory Postgres). Next, in its own pull request, the
-   re-application that is merged into an old closed one (found in the C2b-3 review; see "Known limits");
-   then C3: acknowledgements and pay sources.
+   statements compared with the desks' on an in-memory Postgres). The re-application fix done in this
+   pull request: a person who applies again after a withdrawn or rejected application, once the cooling
+   period has passed, now gets a new application, on /apply and on the paid path alike. A live
+   application for the role still takes the form, as the database's own index has it, and so does a
+   closed one made after the form was written, so a form left in the portal from before it cannot skip
+   the cooling period (`existingApplicationFor()` in `src/lib/reapply-eligibility.ts`). Step 6 now reads
+   every application for the role, a live one first and then the one closed last, as the linked forms
+   do, and a status changed from the list of applications now moves the time the cooling period counts
+   from, on the rows whose status it changes. Proof: `src/lib/live-application-guard.test.ts`, and the
+   same paths on an in-memory Postgres with the real index. Next, in its own pull request, two requests for one form at the same moment
+   (see "Known limits"); then C3: acknowledgements and pay sources.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -173,6 +181,48 @@ In the order it will be done. Each item names what proves it finished.
 - Whether applications made another way should also be given a place when every seat is held: from a
   form linked to a posting, by staff on `/admin/applications/new`, or through the pay page's waiver, a
   coupon or a staff approval. Today only step 6 of /apply adds one.
+- Whether anybody was sent back to a closed application before the re-application fix. Four read-only
+  queries, each run on its own in the Supabase SQL editor. The first finds those who applied again
+  through /apply, whose step 6 records each application it makes:
+  `SELECT a.application_number, a.status::text AS status, a.created_at::date AS first_applied,
+    l.created_at::date AS applied_again FROM applicant_locations l JOIN applications a ON a.id = l.application_id
+    WHERE l.step = 'application-created' AND a.status::text IN ('withdrawn', 'rejected')
+    AND l.created_at > a.created_at + interval '1 day' ORDER BY l.created_at DESC;`
+  Each row is an application that is withdrawn or rejected and that /apply recorded as made again more
+  than a day after it was first made: its candidate applied again and was shown the old application.
+  What they sent the second time was not kept, so they need to apply again (or staff add it on
+  `/admin/applications/new`). If the editor says `applicant_locations` does not exist, no trail was
+  kept and this cannot be told from the database. The second finds those who paid a fee for a new
+  application and had the payment attached to a closed one; the paid path records no step, it marks
+  the payment instead:
+  `SELECT a.application_number, a.status::text AS status, COALESCE(a.updated_at, a.created_at)::date AS closed_or_changed,
+    p.created_at::date AS paid_again, p.order_id FROM payments p JOIN applications a ON a.id = p.duplicate_of_application
+    WHERE a.status::text IN ('withdrawn', 'rejected') AND COALESCE(a.updated_at, a.created_at) < p.created_at
+    ORDER BY p.created_at DESC;`
+  Each row is a fee marked as a second fee for an application that had already closed, by its last
+  change, when the order was made. It is a list to look through by hand, not a verdict: a form left from
+  before that application and paid later lands here too, and was rightly attached; and until this pull
+  request a status changed from the list of applications did not move the time of change. It also
+  misses some: an application touched after the payment (a message, a note, Trash) is not listed.
+  Removing the last condition lists those as well, together with second fees paid while the
+  application was still live and closed later. Each fee that was a new application needs that
+  application made and the fee pointed at it, or refunded. If the editor says
+  `duplicate_of_application` does not exist, no fee was ever marked this way. The third and fourth find
+  a fee-waiver request approved, or a coupon redeemed, into an application that had already closed:
+  `SELECT a.application_number, a.status::text AS status, COALESCE(a.updated_at, a.created_at)::date AS closed_or_changed,
+    w.reviewed_at::date AS waived_again FROM application_fee_waivers w JOIN applications a ON a.id = w.application_id
+    WHERE w.status = 'approved' AND a.status::text IN ('withdrawn', 'rejected')
+    AND COALESCE(a.updated_at, a.created_at) < w.reviewed_at ORDER BY w.reviewed_at DESC;`
+  `SELECT a.application_number, a.status::text AS status, COALESCE(a.updated_at, a.created_at)::date AS closed_or_changed,
+    r.redeemed_at::date AS redeemed FROM fee_waiver_coupon_redemptions r JOIN applications a ON a.id = r.application_id
+    WHERE a.status::text IN ('withdrawn', 'rejected') AND COALESCE(a.updated_at, a.created_at) < r.redeemed_at
+    ORDER BY r.redeemed_at DESC;`
+  Each row is read the same way as the second query, with the same two gaps; if the editor says the
+  table does not exist, no waiver was ever requested, or no coupon ever redeemed. An approval from the
+  list of forms awaiting a fee and the pay page's free path left only the newest waiver reason on the
+  closed application (`fee_waiver_reason`), with no time, so no query can tell those apart from a
+  waiver given when the application was made; an offline payment confirmed by staff left no mark on the
+  application at all.
 - Whether a screen should set the closing date the careers pages read (`roles.application_deadline`).
   No screen writes it today: the role editor's "Valid through" writes another column
   (`roles.valid_through`), so a passed date can only be changed in the database. The desks now say so
@@ -271,11 +321,43 @@ owner switches it on.
   names the table in a missing column's error too (`column "x" of relation "y" does not exist`), so such
   a failure would be told as "not set up" rather than as a failure; nothing is written either way. The
   waitlist and the seat numbers decide by the code first (this pull request).
-- Pre-existing, found in this pull request's review and not changed here: when an application is made
-  from a fee-exempt intent, `materialiseFromIntent()` in `src/lib/fee-waiver.ts` first looks for an
-  application by the same person for the same role, with no regard to its status, and returns the
-  oldest; the paid path in `src/lib/payment-effects.ts` does the same. A candidate who applies again
-  after a rejection or a withdrawal, once the six-month cooling period has passed, is therefore sent to
-  the old closed application, and the new one is never stored, although the database's own index
-  (`applications_one_live_per_user_role`, `db/reapply-and-dedup.sql`) allows it. Every application
-  through /apply takes the fee-exempt path today. It is the next pull request.
+
+From the re-application fix. Not made worse by it; it was there before it.
+
+- Two requests that make an application from one form at the same moment can both pass the check for
+  an existing application before either has stored one: a double press of the submit button on step 6
+  of /apply, or, for a paid fee, the browser's confirmation and the payment provider's notice arriving
+  together. On /apply both requests carry the form's application number, which is unique in the
+  table, so the second request's full insert and its reduced one are refused whether or not the
+  database has the index `applications_one_live_per_user_role`, and its last fallback, which takes a
+  fresh number and names no role, stores a second copy without a role. For a paid fee the reduced
+  insert takes a fresh number: where the index exists and the form's account still exists, it refuses
+  that insert too and the same copy without a role is stored; where the index does not exist, or the
+  account is gone (the index covers only rows that name an account), the reduced insert lands and the
+  person has two live applications for the role. Either way the payment then points at the second row, and admins are told
+  a paid application was saved after a recovery. Checked on an in-memory Postgres with the index and
+  without it. A failed check leads to the same place. A double press can also end on "We could not
+  complete your submission" although the first press made the application, when the second request
+  reaches the form after the first has used it. It is the next pull request: on a refusal by the index
+  or by the number, take the application the other request made, and for a paid fee tell one order run
+  twice from a second payment.
+- The cooling period before applying again to a role is counted from the closed application's last
+  change, not from when it closed (`checkReapply()`, and `decidePriorApplication()` for linked forms):
+  a message sent on a closed application, or any later edit, starts it again. Applications have no
+  column for when they closed. Which application a finished form belongs to does not use that time: a
+  closed application takes a form only when it was made after the form was written (before this fix
+  every closed one did). So in one contrived case a cooling period is skipped: a closed application
+  made before a form, reopened by staff while the form waits for its fee, and closed again; the form
+  then becomes a new application although the application closed again after it was written.
+- Where step 6 lets a form through that it should have refused, the form now becomes a new
+  application inside the cooling period, which a person can see and decide on; before this fix it went
+  into the closed application. Two ways: step 6's own read of the person's applications fails (it then
+  allows, as before), or an application was closed from the list of applications before this fix, which
+  left its time of change where it was, so its cooling period may have already passed.
+- Pre-existing, found in this fix's review and not changed here: a status set to "Task sent" from the
+  list of applications does not record when the task was sent (`task_sent_at`, which only the single
+  application page writes), so the task reminders (`src/pages/api/hiring/task-reminders.ts`) never run
+  for those applications.
+- Pre-existing, found in this fix's review and not changed here: approving a fee-waiver request whose
+  form is already spent (`src/pages/admin/fee-waivers.astro`, lines 52 and 53) marks the person's newest
+  application of any role and any status as fee-waived and links the request to it.
