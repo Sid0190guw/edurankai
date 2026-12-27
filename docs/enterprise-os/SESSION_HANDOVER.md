@@ -116,13 +116,34 @@ Last updated: 2026-12-27.
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md), "Review"), and one older one, recorded in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits") and taken next. See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Seats on the careers pages").
+- The re-application fix (this pull request): a person who applies again after a withdrawn or rejected
+  application, once the cooling period has passed, now gets a new application. The two places that make
+  an application from a finished form (`materialiseFromIntent()` in `src/lib/fee-waiver.ts`, which every
+  /apply application takes today, and the paid path in `src/lib/payment-effects.ts`) took the oldest
+  application for the role whatever its status, so such a person was shown the closed one and what they
+  sent was dropped. Both now ask one rule, `existingApplicationFor()` in
+  `src/lib/reapply-eligibility.ts`: a live application takes the form, as the database's index has it,
+  and a closed one takes it only when it was made after the form was written, so a form left in the
+  portal from before it cannot skip the cooling period. Step 6 (`checkReapply()`) now reads every
+  application for the role, a live one first and then the one closed last, and a status changed from
+  the list of applications now moves the time the cooling period counts from, on the rows whose status
+  it changes. No switch, no table and no permission changes. The owner's four read-only queries for
+  anybody already affected are in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Waiting on the owner"). The checks found an older fault,
+  recorded there ("Known limits") and taken next: two requests for one form at the same moment store a
+  second copy without a role, or on the paid path without the index a second live application. See
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Applying again after a closed application").
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Next is the re-application that is
-   merged into an old closed one (`materialiseFromIntent()`, [REMAINING_WORK.md](REMAINING_WORK.md),
-   "Known limits"), in its own pull request. Then Recruitment C3: stored acknowledgements (F5a) and pay
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). The owner has given two more
+   directives, XXI (applicant intake, HR-controlled onboarding, organisational deployment) and XXII
+   (credentials, leadership recommendations, the decision log, founder governance). Next, in its own
+   pull request, both are saved in this folder and traced section by section against the code, with
+   the order they are built in. The first build after that is two requests for one form at the same
+   moment (`materialiseFromIntent()` and the paid path, [REMAINING_WORK.md](REMAINING_WORK.md),
+   "Known limits"), a fault in XXI's intake. Then Recruitment C3: stored acknowledgements (F5a) and pay
    sources (C2); then Recruitment D, the adaptive application.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

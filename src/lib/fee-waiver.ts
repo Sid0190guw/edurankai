@@ -72,10 +72,17 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
   const d = (intent.data || {}) as any;
 
   // Idempotency / duplicate guard — mirrors payment-effects: NEVER create a
-  // second application for the same role + applicant. If one already exists
+  // second LIVE application for the same role + applicant. If one already exists
   // (e.g. created by a payment, or a double-click / re-approval), attach the
   // waiver to it, drop the intent, and return the existing id. This is what
-  // stops the "one submitted + one reviewing" duplicate rows.
+  // stops the "one submitted + one reviewing" duplicate rows. A closed one
+  // (withdrawn, rejected) is the existing one only when it was made after the form
+  // was written, which is what a form left in the portal looks like. A form written
+  // after it was made is a person applying again once the cooling period has passed, which
+  // step 6 allowed, and it becomes a new application, which the database's own index
+  // allows (existingApplicationFor() in reapply-eligibility.ts). The guard used to
+  // take the oldest application whatever its status, so such a person was sent back
+  // to the closed one and the new one was never stored.
   // Validate FK targets BEFORE inserting (mirrors payment-effects.ts). A stale
   // role_id or a missing user is the usual reason the insert blew up — and because
   // the failure was swallowed below, the applicant silently stayed "awaiting fee"
@@ -120,27 +127,20 @@ export async function materialiseFromIntent(intentId: string, opts: { paid: bool
     }
   }
   if (roleIdSafe && (userIdSafe || dupeEmail)) {
-    const dupe = rows(await db.execute(sql`
-      SELECT id FROM applications
-      WHERE role_id = ${roleIdSafe}
-        AND (
-          (${userIdSafe}::uuid IS NOT NULL AND applicant_user_id = ${userIdSafe})
-          OR (${dupeEmail} <> '' AND LOWER(email) = ${dupeEmail})
-        )
-      ORDER BY created_at ASC LIMIT 1
-    `).catch(() => []))[0] as any;
-    if (dupe?.id) {
+    const { existingApplicationFor } = await import('@/lib/reapply-eligibility');
+    const dupeId = await existingApplicationFor({ roleId: String(roleIdSafe), userId: userIdSafe, email: dupeEmail, formWrittenAt: intent.created_at });
+    if (dupeId) {
       if (opts.waiverGranted) {
         await db.execute(sql`
           UPDATE applications
           SET fee_waiver_granted = true,
               fee_waiver_reason = COALESCE(${opts.waiverReason || null}, fee_waiver_reason),
               fee_paid_at = COALESCE(fee_paid_at, NOW())
-          WHERE id = ${dupe.id}
+          WHERE id = ${dupeId}
         `).catch(() => {});
       }
       await db.execute(sql`DELETE FROM application_intents WHERE id = ${intent.id}`).catch(() => {});
-      return dupe.id as string;
+      return dupeId;
     }
   }
 
