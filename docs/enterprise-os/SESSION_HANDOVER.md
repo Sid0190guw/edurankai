@@ -132,7 +132,14 @@ Last updated: 2026-12-27.
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Waiting on the owner"). The checks found an older fault,
   recorded there ("Known limits") and taken next: two requests for one form at the same moment store a
   second copy without a role, or on the paid path without the index a second live application. See
-  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Applying again after a closed application").
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Applying again after a closed application"). Merged as #87
+  and checked live.
+- Claim links only for an account made with them (this pull request): the manual application page made
+  a set-your-password link for any account that already had the typed address, and the claim page set
+  that account's password. Found while tracing Directive XXI; fixed in `src/lib/auth/claim-link.ts` and
+  the two pages, which also make no account for an address on a staff record. The owner's read-only query for any link already made is in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Waiting on the owner"). See
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Claim links only for an account made with them").
 
 ## How to resume
 

@@ -181,6 +181,19 @@ In the order it will be done. Each item names what proves it finished.
 - Whether applications made another way should also be given a place when every seat is held: from a
   form linked to a posting, by staff on `/admin/applications/new`, or through the pay page's waiver, a
   coupon or a staff approval. Today only step 6 of /apply adds one.
+- Whether a claim link was ever made for an account that already existed, before the fix that stopped
+  them. One read-only query, run on its own in the Supabase SQL editor:
+  `SELECT t.created_at::date AS link_made, t.used_at::date AS link_used, u.email AS account, u.role::text AS account_role,
+    u.created_at::date AS account_made, c.email AS made_by FROM invite_tokens t JOIN users u ON u.id = t.user_id
+    LEFT JOIN users c ON c.id = t.created_by_user_id
+    WHERE u.created_at < t.created_at - interval '10 minutes' OR u.role::text <> 'applicant'
+    ORDER BY t.created_at DESC;`
+  No rows means none was. A row with `link_used` set is a link that was spent, and its account's
+  password may have been set through it (a deactivated account, or a failure after the link was spent,
+  spends it without setting one): ask the person named in `account` whether they set it, and if not,
+  reset that account's password, end its sessions and look at its audit trail from that day. A row with
+  no `link_used` can no longer be used. The query cannot see an account another screen made less than
+  ten minutes before the link, which stays an applicant account.
 - Whether anybody was sent back to a closed application before the re-application fix. Four read-only
   queries, each run on its own in the Supabase SQL editor. The first finds those who applied again
   through /apply, whose step 6 records each application it makes:
@@ -321,6 +334,16 @@ owner switches it on.
   names the table in a missing column's error too (`column "x" of relation "y" does not exist`), so such
   a failure would be told as "not set up" rather than as a failure; nothing is written either way. The
   waitlist and the seat numbers decide by the code first (this pull request).
+
+From the claim-link fix. Not made worse by it; they were there before it.
+
+- The claim link is shown to the member of staff who made it, and claiming it marks the address as
+  checked, though nothing proved the person holds that mailbox. The fix keeps such a link to a new
+  applicant account and keeps addresses on a staff record out of it; sending the link to the address
+  instead of showing it would close the rest.
+- "Forgot password" asks for a date of birth on file, which the manual application form leaves
+  optional, so a person whose account already existed and who has none on file can get in only
+  through HR.
 
 From the re-application fix. Not made worse by it; it was there before it.
 
