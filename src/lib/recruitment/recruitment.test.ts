@@ -1,6 +1,6 @@
 // The recruitment engines against the specification's own rules and figures.
 import { describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { seatCounts, offerState, canReserve, applyAction, autoStatus, distribution, statusFromRole, type SeatOffer, type VacancyState, type Actor } from './seats';
 import { summariseExperience, eligibilityFor, levelFromRole, type ExperienceItem } from './experience';
@@ -11,6 +11,7 @@ import { checkAcknowledgements, requiredTopics, ACK_TEXTS } from './acknowledgem
 import { competenciesFromSkills, matchCompetencies, scenariosFor, alternativeVacancies } from './competency';
 import { requestProblems, portfolioStatus } from './portfolio';
 import { coverageReport, workTitle, type RoleForCoverage } from './coverage';
+import { availableIntents, goesLive } from './desk';
 
 const TODAY = '2026-12-25';
 const offer = (id: string, o: Partial<SeatOffer> = {}): SeatOffer => ({ id, status: 'sent', expiresOn: '2027-01-10', signedAt: null, withdrawnAt: null, declinedAt: null, joinedAt: null, leftEarlyAt: null, ...o });
@@ -116,12 +117,109 @@ describe('distribution', () => {
     const d = distribution(open(1), seatCounts(1, [offer('a')], TODAY), { publishedAt: '2026-11-01', deadline: null }, TODAY);
     expect([d.listed, d.accepting]).toEqual([true, 'waitlist']);
   });
+  it('an open vacancy whose every seat has joined takes waitlist entries too, until it is marked filled', () => {
+    const joinedBoth = seatCounts(2, [offer('a', { joinedAt: '2026-12-01' }), offer('b', { joinedAt: '2026-12-01' })], TODAY);
+    expect(joinedBoth.fullyReserved).toBe(false);
+    const d = distribution(open(2), joinedBoth, { publishedAt: '2026-11-01', deadline: null }, TODAY);
+    expect([d.listed, d.accepting]).toEqual([true, 'waitlist']);
+    expect(d.reason).toBe('Open; every seat has joined, so new candidates join the waitlist until the vacancy is marked filled.');
+    expect(d.reason).not.toMatch(/available/);
+    // The offer pages offer the waitlist for the same counts.
+    expect(canReserve('open', joinedBoth)).toMatchObject({ ok: false, waitlist: true });
+    // More joiners than seats: still the waitlist, and the double booking is flagged for a person.
+    const over = seatCounts(1, [offer('a', { joinedAt: '2026-12-01' }), offer('b', { joinedAt: '2026-12-01' })], TODAY);
+    const o = distribution(open(1), over, { publishedAt: '2026-11-01', deadline: null }, TODAY);
+    expect(o.accepting).toBe('waitlist');
+    expect(o.attention.join(' ')).toMatch(/More people hold seats than there are seats/);
+    // One seat still free: applications, as before.
+    const one = distribution(open(2), seatCounts(2, [offer('a', { joinedAt: '2026-12-01' })], TODAY), { publishedAt: '2026-11-01', deadline: null }, TODAY);
+    expect([one.accepting, one.reason]).toEqual(['applications', 'Open with seats available.']);
+  });
+  it('with a joiner who finished, every seat counted as held is not trusted: applications are stored as usual, as Apply does', () => {
+    const joinedBoth = seatCounts(2, [offer('a', { joinedAt: '2026-12-01' }), offer('b', { joinedAt: '2026-12-01' })], TODAY);
+    const d = distribution(open(2), joinedBoth, { publishedAt: '2026-11-01', deadline: null }, TODAY, 1);
+    expect([d.listed, d.accepting]).toEqual([true, 'applications']);
+    expect(d.reason).toBe('Open; every seat is counted as held, but a joiner who finished may be from an earlier intake, so new applications are stored as usual and a person decides whether a seat is free.');
+    // The same for every seat held by a joiner and a live offer.
+    const mixed = seatCounts(2, [offer('a', { joinedAt: '2026-12-01' }), offer('b')], TODAY);
+    expect(mixed.fullyReserved).toBe(true);
+    expect(distribution(open(2), mixed, { publishedAt: '2026-11-01', deadline: null }, TODAY, 1).accepting).toBe('applications');
+    expect(distribution(open(2), mixed, { publishedAt: '2026-11-01', deadline: null }, TODAY).accepting).toBe('waitlist');
+    // A seat still free is applications whatever has finished.
+    const free = seatCounts(3, [offer('a', { joinedAt: '2026-12-01' })], TODAY);
+    expect(distribution(open(3), free, { publishedAt: '2026-11-01', deadline: null }, TODAY, 1).reason).toBe('Open with seats available.');
+  });
+  it('never says seats are available where none are recorded', () => {
+    const d = distribution(open(0), seatCounts(null, [], TODAY), { publishedAt: '2026-11-01', deadline: null }, TODAY);
+    expect(d.accepting).toBe('applications');
+    expect(d.reason).toBe('Open; no seats are recorded, so applications are stored as usual and no seat can be reserved.');
+    expect(d.attention).toContain('No approved headcount is recorded.');
+  });
+  it('a closing date passed: the advice names only what a screen offers, and never the removal of a full vacancy\'s date', () => {
+    const NO_SCREEN = 'no screen sets the date yet, and it is never moved automatically.';
+    const MARK_FILLED = 'pause it and then resume it to mark it filled (resuming a vacancy whose every seat has joined fills it), or close it';
+    const joinedBoth = seatCounts(2, [offer('a', { joinedAt: '2026-12-01' }), offer('b', { joinedAt: '2026-12-01' })], TODAY);
+    const d = distribution(open(2), joinedBoth, { publishedAt: '2026-11-01', deadline: '2026-12-01' }, TODAY);
+    expect(d.attention).toEqual(['The closing date has passed and every seat has joined; it is not filled on its own while the date has passed. To finish it, ' + MARK_FILLED + '. Another intake needs more seats and a new date, set in the database: ' + NO_SCREEN]);
+    // Removing the date would list a full vacancy again, and no single action is "Mark it filled".
+    expect(d.attention.join(' ')).not.toMatch(/still to fill|remove|set a new/i);
+    expect(d.attention.join(' ')).not.toContain('Mark it filled');
+    // The reason on the same card says the waitlist runs until the vacancy is marked filled: the advice says how.
+    expect(d.reason).toMatch(/until the vacancy is marked filled/);
+    // With a joiner who finished, every seat counted as joined may include an earlier intake: a person decides.
+    const finished = distribution(open(2), joinedBoth, { publishedAt: '2026-11-01', deadline: '2026-12-01' }, TODAY, 1);
+    expect(finished.attention).toEqual(['The closing date has passed, and every seat is counted as joined, but a joiner who finished may be from an earlier intake, so a person decides whether a seat is free. If none is, ' + MARK_FILLED + '. If one is, add the seats and have the date changed in the database: ' + NO_SCREEN]);
+    // It never states as fact that every seat has joined, nor that the date alone holds it back.
+    expect(finished.attention.join(' ')).not.toMatch(/passed and every seat has joined|not filled on its own while the date/);
+    // With seats still to fill: close it, or the date changed in the database.
+    const none = distribution(open(2), seatCounts(2, [], TODAY), { publishedAt: '2026-11-01', deadline: '2026-12-01' }, TODAY);
+    expect(none.attention).toEqual(['The closing date has passed while seats are still to fill, so the careers pages no longer list it. Close it, or have the date changed or removed in the database: ' + NO_SCREEN]);
+    // With no seats recorded it never says seats are still to fill.
+    const unrecorded = distribution(open(0), seatCounts(null, [], TODAY), { publishedAt: '2026-11-01', deadline: '2026-12-01' }, TODAY);
+    expect(unrecorded.attention).toEqual(['The closing date has passed, so the careers pages no longer list it. Close it, or have the date changed or removed in the database: ' + NO_SCREEN, 'No approved headcount is recorded.']);
+    // Not open: no advice about the date at all.
+    expect(distribution({ ...open(2), status: 'paused' }, joinedBoth, { publishedAt: '2026-11-01', deadline: '2026-12-01' }, TODAY).attention).toEqual([]);
+  });
+  it('the actions that advice names are the ones the desk offers', () => {
+    // An open vacancy can be paused and closed; a paused one resumed.
+    expect(availableIntents('open', false)).toEqual(expect.arrayContaining(['pause', 'close', 'resize', 'new-cohort']));
+    expect(availableIntents('paused', false)).toContain('resume');
+    // Resuming a paused vacancy whose every seat has joined fills it, and passes no publication gate.
+    const joinedBoth = seatCounts(2, [offer('a', { joinedAt: '2026-12-01' }), offer('b', { joinedAt: '2026-12-01' })], TODAY);
+    const paused = applyAction(open(2), { kind: 'pause', reason: 'Every seat has joined' }, admin, joinedBoth);
+    expect(paused.ok && paused.next.status).toBe('paused');
+    const resumed = applyAction({ ...open(2), status: 'paused' }, { kind: 'resume' }, admin, joinedBoth);
+    expect(resumed.ok && resumed.next.status).toBe('filled');
+    expect(goesLive('paused', 'filled')).toBe(false);
+  });
+  it('nothing in the source writes the closing date the careers pages read, as the desks\' advice says', () => {
+    // If a screen starts writing roles.application_deadline, the advice "no screen sets the date yet"
+    // (distribution() in seats.ts) must change with it.
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const p = dir + '/' + name;
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|astro|mjs|js)$/.test(name) && !/\.test\.ts$/.test(name)) files.push(p);
+      }
+    };
+    walk(root);
+    expect(files.length).toBeGreaterThan(100);
+    const writers = files.filter((p) => {
+      const src = readFileSync(p, 'utf8');
+      return /application_deadline\s*=(?!=)/i.test(src)
+        || /INSERT INTO\s+roles\b[^;]*?application_deadline/is.test(src)
+        || /\.(set|values)\(\s*\{[^}]*\bapplicationDeadline\b/s.test(src);
+    });
+    expect(writers).toEqual([]);
+  });
   it('never fakes freshness: the posted date is the record\'s, and a passed deadline is dropped and flagged, not moved', () => {
     const d = distribution(open(8), seatCounts(8, [], TODAY), { publishedAt: '2026-10-02T09:00:00Z', deadline: '2026-12-01' }, TODAY);
     expect(d.datePosted).toBe('2026-10-02');
     expect(d.validThrough).toBeNull();
     expect(d.listed).toBe(true);
-    expect(d.attention.join(' ')).toContain('not moved automatically');
+    expect(d.attention.join(' ')).toContain('never moved automatically');
   });
   it('reads a status from the live columns', () => {
     expect(statusFromRole({ isOpen: true, jobStatus: 'PUBLISHED' })).toBe('open');

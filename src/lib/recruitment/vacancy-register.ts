@@ -25,7 +25,8 @@
 // NO PERSON IS READ. The holder query selects ids, statuses and dates: no name, email or phone. The
 // screens built on it show counts per role.
 import { db } from '@/lib/db';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { uuidIn } from '@/lib/pg-array';
 import { CLOSED_EMPLOYMENT_STATUSES } from '@/lib/workforce/people-under';
 import { resolveEngagementPolicy, applyRoleOverrides, withAgreedDuration, isInternshipPolicy, hoursPerWeek, INTERN_WORD } from '@/lib/engagement-policy';
 import { resolveApplicationFeeChf } from '@/lib/application-fee';
@@ -73,6 +74,11 @@ const positiveWhole = (v: unknown): number | null => {
   const n = numberOrNull(v);
   return n != null && Number.isInteger(n) && n > 0 ? n : null;
 };
+/**
+ * roles.openings as the seats set on a role: a positive whole number, else none. Exported so the careers
+ * pages read the stored value exactly as the register does (src/lib/recruitment/public-seats.ts).
+ */
+export const seatsOnRole = (v: unknown): number | null => positiveWhole(v);
 const text = (v: unknown): string | null => (v == null ? null : String(v).trim() || null);
 /**
  * The stored status with only the six ASCII spaces trimmed, as the public rule trims it
@@ -320,6 +326,21 @@ export function approvedRequisitions(reqs: LinkedRequisition[]): LinkedRequisiti
     && !!q.financeApprover && !!q.leadershipApprover && q.financeApprover !== q.leadershipApprover);
 }
 
+export type SeatSource = 'requisition' | 'role' | 'none';
+
+/**
+ * A role's seats: the headcount its approved requisitions set, when any is linked; else the number set
+ * on the role (roles.openings, already read through seatsOnRole); else none, which is a blocker, not
+ * zero. ONE RULE for every reader, the desks, the offer gate and the careers pages alike, so no two
+ * of them can print different seats for one role. Pure.
+ */
+export function seatTotal(openings: number | null, reqs: LinkedRequisition[]): { total: number | null; source: SeatSource } {
+  const approved = approvedRequisitions(reqs);
+  if (approved.length) return { total: approved.reduce((a, q) => a + (q.headcount || 0), 0), source: 'requisition' };
+  if (openings != null) return { total: openings, source: 'role' };
+  return { total: null, source: 'none' };
+}
+
 // ── one vacancy ──────────────────────────────────────────────────────────────────────────────────
 
 export interface VacancyAssessment {
@@ -330,7 +351,7 @@ export interface VacancyAssessment {
    * reads it, src/lib/xscale/public-role.ts) and the closing time not yet come.
    */
   liveToday: boolean;
-  seats: { total: number | null; source: 'requisition' | 'role' | 'none' };
+  seats: { total: number | null; source: SeatSource };
   counts: SeatCounts;
   /** What the specification's single decision would do on every surface. */
   distribution: Distribution;
@@ -386,16 +407,14 @@ export function assessVacancy(
   stored: { confirmations?: StoredConfirmation[] } = {},
 ): VacancyAssessment {
   const approved = approvedRequisitions(reqs);
-  const reqHeadcount = approved.reduce((a, q) => a + (q.headcount || 0), 0);
-  const seats = approved.length ? { total: reqHeadcount, source: 'requisition' as const }
-    : role.openings != null ? { total: role.openings, source: 'role' as const }
-    : { total: null, source: 'none' as const };
+  const seats = seatTotal(role.openings, reqs);
   const offers = holders.map((h) => seatOffer(h, ctx.todayIso));
   const counts = seatCounts(seats.total, offers, ctx.todayIso);
   const status = statusFromRole({ isOpen: role.isOpen, jobStatus: role.jobStatus });
   const liveToday = onOfferByStatus(role) && !role.deadlinePassed;
   const state = { status, headcount: seats.total, beforeHold: null, cohort: 1, cohortStartsOn: null };
-  const dist = distribution(state, counts, { publishedAt: role.postedOn, deadline: role.deadline }, ctx.todayIso);
+  const finishedJoiners = finishedJoinerCount(holders, ctx.todayIso);
+  const dist = distribution(state, counts, { publishedAt: role.postedOn, deadline: role.deadline }, ctx.todayIso, finishedJoiners);
   const disagreements: string[] = [];
   if (status === 'open' && role.deadlinePassed && (counts.toFill == null || counts.toFill > 0)) {
     disagreements.push('The careers gate closed this when its closing date passed. Under the specification time never closes hiring: it stays open, without a closing date, until the seats have joined or an authorised admin closes it.');
@@ -438,7 +457,7 @@ export function assessVacancy(
     role, status, liveToday, seats, counts, distribution: dist, disagreements,
     wouldMove: auto.event ? auto.status : null,
     autoEvent: auto.event,
-    finishedJoiners: finishedJoinerCount(holders, ctx.todayIso),
+    finishedJoiners,
     offer: reserve.ok ? { ok: true, reason: null, waitlist: false } : { ok: false, reason: reserve.reason, waitlist: reserve.waitlist },
     internship: week.internship, hoursPerWeek: week.hoursPerWeek, terms, paid, disclosure, gate, confirmations,
     confirmationSource, lawfulBasis, needsLawfulBasis,
@@ -613,15 +632,29 @@ export async function readSeatHolders(roleId?: string): Promise<Read<HolderRow> 
   }
 }
 
-/** The requisition statement for a role (or every role). Exported for the seat lock. */
-export function requisitionsQuery(roleId?: string) {
+/** The requisition columns requisitionFromRow() reads, with the filter a caller adds. Fresh every call. */
+function requisitionSelect(filter: SQL) {
   return sql`
       SELECT id::text AS id, opened_role_id::text AS opened_role_id, status, headcount,
              to_char(finance_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS finance_on, finance_approved_by::text AS finance_by,
              to_char(leadership_approved_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS leadership_on, leadership_approved_by::text AS leadership_by
         FROM hiring_requisitions
-       WHERE opened_role_id IS NOT NULL ${roleId != null ? sql`AND opened_role_id = ${roleId}::uuid` : sql``}
+       WHERE opened_role_id IS NOT NULL ${filter}
        ORDER BY created_at`;
+}
+
+/** The requisition statement for a role (or every role). Exported for the seat lock. */
+export function requisitionsQuery(roleId?: string) {
+  return requisitionSelect(roleId != null ? sql`AND opened_role_id = ${roleId}::uuid` : sql``);
+}
+
+/**
+ * The same statement for a list of roles, for the careers pages (src/lib/recruitment/public-seats.ts):
+ * one statement however many roles a list shows. The caller guards the empty list, which `IN ()` would
+ * make a syntax error.
+ */
+export function requisitionsForRolesQuery(roleIds: readonly string[]) {
+  return requisitionSelect(sql`AND opened_role_id IN ${uuidIn(roleIds)}`);
 }
 
 /**

@@ -74,8 +74,8 @@ Last updated: 2026-12-27.
   2026-12-26 and its design brief was written on 2026-12-27; both are kept outside the repository, with
   the directive's audits. The brief splits C2b into three pull requests: C2b-1 (one public rule), C2b-2
   (automatic filled behind a switch, dry run first) and C2b-3 (seats on careers pages and the waitlist
-  at Apply). One finding still to act on in C2b-3: the careers page's "Positions" reads
-  `role_aicte.no_of_interns`, not the approved seats.
+  at Apply). One finding of the survey, that the careers page's "Positions" read
+  `role_aicte.no_of_interns` rather than the approved seats, was acted on in C2b-3.
 - Recruitment C2b-1 (merged as #84 on 2026-12-27): one public rule decides whether a posting is on
   offer, written once in SQL and once in JS in `src/lib/xscale/public-role.ts`, and every public surface
   asks it (the listings and counts, the job page, /apply, forms linked to a posting, site search, the
@@ -84,7 +84,7 @@ Last updated: 2026-12-27.
   pay claims from unpaid trainee postings. The SQL and the JS were compared row by row on an in-memory
   Postgres; see [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One public rule for what is on offer"). The live
   counts after the deploy matched those before it.
-- Recruitment C2b-2 (this pull request): a vacancy whose every approved seat has a joiner is marked
+- Recruitment C2b-2 (merged as #85 on 2026-12-27): a vacancy whose every approved seat has a joiner is marked
   filled on its own (`src/lib/recruitment/auto-status.ts`), once a day by `/api/cron/vacancy-lifecycle`
   (04:20 UTC), at most 20 a run, only once the owner switches `recruitmentAutoStatus` on; it is off. One
   decision per vacancy, the same on the seats page, both desks and the run. A full vacancy whose closing
@@ -94,14 +94,36 @@ Last updated: 2026-12-27.
   preview is always on: two tiles, the filter `?show=auto` and each role's sentence on
   `/admin/recruitment/seats`, and `?dry=1` on the run. Turning any site switch on or off now writes an
   audit row (`src/lib/feature-flag-change.ts`). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Filled on its
-  own").
+  own"). The live counts after the deploy matched those before it.
+- Recruitment C2b-3 (this pull request): seat numbers on the careers pages and a waitlist place at
+  Apply, both behind the switch `recruitmentPublicSeats`, off until the owner turns it on
+  (`src/lib/recruitment/public-seats.ts`, `apply-waitlist.ts`). The job page's Seats fact and a line on
+  each opportunities card show the total and the available only, with the time they were counted, and
+  only when every part of the count was read; a count that could not be made says so and the page is
+  not kept by the edge. Nothing is shown for a role not on offer, with no seats recorded or with a
+  joiner who finished; a seat that has joined reads as one an offer holds, so nothing changes on a
+  joining day. A list is counted in one statement pair. Positions
+  (`no_of_interns`) is no longer shown. At step 6 the seats are counted again on the server, and when
+  every seat is held the application is stored as usual and given a place with the source `apply`; the
+  candidate is told on their thread only when the place was written, and on the confirmation page only
+  of a place Apply made on an open application. The waitlist table gains a nullable actor and the
+  `source` column (`db/recruitment-waitlist-schema.sql` and the setup module); until it has them the job
+  page promises no place. The seats page previews it all with the switch on or off (`?show=public`),
+  saying what Apply does by the switch and the table's shape, and the desks now say a role whose every
+  seat has joined takes the waitlist (with a joiner who finished, applications, as Apply does then).
+  Their advice for a passed closing date names only what a screen offers: no screen sets that date.
+  Five reviews of the change found faults that were fixed before merging (listed in
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md), "Review"), and one older one, recorded in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits") and taken next. See
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Seats on the careers pages").
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
-1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Recruitment C2b-3 is next: seat counts
-   on the careers pages behind `recruitmentPublicSeats`, and the waitlist at Apply (V1, V5); then C3,
-   acknowledgements and pay sources.
+1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md). Next is the re-application that is
+   merged into an old closed one (`materialiseFromIntent()`, [REMAINING_WORK.md](REMAINING_WORK.md),
+   "Known limits"), in its own pull request. Then Recruitment C3: stored acknowledgements (F5a) and pay
+   sources (C2); then Recruitment D, the adaptive application.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.

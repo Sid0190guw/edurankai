@@ -53,6 +53,16 @@ export const FLAG_CATALOG: FlagDef[] = [
   // cohort boundary is stored yet (such vacancies are left for a person, never filled, but the owner
   // should read the preview first).
   { key: 'recruitmentAutoStatus', env: 'RECRUITMENT_AUTO_STATUS', label: 'Recruitment: filled on its own', desc: 'Once a day, mark a live vacancy filled when every approved seat has a joiner (at most 20 a run), which takes it off the careers pages, the jobs feed and the sitemap, with a line in its history. Never one whose closing date has passed, that is overbooked, that has a joiner who finished, or whose seats could not be counted completely: those are left for a person. Never reopens a vacancy. Off: /admin/recruitment/seats shows what would be filled, and nothing moves.', def: false, group: 'Recruitment' },
+  // Read by the job page /careers/[slug] and the list /careers/opportunities (isFeatureEnabled: a
+  // switch that only shows something, so when the switches cannot be read it answers the deployment's
+  // FEATURE_RECRUITMENT_PUBLIC_SEATS or the default, off), and by Apply's submit step
+  // /apply/step-6 through src/lib/recruitment/apply-waitlist.ts (featureSwitchState: an unreadable one
+  // adds no waitlist place). On: a live role whose seats are counted exactly shows how many it has and
+  // how many are available, and when every seat is held an application made through Apply is stored
+  // as usual and also given a place on the role's waitlist. Off, the default: no seat number on any
+  // careers page, and Apply stores applications as before. Off until the owner decides, because many
+  // roles carry a seat number nobody has reviewed (src/lib/recruitment/public-seats.ts).
+  { key: 'recruitmentPublicSeats', env: 'RECRUITMENT_PUBLIC_SEATS', label: 'Recruitment: seats on the careers pages', desc: 'Show a live role\'s seats on its careers page and in the opportunities list: how many in all and how many are available, never who holds them. Only when every part of the count was read, for a role with seats recorded (approved, or a number set on it) and no joiner who has finished; a seat held by a joiner and one held by a live offer both count as held. When every seat is held, an application made through Apply is stored as usual and also given a place on the role\'s waitlist, decided again when it is submitted, and the candidate is told on the confirmation page and in their thread. That needs Create module tables on /admin/setup to have brought the waitlist up to date; until then no place is promised or written. Off: no seat numbers are shown, and Apply stores applications as before.', def: false, group: 'Recruitment' },
   { key: 'samarthEngagementCheckout', env: 'SAMARTH_ENGAGEMENT_CHECKOUT', label: 'SAMARTH engagement checkout', desc: 'Online payment of accepted SAMARTH quotations whose payment method is online. Off: engagements are invoiced.', def: true, group: 'SAMARTH' },
 ];
 

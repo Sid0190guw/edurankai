@@ -39,8 +39,12 @@ describe('the CDN can store public pages', () => {
     expect(story).toMatch(/status: 503, headers: \{[^}]*'x-era-degraded': '1'/);
   });
   it('every cached page reads no signed-in user to decide what to show', () => {
+    // Every file named here must exist: a path that no longer matches a page used to be skipped
+    // silently, which is how /careers (src/pages/careers.astro) went unchecked.
     const pages: Record<string, string> = {
-      '/': 'src/pages/index.astro', '/about': 'src/pages/about.astro', '/careers': 'src/pages/careers/index.astro',
+      '/': 'src/pages/index.astro', '/about': 'src/pages/about.astro', '/careers': 'src/pages/careers.astro',
+      '/careers/x': 'src/pages/careers/[slug].astro', '/careers/opportunities': 'src/pages/careers/opportunities.astro',
+      '/careers/departments': 'src/pages/careers/departments.astro',
       '/samarth': 'src/pages/samarth/index.astro',
       '/announcements': 'src/pages/announcements/index.astro', '/announcements/x': 'src/pages/announcements/[slug].astro',
       '/announcements/x/v/2': 'src/pages/announcements/[slug]/v/[n].astro', '/announcements/x/record.json': 'src/pages/announcements/[slug]/[file].ts',
@@ -50,8 +54,7 @@ describe('the CDN can store public pages', () => {
       '/ecosystem/hei': 'src/pages/ecosystem/hei.astro',
     };
     for (const [path, file] of Object.entries(pages)) {
-      let src = '';
-      try { src = readFileSync(file, 'utf8'); } catch { continue; }
+      const src = readFileSync(file, 'utf8');
       expect(isPublicCacheable(path), path).toBe(true);
       expect(src, file).not.toMatch(/Astro\.locals\.(user|session)/);
     }

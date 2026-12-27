@@ -170,6 +170,8 @@ const NAMED: { match: RegExp; why: string }[] = [
     why: 'src/lib/xp.ts and src/lib/gamification.ts name the amount differently, and each leaves the other\'s column empty. Relaxing NOT NULL loses nothing.' },
   { match: /^DO \$sa\$ BEGIN IF EXISTS \( SELECT 1 FROM information_schema\.columns .* THEN ALTER TABLE study_abroad_requests ALTER COLUMN applicant_user_id DROP NOT NULL; END IF; END \$sa\$$/,
     why: 'src/lib/study-abroad.ts: relaxes a NOT NULL. Loses nothing.' },
+  { match: /^ALTER TABLE recruit_waitlist ALTER COLUMN added_by_user_id DROP NOT NULL$/,
+    why: 'src/lib/recruitment/waitlist.ts: a place Apply gives an application when every seat is held has no actor, because nobody on the staff acted (Recruitment C2b-3). Relaxing NOT NULL loses nothing, and every staff place keeps its actor. db/recruitment-waitlist-schema.sql runs the same statement by hand.' },
   { match: /^ALTER TABLE employee_tasks ALTER COLUMN status SET DEFAULT 'assigned'$/,
     why: 'src/lib/employee-tasks.ts: a task inserted without a status lands in the canonical vocabulary. Catalogue-only; no row changes.' },
   { match: /^ALTER TYPE user_role ADD VALUE IF NOT EXISTS '(hr_staff|hr_lead|ops_coordinator)'$/,

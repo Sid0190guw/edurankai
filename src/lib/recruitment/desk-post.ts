@@ -209,7 +209,8 @@ export function deskWaitlistView(read: WaitlistRead | null, opts: { seatsFree: n
       ? (v.hiddenWaiting === 1 ? 'One more place is' : v.hiddenWaiting + ' more places are') + ' waiting for applications handled in the admin console: not at the offer stage, or your own. '
         + 'They are not shown here, so this list is not the whole order.'
       : '',
-    emptyNote: readable && !v.hasWaiting && !v.hasStale && v.hiddenWaiting === 0 ? 'Nobody is waiting. A candidate is put on the waitlist from their offer page when every seat is held.' : '',
+    emptyNote: readable && !v.hasWaiting && !v.hasStale && v.hiddenWaiting === 0 ? 'Nobody is waiting. A candidate is put on the waitlist from their offer page when every seat is held, '
+      + 'or by Apply when they apply while the careers page of their role shows every seat held, once the waitlist is up to date.' : '',
   };
 }
 

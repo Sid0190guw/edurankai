@@ -27,6 +27,12 @@ import {
 } from '@/lib/job-posting';
 import { getRoleExtension } from '@/lib/xscale/roles-ext';
 import { liveRoleClause } from '@/lib/xscale/public-role';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { civilToday } from '@/lib/page-safety';
+import {
+  readListedSeats, publicSeats, seatsText, countedAtLine, SEATS_UNKNOWN_FACT, SEATS_FULL_NOTICE, SEATS_FULL_NOTICE_NO_PLACE,
+} from '@/lib/recruitment/public-seats';
+import { waitlistShape } from '@/lib/recruitment/waitlist';
 import { samarthPositionBySlug, SAMARTH_SELECTION, PRACTICE_SERVICE } from '@/data/samarth-positions';
 import { topicBySlug } from '@/lib/samarth/catalog';
 import { getDivisionById } from '@/lib/xscale/divisions';
@@ -58,9 +64,9 @@ const acceptsApplications = jobStatus.acceptsApplications;
 const isClosed = !acceptsApplications;
 const closedNote = jobStatus.publicNote;
 
-// FOUR INDEPENDENT READS, ONE WAIT. Each is a separately built statement: sharing one sql fragment
+// FIVE INDEPENDENT READS, ONE WAIT. Each is a separately built statement: sharing one sql fragment
 // between two of them is what produced "bind message supplies 36 parameters" on this project.
-const [deptResult, aicte, division, relatedRoles] = await Promise.all([
+const [deptResult, aicte, division, relatedRoles, seatsSwitch] = await Promise.all([
   db.select().from(departments).where(eq(departments.id, r.departmentId)).limit(1),
   getRoleAicte(r.id),
   roleExtension.divisionId ? getDivisionById(roleExtension.divisionId) : Promise.resolve(null),
@@ -68,6 +74,9 @@ const [deptResult, aicte, division, relatedRoles] = await Promise.all([
   // is_open alone linked closed and expired postings from an open one.
   db.select({ slug: roles.slug, title: roles.title, level: roles.level, engagementType: roles.engagementType, location: roles.location })
     .from(roles).where(and(eq(roles.departmentId, r.departmentId), ne(roles.id, r.id), liveRoleClause('roles', 'row'))).limit(6),
+  // The seats switch (Recruitment C2b-3). It only shows something, so isFeatureEnabled(), which answers
+  // the default, off, when the switches cannot be read. Read only for a posting taking applications.
+  acceptsApplications ? isFeatureEnabled('recruitmentPublicSeats') : Promise.resolve(false),
 ]);
 const deptName = deptResult.length > 0 ? deptResult[0].name : 'EduRankAI';
 const deptHref = deptResult.length > 0 ? '/careers/department/' + encodeURIComponent(String(deptResult[0].id)) : '/careers/departments';
@@ -181,6 +190,27 @@ const closesAt = r.applicationDeadline ? new Date(r.applicationDeadline) : (role
 const postedLabel = longDate(new Date(r.createdAt));
 const closesLabel = isClosed ? 'Closed' : closesAt ? longDate(closesAt) : 'Open until the position is filled';
 
+/* ----------------------------------------------------------------------------------- the seats */
+
+// SEATS, BEHIND THE SWITCH recruitmentPublicSeats (src/lib/recruitment/public-seats.ts). Two numbers,
+// how many in all and how many available, and only when every part of the count was read, for a role
+// with seats recorded, none of whose joiners has finished. A count that could not be read says so, and
+// the page is then kept out of the CDN (x-era-degraded), so a failed read is never served for minutes.
+// The number here is not what Apply decides: step 6 counts again when the application is submitted.
+// The AICTE form's intern figure (no_of_interns) is not a seat count and is not shown as one.
+const seatView = seatsSwitch ? publicSeats(await readListedSeats([String(r.id)], civilToday(), 'careers/job'), String(r.id)) : null;
+const seatsUnknown = !!seatView && seatView.show === 'unknown';
+const seatsShown = seatView && seatView.show === 'seats' ? seatView : null;
+const seatsFact = seatsUnknown ? SEATS_UNKNOWN_FACT : seatsShown ? seatsText(seatsShown, 'fact') : '';
+const seatsAsOf = seatsShown ? countedAtLine() : '';
+// The notice promises a waitlist place only when the waitlist can take one from Apply: its table must
+// have the second shape, which Create module tables gives it. Asked only for a role whose every seat is
+// held. Any other answer promises no place; one that could not be read keeps this copy out of the CDN.
+const waitlistReady = seatsShown && seatsShown.full ? await waitlistShape() : null;
+const seatsFullNotice = !seatsShown || !seatsShown.full ? ''
+  : waitlistReady === 'second' ? SEATS_FULL_NOTICE : SEATS_FULL_NOTICE_NO_PLACE;
+if (seatsUnknown || waitlistReady === 'unknown') Astro.response.headers.set('x-era-degraded', '1');
+
 /* ------------------------------------------------------------------------------ the facts column */
 
 type Fact = { k: string; v: string };
@@ -194,7 +224,7 @@ const facts: Fact[] = [
   { k: 'Working hours', v: hoursText },
   { k: 'Experience', v: experienceText },
   { k: 'Education', v: educationText },
-  { k: 'Positions', v: aicte.noOfInterns ? String(aicte.noOfInterns) : '' },
+  { k: 'Seats', v: seatsFact },
   { k: 'Reports to', v: ext.reportingTo || '' },
   { k: 'Works with', v: ext.collaboratesWith.join(', ') },
   { k: 'Posted', v: postedLabel },
@@ -299,6 +329,7 @@ const ARROW = 'M5 12h14M13 6l6 6-6 6';
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={ARROW}></path></svg>
         </a>
         <p class="jb-free">Free to apply. No invitation or referral needed.<br /><a href="/apply/gateway?code=1">Were you sent a code? Enter it here.</a></p>
+        {seatsFullNotice && <p class="jb-wait" role="note">{seatsFullNotice}</p>}
       </div>
     )}
     {isClosed && (
@@ -319,6 +350,7 @@ const ARROW = 'M5 12h14M13 6l6 6-6 6';
           <dl class="ed-ledger jb-ledger">
             {facts.map((f) => (<div><dt>{f.k}</dt><dd>{f.v}</dd></div>))}
           </dl>
+          {seatsAsOf && <p class="ed-small jb-asof">{seatsAsOf}</p>}
           {acceptsApplications && (
             <a href={applyHref} class="ed-btn jb-side-apply">Apply for this role</a>
           )}
@@ -463,6 +495,8 @@ const ARROW = 'M5 12h14M13 6l6 6-6 6';
   .jb-free a:hover { text-decoration-thickness: 2px; }
   .jb-closed { margin-top: 28px; padding: 20px 22px; border: 1px solid var(--ed-line2); border-left: 3px solid var(--ed-signal); background: #fff; max-width: 44rem; }
   .jb-closed .ed-small { margin: 0 0 14px; }
+  .jb-wait { flex-basis: 100%; margin: 4px 0 0; max-width: 44rem; padding: 14px 18px; border: 1px solid var(--ed-line2); border-left: 3px solid var(--ed-signal); background: #fff; font-size: 0.9375rem; line-height: 1.55; color: var(--ed-ink2); }
+  .jb-asof { margin: 10px 0 0; }
 
   .jb-body { border-top: 1px solid var(--ed-line); padding: clamp(36px, 5vw, 72px) 0 clamp(48px, 6vw, 88px); }
   .jb-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 44px; }

@@ -22,6 +22,9 @@ import { db } from '@/lib/db';
 import { departments } from '@/lib/db/schema';
 import { asc, sql } from 'drizzle-orm';
 import { listOpportunities } from '@/lib/xscale/roles-ext';
+import { isFeatureEnabled } from '@/lib/feature-flags';
+import { civilToday } from '@/lib/page-safety';
+import { readListedSeats, publicSeats, countedAtLine, SEATS_UNKNOWN_LIST, type PublicSeatView } from '@/lib/recruitment/public-seats';
 import { listDivisions } from '@/lib/xscale/divisions';
 import {
   CAREER_LADDER, RESEARCH_CLASSIFICATIONS, SCALE_BANDS, SKILL_CATEGORIES,
@@ -97,6 +100,25 @@ const hasNext = page < pageCount;
 const isEmpty = shown === 0;
 const unreadable = result.readable === false;
 const degraded = result.degraded === true;
+// A list that could not be read is not an answer to keep: the CDN would serve "we could not load
+// opportunities" for minutes after the database recovered. (The narrowed retry, `degraded`, is a real
+// answer from a database without the extended columns, and stays cacheable.)
+if (unreadable) Astro.response.headers.set('x-era-degraded', '1');
+
+// SEATS ON EACH CARD, BEHIND THE SWITCH recruitmentPublicSeats (src/lib/recruitment/public-seats.ts).
+// Two statements for the whole page, however many cards: the roles, offers and joiners of every listed
+// id in one, their requisitions in the other. Two numbers per card, total and available, and only when
+// every part of the count was read; otherwise one sentence says none could be counted and this copy is
+// kept out of the CDN. What a card says is not what Apply decides: step 6 counts again at submission.
+const seatsSwitch = result.rows.length > 0 ? await isFeatureEnabled('recruitmentPublicSeats') : false;
+const seatRead = seatsSwitch ? await readListedSeats(result.rows.map((x) => x.id), civilToday(), 'careers/opportunities') : null;
+const seatsUnknown = !!seatRead && !seatRead.complete;
+const seatViews = new Map<string, PublicSeatView>(seatRead ? result.rows.map((x): [string, PublicSeatView] => [x.id, publicSeats(seatRead, x.id)]) : []);
+const seatsOnAnyCard = [...seatViews.values()].some((v) => v.show === 'seats');
+const seatsAsOf = seatsOnAnyCard ? countedAtLine() : '';
+const seatsUnknownText = seatsUnknown ? SEATS_UNKNOWN_LIST : '';
+if (seatsUnknown) Astro.response.headers.set('x-era-degraded', '1');
+const seatsFor = (id: string): PublicSeatView | null => seatViews.get(id) || null;
 
 // The URL for another page, keeping every filter. Built here rather than inline because a template
 // literal with a comparison in it is exactly the kind of expression .astro chokes on.
@@ -436,10 +458,18 @@ const metaDescription =
       </div>
     )}
 
+    {!isEmpty && seatsUnknownText && (
+      <p class="text-[0.8rem] text-ink-soft m-0 mb-3" role="note">{seatsUnknownText}</p>
+    )}
+
     {!isEmpty && (
       <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {result.rows.map((r) => <OpportunityCard role={r} />)}
+        {result.rows.map((r) => <OpportunityCard role={r} seats={seatsFor(r.id)} />)}
       </div>
+    )}
+
+    {!isEmpty && seatsAsOf && (
+      <p class="text-[0.75rem] text-ink-soft m-0 mt-3">{seatsAsOf}</p>
     )}
 
     {pageCount > 1 && (
