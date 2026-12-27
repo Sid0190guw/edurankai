@@ -19,6 +19,12 @@
 // once the owner switches recruitmentAutoStatus on. The tile, the filter and each role's sentence say
 // which; the switch itself is read strictly, and one that cannot be read is said to be unreadable.
 //
+// THE PREVIEW OF SEATS ON THE CAREERS PAGES, always on (Recruitment C2b-3). Each role's line under
+// "Careers pages" is publicSeatView() (src/lib/recruitment/public-seats.ts) over the same assessment,
+// the rule the job page and the opportunities list apply to their own count, so what this page says a
+// role would show is what its page shows once the owner switches recruitmentPublicSeats on. The two
+// tiles count them, the filter lists them, and nothing is claimed while the count is incomplete.
+//
 // NO INDIVIDUAL IS SHOWN. The holder read selects ids, statuses and dates only, and the page prints
 // counts per role.
 //
@@ -36,6 +42,9 @@ import { readConfirmations } from '@/lib/recruitment/store';
 import { featureSwitchState } from '@/lib/feature-flags';
 import { autoReads, decideAutoStatus, autoStatusSentence, summariseAutoStatus, fillsOnItsOwn, leftForAPerson, FILL_LIMIT, AUTO_STATUS_CRON } from '@/lib/recruitment/auto-status';
 import { SEED_ROWS } from '@/lib/hrms/catalogue-seed';
+import { publicSeatView, seatsText, NO_SEATS_WORDS } from '@/lib/recruitment/public-seats';
+import { waitlistShape } from '@/lib/recruitment/waitlist';
+import { applyPlacePreview } from '@/lib/recruitment/apply-waitlist';
 
 const PAGE = '/admin/recruitment/seats';
 const user = Astro.locals.user as any;
@@ -55,6 +64,7 @@ const SHOWS = [
   { key: 'disagree', label: 'Careers gate and specification disagree' },
   { key: 'waitlist', label: 'Waitlist only' },
   { key: 'auto', label: 'Every seat joined: filled on its own, or left for a person' },
+  { key: 'public', label: 'Seats the careers pages show, or would show' },
   { key: 'filled', label: 'Filled' },
   { key: 'internships', label: 'Internships' },
   { key: 'held', label: 'Internships held by their terms' },
@@ -74,6 +84,9 @@ const holders = roles.readable ? await readSeatHolders() : { readable: false, jo
 const reqs = roles.readable ? await readLinkedRequisitions() : { readable: false, rows: [], reason: null };
 const confirmations = roles.readable ? await readConfirmations() : { readable: false, tableMissing: false, rows: [], reason: null };
 const autoSwitch = await featureSwitchState('recruitmentAutoStatus');
+const publicSwitch = await featureSwitchState('recruitmentPublicSeats');
+// Whether the waitlist can take a place from Apply: its table needs the second shape (C2b-3).
+const waitlistReady = await waitlistShape();
 
 const holdersByRole = byRole(holders.rows);
 const reqsByRole = byRole(reqs.rows);
@@ -101,6 +114,25 @@ const switchLead = autoSwitch === true ? 'That is switched on'
   : autoSwitch === false ? 'That is switched off, so nothing moves'
   : 'The switch for it could not be read just now, so nothing moves';
 const linkedRequisitions = reqs.rows.length;
+// What each role's careers page would show, by the rule the careers pages apply to their own count.
+const publicById = new Map(all.map((v) => [v.role.id, publicSeatView({ live: v.liveToday, counts: v.counts, finishedJoiners: v.finishedJoiners })]));
+const publicViews = [...publicById.values()];
+const publicShown = publicViews.filter((p) => p.show === 'seats').length;
+const publicFull = publicViews.filter((p) => p.show === 'seats' && p.full).length;
+const publicListUnknown = show === 'public' && !readsComplete;
+// What Apply does for a role whose every seat is held, by the switch and by the waitlist's shape: one
+// set of words for the lead, each role's line and the tile, so the three cannot disagree. A shape that
+// could not be read is said to be unknown, never "no place" (Apply would still try the insert).
+const applyPreview = applyPlacePreview(publicSwitch, waitlistReady);
+const publicLead = applyPreview.lead;
+const fullClause = applyPreview.clause;
+const publicWords = (id: string): string => {
+  if (!readsComplete) return 'Unknown: the count is incomplete';
+  const p = publicById.get(id);
+  if (!p) return 'Unknown';
+  if (p.show === 'none') return NO_SEATS_WORDS[p.why];
+  return seatsText(p, 'fact') + (p.full ? fullClause : '');
+};
 
 // ---- the seventeen HR specialisations -----------------------------------------------------------
 const bySlug = new Map(all.map((v) => [v.role.slug, v]));
@@ -135,6 +167,8 @@ const filtered = all.filter((v) => {
     case 'disagree': return v.disagreements.length > 0;
     case 'waitlist': return v.distribution.accepting === 'waitlist';
     case 'auto': return autoShows(v);
+    // Under a partial count no role is listed: the sentence above the list says it is unknown.
+    case 'public': return readsComplete && publicById.get(v.role.id)?.show === 'seats';
     case 'filled': return v.status === 'filled';
     case 'internships': return v.internship;
     case 'held': return !!v.terms && !v.terms.compliant;
@@ -157,6 +191,7 @@ const shown = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((v) => 
   toFill: v.counts.toFill == null ? '-' : String(v.counts.toFill),
   released: v.counts.released.expired + v.counts.released.withdrawn + v.counts.released.declined,
   accepting: v.distribution.accepting === 'applications' ? 'Applications' : v.distribution.accepting === 'waitlist' ? 'Waitlist' : 'None',
+  careers: publicWords(v.role.id),
   syndicated: v.distribution.syndicated,
   validThrough: v.distribution.validThrough,
   reason: v.distribution.reason,
@@ -208,6 +243,16 @@ const tiles = [
     value: readsComplete ? autoFull : 'Unknown',
   },
   { label: 'Every seat joined, left for a person', value: readsComplete ? autoLeft : 'Unknown' },
+  {
+    label: publicSwitch === true ? 'Seats shown on the careers pages'
+      : publicSwitch === false ? 'Would show seats on the careers pages (switched off, none shown)'
+      : 'Would show seats on the careers pages (switch unreadable)',
+    value: readsComplete ? publicShown : 'Unknown',
+  },
+  {
+    label: applyPreview.tile,
+    value: readsComplete ? publicFull : 'Unknown',
+  },
   { label: 'Pass the publication gate', value: totals.publishable },
   { label: 'Blocked from publication', value: totals.blocked },
 ];
@@ -280,6 +325,22 @@ const tiles = [
   )}
 
   {roles.readable && (
+    <p class="note" id="seats-on-careers">
+      <strong>Seats on the careers pages.</strong> With the switch on, a live role's page and its card in the opportunities list show
+      two numbers: how many seats in all and how many are available. Never who holds them, and never joined and reserved apart, which on
+      a small role would tell anyone who knows who was hired whether that person has joined: a seat held by a joiner and one held by a
+      live offer both read as held. They are shown only when every part of the count was read, for a role with seats recorded and no
+      joiner who finished; the AICTE form's intern figure is never shown as a seat count. While the switch is on and the waitlist is
+      up to date, an application made while its role's careers page shows every seat held is stored as usual and also given a place
+      on the role's waitlist, decided again when it is submitted; the candidate is told on the confirmation page and in their thread,
+      and only when the place was written. Create module tables on <a href="/admin/setup">/admin/setup</a> brings the waitlist up to date.
+      <strong>{publicLead}.</strong> The owner changes the switch on <a href="/admin/feature-flags">Feature flags</a>. Each role says under
+      Careers pages what its page would show; those that show seats, or would, are under <a href={qs({ show: 'public' })}>Seats the careers pages show, or would show</a>
+      ({readsComplete ? publicShown + ', ' + publicFull + ' of them with every seat held' : 'unknown just now'}).
+    </p>
+  )}
+
+  {roles.readable && (
     <section class="block">
       <h2>The seventeen HR specialisations</h2>
       <p class="sub">
@@ -340,6 +401,7 @@ const tiles = [
         <button type="submit">Show</button>
       </form>
       <p class="sub">{autoListUnknown ? 'The seats could not be counted completely just now, so which roles have every seat joined is unknown.'
+        : publicListUnknown ? 'The seats could not be counted completely just now, so which roles would show seats on the careers pages is unknown.'
         : filtered.length === 0 ? 'No role matches.' : 'Roles ' + firstShown + ' to ' + lastShown + ' of ' + filtered.length + '.'}</p>
 
       {shown.map((v) => (
@@ -363,6 +425,7 @@ const tiles = [
             <div><dt>Still to fill</dt><dd>{v.toFill}</dd></div>
             <div><dt>Released offers</dt><dd>{v.released}</dd></div>
             <div><dt>Apply takes</dt><dd>{v.accepting}</dd></div>
+            <div class="wide"><dt>Careers pages</dt><dd>{v.careers}</dd></div>
             <div><dt>Closing date in markup</dt><dd>{v.validThrough || 'None'}</dd></div>
           </dl>
           {v.noOfInterns != null && v.seats === 'None recorded' && (
@@ -452,6 +515,8 @@ const tiles = [
   .nums dt { font-size: 11px; color: var(--o-low); }
   .nums dd { margin: 0; font-size: 13px; font-weight: 600; color: var(--o-hi); font-family: var(--o-font-mono); }
   .nums .src { font-family: inherit; font-weight: 400; font-size: 11px; color: var(--o-low); }
+  .nums .wide { grid-column: span 2; }
+  .nums .wide dd { font-family: inherit; font-size: 12.5px; }
   .hint { font-size: 12px; color: var(--o-warn); margin: 0 0 4px; }
   .why { font-size: 12.5px; color: var(--o-mid); margin: 0 0 4px; line-height: 1.5; }
   .attn { margin: 4px 0 6px; padding-left: 18px; font-size: 12px; color: var(--o-warn); line-height: 1.5; }

@@ -145,6 +145,21 @@ describe('one vacancy', () => {
     const full = assessVacancy(r, [joined(), joined()], [], ctx);
     expect(full.wouldMove).toBe('filled');
     expect(full.disagreements.join(' ')).toMatch(/every approved seat has joined/);
+    // Every seat joined takes the waitlist too, as the offer pages and Apply do.
+    expect(full.distribution.accepting).toBe('waitlist');
+  });
+
+  it('with a joiner who finished, the desks say applications, as Apply does', () => {
+    const r = roleFromRow(row({ openings: 2 }));
+    const v = assessVacancy(r, [joined({ employmentStatus: 'completed', exitOn: '2026-12-15' }), joined()], [], ctx);
+    expect(v.counts.available).toBe(0);
+    expect(v.finishedJoiners).toBe(1);
+    // The assessment passes its count of finished joiners to the desks' line, which then trusts no
+    // "every seat held": the joiner may be from an earlier intake, so a person decides.
+    expect(v.distribution.accepting).toBe('applications');
+    expect(v.distribution.reason).toMatch(/joiner who finished may be from an earlier intake/);
+    // The offer page still offers the waitlist, for that person to decide.
+    expect(v.offer).toEqual(expect.objectContaining({ ok: false, waitlist: true }));
   });
 
   it('a passed closing date is where the careers gate and the specification disagree', () => {

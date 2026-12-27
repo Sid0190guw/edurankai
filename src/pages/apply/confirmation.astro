@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { applications } from '@/lib/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { isPortalPerson } from '@/lib/auth/portal-person';
+import { waitingApplyPlace, applicationIsOpen } from '@/lib/recruitment/waitlist';
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/portal/login');
@@ -31,7 +32,7 @@ let appInfo: any = null;
 if (appId) {
   try {
     const r = await db.execute(sql`
-      SELECT id, first_name AS "firstName", email,
+      SELECT id, role_id::text AS "roleId", first_name AS "firstName", email,
         application_number AS "applicationNumber",
         role_title_snapshot AS "roleTitleSnapshot",
         department_snapshot AS "departmentSnapshot",
@@ -69,6 +70,18 @@ const applicationNumber = appInfo.applicationNumber ? String(appInfo.application
 const hasApplicationNumber = applicationNumber.length > 0;
 const shortId = appId.substring(0, 8).toUpperCase();
 const submittedDate = new Date(appInfo.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
+
+// A PLACE ON THE ROLE'S WAITLIST (Recruitment C2b-3). When every seat of the role was held as the
+// application was submitted, /apply/step-6 gave it a place on the waitlist as well (behind the switch
+// recruitmentPublicSeats). This reads the place itself, so the notice appears only when one was really
+// written and is still waiting; a read that fails shows the page as it always was. Only a place APPLY
+// made (source 'apply'), and only while the application is open: a place a person added later from the
+// offer page was not given when the application was stored, which is what the notice says, and a place
+// left waiting on a rejected or withdrawn application is waiting for nothing.
+const onWaitlist = appInfo.roleId && applicationIsOpen(appInfo.status)
+  ? (await waitingApplyPlace(String(appInfo.roleId), String(appInfo.id))) === 'waiting'
+  : false;
+const threadHref = '/portal/applications/' + encodeURIComponent(String(appInfo.id));
 ---
 <BaseLayout title="Application Submitted" description="Your application has been received.">
   <section class="px-[5vw] py-10 md:py-16 max-w-2xl mx-auto">
@@ -114,6 +127,18 @@ const submittedDate = new Date(appInfo.createdAt).toLocaleDateString('en-IN', { 
       </div>
     </div>
 
+    {onWaitlist && (
+      <div class="bg-white border border-ink/10 rounded-2xl p-5 mb-6" role="status" style="border-left:4px solid #8a5a00;">
+        <div class="flex items-start gap-3">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#8a5a00" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 mt-0.5" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <div>
+            <p class="font-semibold text-ink mb-1">Your application also has a place on the waitlist</p>
+            <p class="text-[0.88rem] text-ink-2 leading-relaxed">Every seat for this role was held by a joiner or an offer when your application was stored, so it was also given a place on the role&rsquo;s waitlist. Being on the waitlist does not close your application: it is read as usual. A seat comes back when an offer expires, is withdrawn or is declined, or when somebody leaves early, and a person decides who is offered it. If it is offered to you, you will be told in <a href={threadHref} class="text-burn font-semibold hover:underline">your application thread</a>.</p>
+          </div>
+        </div>
+      </div>
+    )}
+
     <div class="rounded-2xl p-5 mb-6" style="background:#fff7ed;border:1px solid #fdba74;color:#7c2d12;">
       <div class="flex items-start gap-3">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#c2410c" stroke-width="2" class="shrink-0 mt-0.5"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
@@ -152,7 +177,11 @@ const submittedDate = new Date(appInfo.createdAt).toLocaleDateString('en-IN', { 
         </li>
         <li class="flex gap-3">
           <span class="shrink-0 w-6 h-6 rounded-full bg-burn-pale border border-burn-dim text-burn text-[0.72rem] font-bold flex items-center justify-center">2</span>
-          <span>You will hear back within <strong class="text-ink">5 business days</strong> - either with next steps (technical conversation, walkthrough of your work) or honest feedback.</span>
+          {onWaitlist ? (
+            <span>A person reads your application as usual. If a seat comes back and it is offered to you, you will be told in your application thread.</span>
+          ) : (
+            <span>You will hear back within <strong class="text-ink">5 business days</strong> - either with next steps (technical conversation, walkthrough of your work) or honest feedback.</span>
+          )}
         </li>
         <li class="flex gap-3">
           <span class="shrink-0 w-6 h-6 rounded-full bg-burn-pale border border-burn-dim text-burn text-[0.72rem] font-bold flex items-center justify-center">3</span>
@@ -161,10 +190,12 @@ const submittedDate = new Date(appInfo.createdAt).toLocaleDateString('en-IN', { 
       </ol>
     </div>
 
-    <div class="bg-burn-pale/50 border border-burn-dim rounded-2xl p-5 mb-6 text-[0.85rem] text-ink-2 leading-relaxed">
-      <p class="font-semibold text-burn mb-1.5">A note from us</p>
-      <p>EduRankAI is being built with care. We are a small team reading every application. If you do not hear back exactly on day 5, please give us a day or two - we would rather respond thoughtfully than fast. For urgent questions: <a href="mailto:hr@edurankai.in" class="text-burn font-semibold hover:underline">hr@edurankai.in</a></p>
-    </div>
+    {!onWaitlist && (
+      <div class="bg-burn-pale/50 border border-burn-dim rounded-2xl p-5 mb-6 text-[0.85rem] text-ink-2 leading-relaxed">
+        <p class="font-semibold text-burn mb-1.5">A note from us</p>
+        <p>EduRankAI is being built with care. We are a small team reading every application. If you do not hear back exactly on day 5, please give us a day or two - we would rather respond thoughtfully than fast. For urgent questions: <a href="mailto:hr@edurankai.in" class="text-burn font-semibold hover:underline">hr@edurankai.in</a></p>
+      </div>
+    )}
 
     <div class="flex flex-col md:flex-row gap-3">
       <a href="/portal" class="flex-1 bg-ink hover:bg-ink/90 text-white font-semibold py-3 px-5 rounded-lg text-[0.9rem] transition-all flex items-center justify-center gap-2 text-center">

@@ -22,8 +22,8 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/lib/ensure-once', () => ({ ensureOnce: async (_k: string, fn: () => Promise<void>) => fn() }));
 
 import {
-  addToWaitlist, closeWaitlistEntry, readWaitlist, waitingPlace, positionOf, waitlistView, addProblems, ensureWaitlistSchema,
-  applicationIsOpen, NOT_SET_UP, WAITING_CAP, CLOSED_SHOWN,
+  addToWaitlist, addApplyPlace, closeWaitlistEntry, readWaitlist, waitingPlace, waitingApplyPlace, waitlistShape, positionOf, waitlistView, addProblems, ensureWaitlistSchema,
+  applicationIsOpen, NOT_SET_UP, OLD_SHAPE, APPLY_ADDED_BY, WAITING_CAP, CLOSED_SHOWN,
   type WaitlistEntry, type WaitlistRead,
 } from './waitlist';
 import { offerSeatPanelView } from './offer-seat-panel';
@@ -36,7 +36,7 @@ const APP = (n: number) => 'aaaaaaaa-0000-4000-8000-' + String(n).padStart(12, '
 const VIEWER = '7d1e2f3a-4b5c-4d6e-8f70-998877665544';
 const actor = { userId: '7d1e2f3a-4b5c-4d6e-8f70-112233445566', name: 'A Person' };
 const entry = (n: number, over: Partial<WaitlistEntry> = {}): WaitlistEntry => ({
-  id: 'w' + n, roleId: ROLE, applicationId: APP(n), status: 'waiting', note: '', addedBy: 'A Person',
+  id: 'w' + n, roleId: ROLE, applicationId: APP(n), status: 'waiting', note: '', addedBy: 'A Person', source: 'staff',
   addedAt: '2026-12-' + String(10 + n).padStart(2, '0') + 'T09:00:00.000000Z', addedOn: '2026-12-' + String(10 + n).padStart(2, '0'),
   closedAt: null, closedOn: null, closedBy: null, closeReason: null,
   applicationStatus: 'interview', active: true, viewerOwns: false, ...over,
@@ -57,6 +57,37 @@ describe('the table', () => {
     expect(all).toMatch(/CREATE TABLE IF NOT EXISTS recruit_waitlist/);
     expect(all).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS recruit_waitlist_waiting_uq ON recruit_waitlist \(role_id, application_id\) WHERE status = 'waiting'/);
     expect(all).not.toMatch(/REFERENCES/);
+  });
+
+  it('has the second shape: an actor that may be empty and a source, and brings the first shape up to it', async () => {
+    await ensureWaitlistSchema();
+    const all = world.sent.map((s) => s.text);
+    const create = all.find((t) => /^CREATE TABLE IF NOT EXISTS recruit_waitlist/.test(t)) || '';
+    expect(create).toMatch(/added_by_user_id UUID,/);
+    expect(create).not.toMatch(/added_by_user_id UUID NOT NULL/);
+    expect(create).toMatch(/source VARCHAR\(12\) NOT NULL DEFAULT 'staff'/);
+    // CREATE TABLE IF NOT EXISTS leaves a table made for C2a as it is, so the two changes are ALTERs,
+    // run after it and before the indexes, and each does nothing on a table that already has it.
+    const drop = all.indexOf('ALTER TABLE recruit_waitlist ALTER COLUMN added_by_user_id DROP NOT NULL');
+    const add = all.indexOf("ALTER TABLE recruit_waitlist ADD COLUMN IF NOT EXISTS source VARCHAR(12) NOT NULL DEFAULT 'staff'");
+    expect(drop).toBeGreaterThan(all.indexOf(create));
+    expect(add).toBeGreaterThan(drop);
+    expect(all.findIndex((t) => /recruit_waitlist_waiting_uq/.test(t))).toBeGreaterThan(add);
+    // A new ensure key, so a process that ran the first shape's ensure runs this one too.
+    const src = readFileSync(resolve(__dirname, 'waitlist.ts'), 'utf8');
+    expect(src).toMatch(/ensureOnce\('recruitment_waitlist_v2'/);
+  });
+
+  it('the hand-run script makes the same second shape, and its check says whether it did', () => {
+    const schema = readFileSync(resolve(__dirname, '../../..', 'db/recruitment-waitlist-schema.sql'), 'utf8');
+    expect(schema).toMatch(/\n  added_by_user_id\s+UUID,/);
+    expect(schema).toMatch(/\n  source\s+VARCHAR\(12\) NOT NULL DEFAULT 'staff'\n\);/);
+    expect(schema).toContain('ALTER TABLE recruit_waitlist ALTER COLUMN added_by_user_id DROP NOT NULL;');
+    expect(schema).toContain("ALTER TABLE recruit_waitlist ADD COLUMN IF NOT EXISTS source VARCHAR(12) NOT NULL DEFAULT 'staff';");
+    expect(schema).toMatch(/has_source/);
+    expect(schema).toMatch(/actor_may_be_empty/);
+    // Nothing in it opens or closes a transaction: pasted into the SQL editor it is one already.
+    expect(schema).not.toMatch(/^\s*(BEGIN|COMMIT)\b/m);
   });
 
   it('the hand-run script and the button create the same table, and the reverse script runs nothing as pasted', () => {
@@ -93,6 +124,50 @@ describe('the table', () => {
     expect(await waitingPlace(ROLE, '')).toBe('unknown');
     expect(world.sent).toEqual([]);
   });
+
+  it('says whether the place waiting is one Apply made, reading the source through the row', async () => {
+    world.next = [[{ waiting: 1 }]];
+    expect(await waitingApplyPlace(ROLE, APP(1))).toBe('waiting');
+    // Through the row, so the first shape of the table (no source column) reads as no place from Apply.
+    expect(world.sent[0].text).toBe("SELECT 1 AS waiting FROM recruit_waitlist w WHERE w.role_id = $1::uuid AND w.application_id = $2::uuid AND w.status = 'waiting' AND to_jsonb(w)->>'source' = 'apply' LIMIT 1");
+    expect(world.sent[0].params).toEqual([ROLE, APP(1)]);
+    expect(await waitingApplyPlace(ROLE, APP(1))).toBe('none');
+    world.fail = { message: 'relation "recruit_waitlist" does not exist', code: '42P01' };
+    expect(await waitingApplyPlace(ROLE, APP(1))).toBe('missing');
+    world.fail = { message: 'canceling statement due to statement timeout', code: '57014' };
+    expect(await waitingApplyPlace(ROLE, APP(1))).toBe('unknown');
+    world.fail = null;
+    world.sent = [];
+    expect(await waitingApplyPlace('nope', APP(1))).toBe('unknown');
+    expect(world.sent).toEqual([]);
+  });
+
+  it('reads the table shape from the catalogue: whether Apply can write a place', async () => {
+    world.next = [[{ present: true, has_source: true, actor_may_be_empty: true }]];
+    expect(await waitlistShape()).toBe('second');
+    const t = world.sent[0].text;
+    expect(t).toContain("to_regclass('public.recruit_waitlist') IS NOT NULL AS present");
+    expect(t).toContain("column_name = 'source') AS has_source");
+    expect(t).toContain("column_name = 'added_by_user_id' AND is_nullable = 'YES') AS actor_may_be_empty");
+    // It names no column of the table itself, so it reads on either shape.
+    expect(t).not.toMatch(/FROM recruit_waitlist/);
+    expect(world.sent[0].params).toEqual([]);
+    // Postgres booleans may arrive as text.
+    world.next = [[{ present: 't', has_source: 't', actor_may_be_empty: 't' }]];
+    expect(await waitlistShape()).toBe('second');
+    world.next = [[{ present: true, has_source: false, actor_may_be_empty: false }]];
+    expect(await waitlistShape()).toBe('first');
+    world.next = [[{ present: true, has_source: true, actor_may_be_empty: false }]];
+    expect(await waitlistShape()).toBe('first');
+    world.next = [[{ present: true, has_source: false, actor_may_be_empty: true }]];
+    expect(await waitlistShape()).toBe('first');
+    world.next = [[{ present: false, has_source: false, actor_may_be_empty: false }]];
+    expect(await waitlistShape()).toBe('missing');
+    world.next = [[]];
+    expect(await waitlistShape()).toBe('unknown');
+    world.fail = { message: 'canceling statement due to statement timeout', code: '57014' };
+    expect(await waitlistShape()).toBe('unknown');
+  });
 });
 
 describe('adding and closing', () => {
@@ -105,6 +180,49 @@ describe('adding and closing', () => {
     expect(ins.params).toEqual([ROLE, APP(1), 'keen', actor.userId, 'A Person']);
     world.next = [[]];
     expect(await addToWaitlist({ roleId: ROLE, applicationId: APP(1), note: '', actor })).toEqual({ ok: true, already: true });
+  });
+
+  it('Apply adds a place with no actor and source apply, once, and tells the caller only what was written', async () => {
+    world.next = [[{ id: 'w9' }]];
+    expect(await addApplyPlace({ roleId: ROLE, applicationId: APP(1) })).toEqual({ ok: true, id: 'w9' });
+    const ins = world.sent[0];
+    expect(ins.text).toBe("INSERT INTO recruit_waitlist (role_id, application_id, note, added_by_user_id, added_by_name, source) VALUES ($1::uuid, $2::uuid, NULL, NULL, $3, 'apply') ON CONFLICT (role_id, application_id) WHERE status = 'waiting' DO NOTHING RETURNING id::text AS id");
+    expect(ins.params).toEqual([ROLE, APP(1), APPLY_ADDED_BY]);
+    world.next = [[]];
+    expect(await addApplyPlace({ roleId: ROLE, applicationId: APP(1) })).toEqual({ ok: true, already: true });
+    // Ids that are not ids are never sent.
+    world.sent = [];
+    expect((await addApplyPlace({ roleId: 'x', applicationId: APP(1) })).ok).toBe(false);
+    expect((await addApplyPlace({ roleId: ROLE, applicationId: '' })).ok).toBe(false);
+    expect(world.sent).toEqual([]);
+  });
+
+  it('a missing column is not a missing table, though its words name the relation', async () => {
+    world.fail = { message: 'column "source" of relation "recruit_waitlist" does not exist', code: '42703' };
+    expect(await readWaitlist(ROLE)).toMatchObject({ readable: false, tableMissing: false });
+    expect(await waitingPlace(ROLE, APP(1))).toBe('unknown');
+    const r = await addToWaitlist({ roleId: ROLE, applicationId: APP(1), note: '', actor });
+    expect(r).not.toHaveProperty('tableMissing');
+    // Without a code, only words that start with a missing table count as one.
+    world.fail = { message: 'column "source" of relation "recruit_waitlist" does not exist' };
+    expect(await waitingPlace(ROLE, APP(1))).toBe('unknown');
+    world.fail = { message: 'relation "recruit_waitlist" does not exist' };
+    expect(await waitingPlace(ROLE, APP(1))).toBe('missing');
+  });
+
+  it('Apply on the first shape of the table, or without it, writes nothing and says which', async () => {
+    world.fail = { message: 'column "source" of relation "recruit_waitlist" does not exist', code: '42703' };
+    expect(await addApplyPlace({ roleId: ROLE, applicationId: APP(1) })).toEqual({ ok: false, oldShape: true, error: OLD_SHAPE });
+    world.fail = { message: 'null value in column "added_by_user_id" violates not-null constraint', code: '23502' };
+    expect(await addApplyPlace({ roleId: ROLE, applicationId: APP(1) })).toEqual({ ok: false, oldShape: true, error: OLD_SHAPE });
+    world.fail = { message: 'relation "recruit_waitlist" does not exist', code: '42P01' };
+    expect(await addApplyPlace({ roleId: ROLE, applicationId: APP(1) })).toEqual({ ok: false, tableMissing: true, error: NOT_SET_UP });
+    world.fail = { message: 'connection reset' };
+    const r = await addApplyPlace({ roleId: ROLE, applicationId: APP(1) });
+    expect(r).toMatchObject({ ok: false });
+    expect(r).not.toHaveProperty('oldShape');
+    expect(r).not.toHaveProperty('tableMissing');
+    if (!r.ok) expect(r.error).toMatch(/connection reset/);
   });
 
   it('refuses without a role, an application or a signed-in person, and writes nothing', async () => {
@@ -179,6 +297,16 @@ describe('reading one role', () => {
     expect(r.rows[0]).toMatchObject({ addedOn: '2026-12-12', addedAt: '2026-12-11T21:00:00.000001Z', addedBy: 'Unnamed account', note: '' });
     expect(r.rows[3]).toMatchObject({ status: 'offered', closedOn: '2026-12-20' });
     expect(await readWaitlist('nope')).toMatchObject({ readable: true, rows: [] });
+  });
+
+  it('reads the source through the row, so the first shape of the table still reads, and names no person for Apply', async () => {
+    world.next = [[row(1, { source: 'apply', added_by_name: 'Somebody typed' }), row(2, { source: ' Apply ' }), row(3, { source: 'staff', added_by_name: 'A Person' }), row(4)], []];
+    const r = await readWaitlist(ROLE);
+    expect(world.sent[0].text).toContain("to_jsonb(w)->>'source' AS source");
+    expect(world.sent[0].text).not.toMatch(/w\.source\b/);
+    expect(r.rows.map((e) => [e.source, e.addedBy])).toEqual([
+      ['apply', APPLY_ADDED_BY], ['apply', APPLY_ADDED_BY], ['staff', 'A Person'], ['staff', 'Unnamed account'],
+    ]);
   });
 
   it('says when more are waiting than it read', async () => {
@@ -281,6 +409,8 @@ describe('the vacancy desks', () => {
     const ok = read([]);
     expect(deskWaitlistView(ok, opts())).toMatchObject({ hasWaiting: false, missing: false, unreadable: false, canRemove: true, hiddenNote: '' });
     expect(deskWaitlistView(ok, opts()).emptyNote).toMatch(/^Nobody is waiting/);
+    // Apply makes places too, once seats are shown on the careers pages.
+    expect(deskWaitlistView(ok, opts()).emptyNote).toMatch(/or by Apply when they apply while the careers page of their role shows every seat held, once the waitlist is up to date\.$/);
     expect(deskWaitlistView({ ...ok, readable: false, tableMissing: true }, opts())).toMatchObject({ missing: true, unreadable: false, canRemove: false, emptyNote: '' });
     expect(deskWaitlistView({ ...ok, readable: false }, opts())).toMatchObject({ missing: false, unreadable: true, canRemove: false });
     expect(deskWaitlistView(read([entry(1)]), opts({ seatsFree: 0, canEdit: false }))).toMatchObject({ hasWaiting: true, canRemove: false });

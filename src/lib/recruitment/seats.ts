@@ -296,12 +296,42 @@ export interface Distribution {
  * A closing date in the past does not close a vacancy (time never does). It is dropped from the
  * markup rather than moved, and flagged for a person, because moving it forward automatically would
  * be exactly the faked freshness the specification forbids.
+ *
+ * Since C2b-1 the public surfaces ask src/lib/xscale/public-role.ts instead; this decision is what the
+ * desks and the seats page show ("Apply takes"). Apply does not read it: since C2b-3 it decides from
+ * the careers pages' view (public-seats.ts, apply-waitlist.ts). For a vacancy on offer today the two say
+ * the same, and public-seats.test.ts holds them to it: the waitlist when every seat is held and no
+ * joiner has finished, because a finished joiner may be from an earlier intake (no cohort boundary is
+ * stored) and then nobody can say every seat is held. They part when the closing date has passed: the
+ * careers pages then take no application at all, while this still says what the open vacancy would
+ * take. The attention line for the date follows from the next calendar day in India, so on the
+ * closing day itself, after the hour the date names, the careers pages may already have stopped while
+ * this says nothing of it yet; the desks' own sentence from the daily run's decision (auto-status.ts)
+ * reads the exact time. `finishedJoiners` is counted by the caller (finishedJoinerCount in
+ * vacancy-register.ts).
  */
-export function distribution(state: VacancyState, counts: SeatCounts, dates: { publishedAt: string | null; deadline: string | null }, todayIso: string): Distribution {
+export function distribution(state: VacancyState, counts: SeatCounts, dates: { publishedAt: string | null; deadline: string | null }, todayIso: string, finishedJoiners = 0): Distribution {
   const attention: string[] = [];
   const live = state.status === 'open';
   const deadlinePassed = !!dates.deadline && day(dates.deadline) < day(todayIso);
-  if (live && deadlinePassed) attention.push('The closing date has passed while seats are still to fill. Set a new date or remove it; it is not moved automatically.');
+  // The advice names only what a screen offers. The desk offers an open vacancy pause, a change of
+  // seats, a cohort, a hold and a close (desk.ts); no single action marks an open vacancy filled, but
+  // resuming a paused vacancy whose every seat has joined fills it (applyAction 'resume' above), with
+  // no gate, since that does not put it live. The closing date the careers pages read is
+  // roles.application_deadline, which no screen writes (the role editor's "Valid through" is another
+  // column), so a new date is set only in the database. A new date alone adds no seat, and a joiner who
+  // finished may be from an earlier intake (as for the reason below), so the daily run never fills that
+  // vacancy (auto-status.ts).
+  if (live && deadlinePassed) {
+    const noScreen = 'no screen sets the date yet, and it is never moved automatically.';
+    const markFilled = 'pause it and then resume it to mark it filled (resuming a vacancy whose every seat has joined fills it), or close it';
+    attention.push(counts.toFill === 0 && finishedJoiners > 0
+      ? 'The closing date has passed, and every seat is counted as joined, but a joiner who finished may be from an earlier intake, so a person decides whether a seat is free. If none is, ' + markFilled + '. If one is, add the seats and have the date changed in the database: ' + noScreen
+      : counts.toFill === 0
+        ? 'The closing date has passed and every seat has joined; it is not filled on its own while the date has passed. To finish it, ' + markFilled + '. Another intake needs more seats and a new date, set in the database: ' + noScreen
+        : (counts.toFill == null ? 'The closing date has passed' : 'The closing date has passed while seats are still to fill')
+          + ', so the careers pages no longer list it. Close it, or have the date changed or removed in the database: ' + noScreen);
+  }
   if (counts.overbooked) attention.push('More people hold seats than there are seats. Resolve this by hand: no joiner is ever removed automatically.');
   if (live && counts.total == null) attention.push('No approved headcount is recorded.');
   const base = { datePosted: dates.publishedAt ? day(dates.publishedAt) : null, attention };
@@ -314,8 +344,23 @@ export function distribution(state: VacancyState, counts: SeatCounts, dates: { p
     return { ...base, listed: false, accepting: 'none', syndicated: false, validThrough: null, reason: why };
   }
   const validThrough = dates.deadline && !deadlinePassed ? day(dates.deadline) : null;
+  const everySeatHeld = counts.total != null && counts.available === 0;
+  if (everySeatHeld && finishedJoiners > 0) {
+    return { ...base, listed: true, accepting: 'applications', syndicated: true, validThrough, reason: 'Open; every seat is counted as held, but a joiner who finished may be from an earlier intake, so new applications are stored as usual and a person decides whether a seat is free.' };
+  }
   if (counts.fullyReserved) {
     return { ...base, listed: true, accepting: 'waitlist', syndicated: true, validThrough, reason: 'Open; every seat is held by a joiner or a live offer, so new candidates join the waitlist.' };
+  }
+  // Every seat has joined (or more people hold seats than there are) while the vacancy is still open.
+  // No seat is available, so the offer pages offer the waitlist (canReserve() above) and so does Apply
+  // (apply-waitlist.ts); the vacancy is marked filled by a person (pausing and resuming it, as the
+  // attention line above says for a passed date), or by the daily run once its switch is on
+  // (auto-status.ts). Saying "seats available" here would contradict both.
+  if (everySeatHeld) {
+    return { ...base, listed: true, accepting: 'waitlist', syndicated: true, validThrough, reason: 'Open; every seat has joined, so new candidates join the waitlist until the vacancy is marked filled.' };
+  }
+  if (counts.total == null) {
+    return { ...base, listed: true, accepting: 'applications', syndicated: true, validThrough, reason: 'Open; no seats are recorded, so applications are stored as usual and no seat can be reserved.' };
   }
   return { ...base, listed: true, accepting: 'applications', syndicated: true, validThrough, reason: 'Open with seats available.' };
 }

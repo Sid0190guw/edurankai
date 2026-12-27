@@ -39,9 +39,15 @@ In the order it will be done. Each item names what proves it finished.
    whose every approved seat has a joiner is marked filled once a day by `/api/cron/vacancy-lifecycle`,
    behind the switch `recruitmentAutoStatus` (off), with the preview always on at
    `/admin/recruitment/seats?show=auto` and `?dry=1` on the run, and every site switch change audited
-   (proof: `src/lib/recruitment/auto-status.test.ts` and the whole run on an in-memory Postgres). Next,
-   C2b-3: seat counts on careers pages behind `recruitmentPublicSeats`, and the waitlist at Apply. Then
-   C3: acknowledgements and pay sources.
+   (proof: `src/lib/recruitment/auto-status.test.ts` and the whole run on an in-memory Postgres). C2b-3
+   done in this pull request: seat numbers (the total and the available, nothing else) on the job page
+   and the opportunities list, and a waitlist place at Apply when every seat is held, both behind the
+   switch `recruitmentPublicSeats` (off), with the preview always on at
+   `/admin/recruitment/seats?show=public`; the job page no longer shows Positions as a second seat
+   number (proof: `src/lib/recruitment/public-seats.test.ts`, `apply-waitlist.test.ts`, and the list's
+   statements compared with the desks' on an in-memory Postgres). Next, in its own pull request, the
+   re-application that is merged into an old closed one (found in the C2b-3 review; see "Known limits");
+   then C3: acknowledgements and pay sources.
 3. **Recruitment D: adaptive application.** Form composer, in-browser parsing, Resume A and Resume B,
    recruiter comparison, alternative vacancies. Proof: tests and a live application run on a phone.
 4. **HRMS vertical slice.** Store the catalogue, grants and access requests; My Day, Assign work,
@@ -138,6 +144,39 @@ In the order it will be done. Each item names what proves it finished.
   they leave alone (closing date passed, overbooked, or a joiner who finished). The filter
   `?show=auto` lists both, each with its reason. The run needs the vacancy history table (`recruit_vacancy_events`, created by
   **Create module tables**); without it the run writes nothing and says the history is not set up.
+- Whether to switch on seat numbers on the careers pages and the waitlist at Apply
+  (`recruitmentPublicSeats` at `/admin/feature-flags`, one switch for both). First press **Create module
+  tables** (the `recruitment-waitlist` row now also brings the waitlist to its second shape: the actor
+  may be empty and a `source` column is added), or paste `db/recruitment-waitlist-schema.sql` into the
+  SQL editor and check that its last row says true three times. Until then Apply adds no place and tells
+  nobody, and the job page promises none. The seats page shows whether it has worked: with the switch
+  off, its tile reads "Every seat held: Apply would add no place until the waitlist is up to date
+  (switched off)" before (or "... until the waitlist is set up" where the table does not exist yet),
+  and "Every seat held: Apply would add a waitlist place (switched off)" after.
+  Then read the rest of the preview on `/admin/recruitment/seats`: the tile "Would show seats on the
+  careers pages", the filter `?show=public`, and each role's "Careers pages" line say what each job
+  page would show. Many roles carry a seat number
+  nobody reviewed (the catalogue's default is one); once on, such a role shows "One seat", and while
+  that seat is held every new application to it is also given a waitlist place. After switching it on,
+  open a job page and check that it does not say "Could not be counted just now".
+- Whether roles with one or two seats should show seat numbers at all. The careers pages never tell a
+  joined seat from a reserved one, but on a one-seat role the line still changes when its offer is made
+  or ends, when its holder leaves early, and when a joiner finishes (the numbers are then taken off), so
+  anyone who knows who was hired can read those moments from it. Today every role with seats recorded
+  shows them once the switch is on.
+- Whether the hiring clock should skip an application that has a waiting place. Today it can close one
+  (the vacancy desk then shows the place apart, for a person to take off), and Apply now makes such
+  places.
+- Whether an application with a waiting place should count as the candidate's one active application
+  (`src/lib/reapply-eligibility.ts`). Today it does, so a candidate on a waitlist cannot apply for
+  another role until that application is decided or withdrawn.
+- Whether applications made another way should also be given a place when every seat is held: from a
+  form linked to a posting, by staff on `/admin/applications/new`, or through the pay page's waiver, a
+  coupon or a staff approval. Today only step 6 of /apply adds one.
+- Whether a screen should set the closing date the careers pages read (`roles.application_deadline`).
+  No screen writes it today: the role editor's "Valid through" writes another column
+  (`roles.valid_through`), so a passed date can only be changed in the database. The desks now say so
+  (C2b-3). This sits with the owner's call on whether time closes hiring at all (checklist V3).
 - A selective forwarding server for calls above five people, and a transcription engine: each costs money
   to run, so each waits on the owner (Directive XX, AD-4).
 - Optional: a relay for participants on networks that block direct calls (many offices, some campus and
@@ -195,3 +234,48 @@ From filled on its own (C2b-2). None is reachable until the owner switches it on
   the editors writes such a status.
 - Reading the switch also checks that its table exists, once per server instance (as every site switch
   already does).
+
+From seat numbers on the careers pages and the waitlist at Apply (C2b-3). None is reachable until the
+owner switches it on.
+
+- The careers pages are kept by the edge for five minutes and may be served for fifteen more while a
+  new copy is made, so the numbers on them can be that old; each says when it was counted. What Apply
+  does is decided again on the server when the application is submitted. A page can therefore promise
+  a place that Apply does not write: it was kept from before the switch was turned off or a seat came
+  back, or the switch could not be read when the application was submitted (the careers pages then
+  answer the deployment's setting, Apply adds nothing). The candidate is told of a place only when one
+  was written, so the confirmation page then says nothing of one.
+- The decision at Apply and the place it writes are not taken under the offers' lock. An offer issued
+  or ended in the same moment can make that count one out: an application can be given a place for a
+  seat that had just come back, or none for the seat that had just gone. The order on a waitlist is
+  shown, never enforced, and a person decides who is offered a seat.
+- A role any of whose joiners has finished shows no seat numbers and takes no place at Apply, because
+  no cohort boundary is stored (the same reason C2b-2 leaves such a vacancy for a person).
+- Pre-existing, not changed here: three sentences outside this change send a person to the role editor
+  to change a passed closing date (`src/lib/recruitment/specialisation-plan.ts`, two, and
+  `src/lib/recruitment/specialisation-post.ts`, one), but the role editor does not write the date the
+  careers pages read (see the owner question above). No single desk action marks an open vacancy
+  filled: pausing it and then resuming it does, which the desks say only for a vacancy past its
+  closing date (this pull request, whose advice for a passed date names only what a screen offers).
+- Pre-existing, not changed here: when the HR register cannot be read, the desks count the offers
+  alone, as they always have, so their "Apply takes" line can say the waitlist for a role whose joiners
+  could not be seen. Apply and the careers pages call such a count unknown and give no place.
+- Pre-existing, not changed here: when offers and joiners cannot be read at all, the seats page says
+  so in a banner, but each card's own lines are still worded from counts of zero: nobody joined, every
+  seat still to fill, and for a passed closing date the advice for seats still to fill. A fix would
+  pass the read's completeness into `distribution()` and the desks' cards.
+- Pre-existing, not changed here: five checks decide that a table is missing by the words of the error
+  as well as its code (`isMissingRelation` in `src/lib/recruitment/vacancy-register.ts`, `missingTable`
+  in `src/lib/recruitment/store.ts`, `src/lib/recruitment/hiring-deadlines.ts` and
+  `src/lib/feature-flags.ts`, and the readiness check in `src/lib/day-one.ts`). On a write, Postgres
+  names the table in a missing column's error too (`column "x" of relation "y" does not exist`), so such
+  a failure would be told as "not set up" rather than as a failure; nothing is written either way. The
+  waitlist and the seat numbers decide by the code first (this pull request).
+- Pre-existing, found in this pull request's review and not changed here: when an application is made
+  from a fee-exempt intent, `materialiseFromIntent()` in `src/lib/fee-waiver.ts` first looks for an
+  application by the same person for the same role, with no regard to its status, and returns the
+  oldest; the paid path in `src/lib/payment-effects.ts` does the same. A candidate who applies again
+  after a rejection or a withdrawal, once the six-month cooling period has passed, is therefore sent to
+  the old closed application, and the new one is never stored, although the database's own index
+  (`applications_one_live_per_user_role`, `db/reapply-and-dedup.sql`) allows it. Every application
+  through /apply takes the fee-exempt path today. It is the next pull request.
