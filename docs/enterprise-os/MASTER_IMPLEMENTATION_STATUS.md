@@ -60,3 +60,15 @@ sections, 36 partly built and 12 not started; none is finished. Parts exist acro
 their verification pages, HR letters, completion certificates, the governance ledger and the founder
 console. The first slices are the decision registry (AD-6), then the integrity of issued documents.
 Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
+
+## Directive XXIII: employee journey, people care, organisational needs
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27, from the
+repository only): of 55 sections, 43 partly built and 12 not started; none is finished. Parts exist across
+the person event log (`hr_events`), the onboarding journey, leave, the helpdesk, the skill matrix,
+development plans, separation and settlement. Nothing records a person's HR partner, and requisitions,
+procurement requests, helpdesk tickets and development plans each keep their own register, with no shared
+registry of organisational requirements. Two access defects found by the audit are held in the owner's
+private audit register and are fixed, with the owner's approval, before the slices that depend on them
+(L2 and E4). The first slices are the HR partner register (J1) and, after XXII's decision registry, the
+requirement registry (N1). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".
