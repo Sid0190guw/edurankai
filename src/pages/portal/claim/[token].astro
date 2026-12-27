@@ -1,11 +1,12 @@
 ---
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import { db } from '@/lib/db';
-import { inviteTokens, users } from '@/lib/db/schema';
+import { inviteTokens, users, sessions } from '@/lib/db/schema';
 import { hashPassword } from '@/lib/auth/password';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
 import { eq, and, isNull, gt } from 'drizzle-orm';
+import { claimRefusal } from '@/lib/auth/claim-link';
 
 const { token } = Astro.params;
 if (!token) return Astro.redirect('/portal/login');
@@ -18,6 +19,7 @@ const tokenRow = await db.select({
   token: inviteTokens.token,
   userId: inviteTokens.userId,
   applicationId: inviteTokens.applicationId,
+  createdAt: inviteTokens.createdAt,
   expiresAt: inviteTokens.expiresAt,
   usedAt: inviteTokens.usedAt
 }).from(inviteTokens).where(eq(inviteTokens.token, token)).limit(1);
@@ -40,6 +42,20 @@ if (invite && !invalidReason) {
     invalidReason = 'User account not found. Please contact us.';
   } else {
     userRow = u[0];
+    // A claim link sets the password of the account it names, so it is good only for an account made
+    // with it and never signed in to (src/lib/auth/claim-link.ts). This also refuses any link made for an
+    // account that already existed before that page stopped making them.
+    // Whether a session was ever opened for the account: some sign-in paths do not write the last
+    // sign-in time. A failed read refuses the link (claimRefusal() with null), it is never taken as no.
+    let hasSession: boolean | null = null;
+    try {
+      const s = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userRow.id)).limit(1);
+      hasSession = s.length > 0;
+    } catch (e: any) {
+      console.error('[portal/claim] session check failed:', e?.cause?.message || e?.message);
+    }
+    const refusal = claimRefusal(userRow, invite.createdAt, hasSession);
+    if (refusal) invalidReason = refusal;
   }
 }
 

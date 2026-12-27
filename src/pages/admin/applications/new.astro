@@ -30,8 +30,11 @@ function generateToken(): string {
   return randomBytes(32).toString('hex');
 }
 
-function generatePlaceholderPassword(): string {
-  return 'TempBharat' + (randomBytes(2).readUInt16BE() % 9000 + 1000) + '!';
+// A password nobody knows, so the account cannot be signed in to until its owner sets one through the
+// claim link or "Forgot password". It used to be a fixed word and four digits, nine thousand values in
+// all, on an active account.
+function generateUnusablePassword(): string {
+  return randomBytes(32).toString('base64url');
 }
 
 if (Astro.request.method === 'POST') {
@@ -102,14 +105,38 @@ if (Astro.request.method === 'POST') {
             + ' Open it at /admin/applications/' + activeNow.id + '.');
         }
 
-        // Step 1: handle user account
+        // Step 1: handle user account. An account that already exists for the address is linked to the
+        // application, and no claim link is made for it below: a claim link sets the password of the
+        // account it names, so one made for an existing account let whoever typed its address sign in as
+        // its owner (src/lib/auth/claim-link.ts).
         let userId = null;
+        let accountMadeNow = false;
+        // An address on a staff record gets no new account here: the portal matches a staff record to an
+        // account by its address when the record names no account yet, so an account made here, claimed
+        // through the link this page shows to its creator, would open that person's staff workspace.
+        // The person signs in with their own account. A failed check saves nothing.
+        let staffAddress = false;
         if (createAccount) {
+          try {
+            const hit = await db.execute(drizzleSql`
+              SELECT 1 FROM hr_employees
+               WHERE lower(work_email) = ${email} OR lower(personal_email) = ${email} OR lower(email) = ${email}
+               LIMIT 1`);
+            staffAddress = (Array.isArray(hit) ? hit : ((hit as any)?.rows || [])).length > 0;
+          } catch (e: any) {
+            const code = e?.cause?.code || e?.code;
+            if (code !== '42P01') {
+              console.error('[admin/applications/new] staff record check failed:', e?.cause?.message || e?.message);
+              throw new Error('Could not check whether this address is on a staff record, so nothing was saved. Try again in a minute.');
+            }
+          }
+        }
+        if (createAccount && !staffAddress) {
           const existingUser = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
           if (existingUser.length > 0) {
             userId = existingUser[0].id;
           } else {
-            const placeholderPw = generatePlaceholderPassword();
+            const placeholderPw = generateUnusablePassword();
             const passwordHash = await hashPassword(placeholderPw);
             const newUser = await db.insert(users).values({
               email,
@@ -120,6 +147,7 @@ if (Astro.request.method === 'POST') {
               isActive: true
             }).returning({ id: users.id });
             userId = newUser[0].id;
+            accountMadeNow = true;
           }
         }
 
@@ -166,7 +194,7 @@ if (Astro.request.method === 'POST') {
 
         // Step 3: optional invite token
         let inviteUrl = '';
-        if (sendInvite && userId) {
+        if (sendInvite && userId && accountMadeNow) {
           const token = generateToken();
           const expiresAt = new Date();
           expiresAt.setDate(expiresAt.getDate() + 14);
@@ -186,13 +214,16 @@ if (Astro.request.method === 'POST') {
           action: 'application.manual_create',
           entity: 'application',
           entityId: appId,
-          diff: { applicationNumber: appNumber, origin, createAccount, sendInvite },
+          diff: { applicationNumber: appNumber, origin, createAccount, sendInvite, accountExisted: !!userId && !accountMadeNow, staffAddress, inviteMade: !!inviteUrl },
           ipAddress: Astro.clientAddress
         });
 
         createdAppNumber = appNumber;
         createdInviteLink = inviteUrl;
-        okMsg = `Application ${appNumber} created.${createAccount ? ' Applicant account: ' + email : ''}${sendInvite ? ' Invite link generated below.' : ''}`;
+        okMsg = `Application ${appNumber} created.${createAccount ? ' Applicant account: ' + email + '.' : ''}`
+          + (inviteUrl ? ' Invite link generated below.' : '')
+          + (sendInvite && userId && !accountMadeNow ? ' An account with this email already existed, so no invite link was made: the person signs in with that account, or chooses "Forgot password" on the sign-in page.' : '')
+          + (staffAddress ? ' This email is on a staff record, so no account or invite link was made: the person signs in with their own account.' : '');
       }
     }
   } catch (err: any) {
