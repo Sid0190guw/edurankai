@@ -94,3 +94,18 @@ recommendation log stays where recommendations are kept. Nothing new is written 
 The ledger needs one additive change the owner runs (its `agreed_with_system` column must allow a
 decision no recommendation preceded). [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), XXII slices B1
 and B2, has the detail.
+
+## AD-7. An HR partner assignment is information, not access (proposed; the owner confirms)
+
+Directive XXIII asks that every person have an identifiable HR partner, with primary, secondary and
+escalation partners allocated by entity, business, department, domain, team or person. The register
+(`hr_partner_assignments`, XXIII slice J1) records who a person's partner is, from when, and by which
+scope, resolved from the organisation graph so that a department's partner covers its teams unless a team
+has its own. Entity, business and domain become scopes once they are modelled; the graph has none of them
+today. It grants nothing: what an HR person can open stays decided by the authorisation layer
+(AD-1), as it is today for HR desk holders. Making an assignment widen or narrow what its holder can open
+would be an access change, and waits for the owner's decision. The people-care requests, leave routing,
+follow-ups and the exit case manager read the register to know whom to notify. Routing a person's HR
+tickets or onboarding steps to their partner waits for the same decision, because a ticket's assignee can
+read and work it.
+[BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII", has the detail.

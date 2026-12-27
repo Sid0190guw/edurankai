@@ -1,6 +1,7 @@
-# Build plan for Directives XXI and XXII
+# Build plan for Directives XXI, XXII and XXIII
 
-The order the two directives are built in, one pull request per slice. Each slice is finished,
+The order the three directives are built in, one pull request per slice. Directive XXIII, added later
+the same day, has its own section at the end. Each slice is finished,
 reviewed, merged and checked on the live site before the next starts. Where each requirement stands is
 in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); the texts are
 [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md) and
@@ -399,3 +400,301 @@ Each slice is one pull request, testable without a database. Any slice that chan
 13. Decide who holds `horizon.governance.view` for the decision search screen.
 14. Decide retention periods for decision records and the credential registers.
 15. Approve a separate test database for end-to-end runs with several accounts. This involves spending.
+
+## Directive XXIII: build order
+
+Added 2026-12-27, from the repository only. Text:
+[23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md](23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md); where each section
+stands is in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) ("Directive XXIII"). Twenty-seven slices, under
+the same rules as above. Most of what XXIII asks for extends modules that exist (`hr_events`, the onboarding journey,
+leave, the helpdesk, the skill matrix, separation and settlement), and the slices say which. Two foundations come
+first:
+
+- **J1, the HR partner register**, because people care, leave routing, follow-ups and the exit case manager all
+  name a person's HR partner, and nothing records one today.
+- **N1, the requirement registry**, after XXII's B1 and B2, because every requirement and its outcome is recorded
+  into the decision registry.
+
+The combined order: XXI slice 1, then XXII B1 and B2, then J1, then N1, and from there the three lists by their own
+dependencies. Where a slice needs another directive's slice, it says so.
+
+### People: journey, HR partner and care
+
+1. **J1. HR partner register (XXIII-6, 7, part of 8).**
+   - An `hr_partner_assignments` table: primary, secondary and escalation partner by scope, each assignment shared or
+     dedicated and effective-dated.
+   - The scopes are department, team or one person; entity and business once XXI owner decision 10 names them; domain
+     once a slice records domains. Department and team resolve from the organisation graph, so a department's partner
+     covers its teams unless a team has its own. The graph has no entity, business or domain unit today; its
+     `approval_domain` scope is a routing key, not a unit.
+   - The HR desk assigns, and the person sees their partner on their portal. A list shows who has none, and HR sees each
+     partner's workload: the people, open HR tickets and onboarding steps they hold.
+   - The helpdesk and the onboarding journey already route a person's HR tickets and onboarding steps by a per-person
+     approval-owner edge (`helpdesk.hr`, `onboarding`), and nothing writes those edges today. Writing one would make the
+     partner the assignee of that person's HR tickets and the owner of their onboarding steps, able to open and work
+     both. That is an access change, so the register writes no edge until owner decision 1.
+   - If that decision lets it write them, a change of partner also moves the person's open HR tickets and unfinished
+     onboarding steps: a routed ticket keeps its assignee, and `reresolveOwners()` fills only unowned items. A manager's
+     HR referral (`requestHrSupport()`) is routed by its requester, so it is routed to the person's partner instead of
+     the manager's.
+   - Until then the register is information only and changes nothing a person can open.
+2. **J2. The missing events, then journey stages (XXIII-1).** First, emit the nine event types `src/lib/hr-events.ts`
+   defines and nothing writes (applied, interview completed, offer accepted, joined, promoted, transferred, leave
+   approved, review completed, exited), each after the write that owns it, and emit `GoalCreated` where a goal is
+   created (today it fires only when a mobility review concludes). Then a stage register beside `hr_events` with
+   effective dates, and the new event types. J3, J7, R2 and N2 read `hr_events`, so they come after this.
+3. **J3. My Journey (XXIII-2).** `/portal/employee/journey`, self-view only, a timeline over `hr_events` and the
+   owning tables, the reporting line and the HR partner. No ranking or forecast. Behind a switch, off.
+4. **J4. Onboarding by position, with introductions (XXIII-3, 4).** The onboarding packs are already chosen by
+   engagement; this adds the position as a key (with XXI slice 16).
+   - Introductions to the business, the structure and the HR partner, owned by the HR partner. A team introduction in
+     the intern and apprentice packs, which lack one; the contractor and consultant packs keep their point of contact.
+   - Introduction meetings and follow-ups are proposed from the items at intervals HR sets.
+   - A person sends each: the item's owner, or HR when the item has none. Today every step the onboarding owner holds
+     has none, because nothing writes the `onboarding` edge; J1 writes it once owner decision 1 allows.
+5. **J5. Readiness kinds and causes (XXIII-5).**
+   - The nine readiness kinds are recorded on each journey step, because the journey's seven step categories only group
+     the checklist and do not separate them.
+   - Three are read from the records that already hold them: identity verification from the onboarding status
+     (`verified`, set by `setOnboardingStatus()` in `src/lib/hire-completion.ts`), employment activation from the
+     employee record created at hire (`completeHire()`), and team assignment from the person's posting in the
+     organisation graph.
+   - Each outstanding item already names its owner (`/admin/hr/onboarding/journey`, `/portal/employee/onboarding`).
+     This adds a recorded cause (HR, manager, resources, system) on each late or blocked item, never counted against
+     the joiner.
+6. **J6. People care requests (XXIII-9, part of 8).**
+   - New request kinds on the helpdesk (assistance, workload, mentorship, training, conflict resolution, transfer,
+     career guidance, accommodation, suggestion, exit assistance). Each carries its HR owner, its recorded outcome and
+     a response deadline (helpdesk tickets have none today).
+   - A grievance, or a request the person marks confidential, is a record of its own, not an `hr` ticket. It has its
+     own table and is routed to the HR partner's escalation, never to a person named in the request. Every opening of
+     it is checked for purpose and logged.
+   - This is needed because any holder of `helpdesk.manage` can open every helpdesk ticket, and ticket reads are not
+     logged. Who may read it is owner decision 2.
+   - No sensitive detail required.
+7. **J7. HR follow-ups (XXIII-10, part of 8).**
+   - Follow-up suggestions go to the HR partner from the records that own each moment: the HR desk due list,
+     reporting-line changes in the organisation graph, contract end dates and open helpdesk requests. They come from
+     `hr_events` too, once J2 emits joined, promoted, transferred and exited.
+   - Each says which record prompted it, has an owner and a deadline, and is closed by a person with its outcome
+     recorded.
+   - Nothing reads sentiment, camera, presence or activity.
+
+### Leave
+
+8. **L1. Leave policies (XXIII-11).** Leave types and allowances are stored and set per classification and contract,
+   and per entity once XXI owner decision 10 names the entities, instead of constants in `src/lib/hr-leave.ts`.
+   Statutory entitlements are a floor. Adds emergency, examination and research leave.
+9. **L2. Routing and states (XXIII-12, 13).** Before this slice, an access defect found by the audit, held in the owner's
+   private audit register, is fixed with the owner's approval.
+   - An emergency request kind, which needs no notice.
+   - The HR partner as a notified participant (after J1), with a fallback when they are away.
+   - Rerouting when the lead is on leave and has named no stand-in; nothing reads the approver's own leave today.
+   - Leave on `/portal/approvals` and in `decideLeave()` admits whoever the pending leave step is routed to: the routed
+     approver, an escalated or rerouted approver, or their stand-in. `decideStep()` already does this through
+     `mayAct()`. Today both admit only `leave.approve` holders and the reporting manager on the employee record, and
+     `/portal/approvals` leaves leave workflow steps out.
+   - A request that cannot be routed is announced to every `leave.approve` holder, in place of the fixed list of
+     accounts it goes to today.
+   - Each step is written with a due time (`due_at`), but every step of a request gets the same one, counted from
+     filing (48 hours for leave), and moving to the next step does not reset it. This slice gives each step its own
+     deadline from when it becomes current, shows it to the person and the approver, and gives an escalated step one
+     too. A step is escalated once its deadline passes (`stepsAwaitingEscalation()` has no caller yet).
+   - A required reason on every rejection, and the approver's rationale kept when `settleLeaveFromWorkflow()` settles
+     the leave row.
+   - The missing states: draft, acknowledged, clarification, partial approval, emergency pending regularisation and
+     corrected. The policy that applied is recorded on each request once L1 stores policies.
+10. **L3. Continuity and attendance (XXIII-14, 15).** Extends manager intelligence's `capacity.leave_against_deadlines`
+    signal and its `rec.arrange_cover` recommendation rather than starting a new list.
+    - It names the tasks, meetings, approvals and handover a leave touches, with suggested cover.
+    - It is worked out when leave is requested or approved, not only when the lead opens `/portal/manager/[employeeId]`.
+    - It is advisory: leave is never refused for lack of cover.
+    - Before any attendance warning, the full list is checked, the credit ledger included. The ledger counts a day off
+      as authorised only when an approved request covers it, and it feeds the 'Unauthorised leave' completion check.
+    - No attendance rule suspends access today. `pauseProfile()` and `pauseFor()` in `src/lib/attendance-lapse.ts`
+      record and read a pause, but nothing calls either. Whatever first enforces a pause (Directive XVIII's suspension)
+      leaves leave, HR help and appeals open.
+
+### Organisational needs
+
+11. **N1. The requirement registry (XXIII-16, 17, 19, 20, 21, 47).** After B1 and B2: one `org_requirements` table for
+    every category.
+    - The registers that exist (requisitions, procurement requests, asset requests, helpdesk tickets, development
+      plans) link to it, so one need is never recorded twice.
+    - The affected unit is a unit in the organisation graph, never free text. The graph holds positions, teams,
+      projects, departments and the whole organisation, but no business, legal entity, domain or subdomain. Entities
+      and businesses are added once XXI owner decision 10 names them. This slice adds domains and subdomains, or names
+      the slice that does, before a requirement can name them.
+    - Its origin, the registry's fields and the fourteen states.
+    - An accountable owner and next review date on every active requirement.
+    - The outcome is written when it happens, and a requirement closes only with a recorded outcome. The field meant
+      for this on requisitions, `opened_role_id`, is never written today.
+    - Routing by category, through the workflow engine where a domain exists and from the organisation graph
+      everywhere:
+      - Resource requirements reuse the `procurement` domain and the `helpdesk` domain, which carries asset requests
+        only.
+      - Assistance requirements reuse the helpdesk desks, which route outside the workflow engine. `resolveDeskRoute()`
+        in `src/lib/helpdesk.ts` assigns the ticket to the desk's approval owner and does not walk the reporting line.
+      - Workforce requirements need a route of their own. Requisitions use fixed stages recorded outside the workflow
+        engine, and the `recruitment` domain carries only referral rewards.
+    - Every decision is recorded into the decision registry.
+12. **N2. Signals and priority (XXIII-18, 49, 50).** After J2, because most of the `hr_events` types it reads are not
+    written yet.
+    - Explainable detectors on `hr_events`, `contractsDueForRenewal()`, the vacancy register and the existing signal
+      modules propose requirements, each with its evidence.
+    - They never act on a threshold alone. Rules come first, and models only later.
+    - They reuse `src/lib/horizon/signal-contract.ts` (admission, duplicate key, cooldown), with a subject kind for an
+      organisational unit; `SUBJECT_KINDS` allows only an employee or an applicant today.
+    - A daily reconciliation of its own, not `/api/cron/horizon-signals`, which would start raising signals about
+      people.
+    - Configurable priority in which legal, safety and welfare are never ranked below money.
+13. **N3. Structure facts (XXIII-22).** Span, workload and approval delay per unit for the needs engine, with no fixed
+    span rule.
+    - Approval delay builds on `pendingStepCountsByApprover()` in `src/lib/workflow.ts`, which has no caller yet and
+      leaves leave out.
+    - Workload builds on the manager-intelligence load comparison and the mentor counts in `cohortOverview()`.
+14. **N4. Position proposals (XXIII-23, 24, 25).** After N1.
+    - A position is proposed from the lead and manager workspaces. It is recorded in N1's registry as a requirement of
+      the `position` category, with its justification and alternatives.
+    - On approval, the position is created in the organisation graph, with the fields `createPosition()` cannot set
+      today (responsibilities, authority, competency requirements, compensation, relevance), and XXI's requisition
+      starts.
+    - On a leadership requirement, internal candidates come first (after XXII B11 and B12), and an internal appointment
+      reuses `assignEmployee()`. When nobody is ready, a development requirement is recorded in N1's registry
+      (training, mentorship, a supervised trial, an examination or external recruitment).
+    - Never an automatic promotion.
+    - Positions can also be created directly on `/admin/org/structure`; owner decision 4 says whether that stays.
+15. **N5. Founder needs centre and executive recommendations (XXIII-46, 48).** After N1 and XXII B15.
+    - Reuses the panel builders in `src/lib/analytics-domains.ts`, so the needs centre and the executive roll-up cannot
+      disagree.
+    - Adds the choice of view the section asks for (enterprise, business, department, domain, subdomain, team), over the
+      units N1 records.
+    - Executive recommendations cover expansion, leadership positions, redistribution, HR capacity, training,
+      recognition, resources, restructuring, succession, process, employee experience and financial sustainability.
+    - Each carries its evidence, alternatives, expected benefit, estimated cost, risks and uncertainty, is kept as an
+      advisory record, and is carried out only by a person.
+    - They need a store of their own: `storeRecommendation()` in `src/lib/ai-boundary.ts` takes only the six decisions
+      about one person.
+
+### Development
+
+16. **D1. Competency states (XXIII-26).** The evidence states (demonstrated, assessed, certified) are recorded in the
+    evidence graph (`capability_claims`) through its existing writers. The skill matrix stays the level of record, with
+    the evidence level shown beside it and never as a second level. A self claim is never shown as verified. Adds a
+    reassessment date, an under-development state and a screen where a manager or trainer records an assessment.
+17. **D2. Skill gaps (XXIII-27).** A record of each person's planned responsibilities, since none exists, and gaps
+    against the position and those responsibilities. The cause is asked of the lead, by extending `classifyFailure()`
+    with a training option, never inferred.
+18. **D3. Development plans (XXIII-28).** Plans the person sees and agrees, with mentor, duration, assessment and review
+    date, over `hri_development_plans`. It also covers the manager's development actions (`mti_development_actions`),
+    which no employee page shows either, and adds forms to move a plan item and to close a plan. No paid course is ever
+    a condition.
+19. **D4. Learning desk and effectiveness (XXIII-29, 30).** Extends the learning desk on
+    `/admin/hr/performance/learning` for HR and trainers over D1 to D3, rather than adding a new page. Effectiveness is
+    measured from assessed competency before and after the training, never from hours or completion alone. The skill
+    matrix keeps one row per person and skill and overwrites the level in place, so D4 records the level before the
+    training for the comparison.
+
+### Recognition
+
+20. **R1. Recognition recommendations (XXIII-31, 32, 33).**
+    - Extends manager intelligence (`strengthSignals()`, `rec.record_strength`) and the completion engine's LOR prompt
+      rather than building a second engine.
+    - A scheduled pass, so suggestions do not wait for somebody to open `/portal/manager/[employeeId]`.
+    - Suggestions from verified records are explainable (their inputs, method and confidence, as `strengthSignals()`
+      gives today). They go to the reporting authority and are decided by a person; nothing is issued automatically.
+    - Reuses the `promotion` domain, and the `bonus` domain only if owner decision 6 allows it. Either way,
+      `requestBonus()` refuses an unpaid intern, which it does not check today. Adds routing only for the other kinds.
+    - Each review step gets its own deadline, counted from when it becomes current. Today every step's `due_at` is
+      written at filing, and a step added by `escalateStep()` gets none.
+    - Adds a deferral decision, which `decideStep()` does not accept today (it takes approved or rejected).
+    - Adds one list of unresolved and overdue recommendations that a person can escalate (`escalateStep()`, which no
+      promotion or bonus page offers today). The list is built on `stepsAwaitingEscalation()` and keeps a
+      recommendation after it has been escalated. It also holds the LORs the completion engine asked for that nobody
+      wrote, because that prompt is a push sent once and not a workflow step.
+21. **R2. Milestones (XXIII-34).** After J2 emits `EmployeeJoined` and `EmployeePromoted`. Milestones come from
+    `hr_events`, with the person's own public or private choice, extending `feed_celebration_optin` rather than adding a
+    second preference. Nothing is public until the person chooses it, as with the feed today.
+
+### Exit
+
+22. **E1. Exit case and categories (XXIII-35, 36).**
+    - One list of exit categories, reconciling `SEP_KINDS` in `src/lib/hr-separation.ts` with `exit_type` on
+      `/admin/hr/employees/[id]`. It adds only mutual separation, because retirement exists and transfers have their own
+      workflow.
+    - An exit case manager (the HR partner by default).
+    - The person's own exit page, with its timeline.
+    - No departure is read as a reputation event.
+23. **E2. Voluntary feedback and communication (XXIII-37, 38).**
+    - Feedback the person gives or declines, read only by whom they choose, with that choice enforced and every read
+      logged. This covers the answers already stored in `hr_exit_interview_responses` as well as new ones.
+    - Removes the 'no-exit-interview' blocker in `exitReadiness()`, so a declined interview cannot stop an exit
+      closing, and brings `/policy/recruitment` in line with what is built.
+    - Farewell and appreciation drafts that a named person edits and sends.
+    - The fixed `DEFAULT_CERTIFICATE_NOTE` is replaced. `issueCompletionCertificate()` sends it with every certificate
+      it issues (the daily engine and `/admin/hr/completions`). It becomes plain facts when the engine issues the
+      certificate, and the issuer's own words when a person does.
+    - The copy of the same wording that `/admin/certificates` pre-fills (`DEFAULT_NOTE`) goes too.
+    - Nothing is sent as if a person had written it. Today that note closes with the engine signatory's name
+      (`ENGINE_SIGNATORY`), whoever issued the certificate. Which signatory the certificate itself names is XXII owner
+      decision 4.
+24. **E3. Retention and handover (XXIII-39, 40).**
+    - A retention proposal only when asked for, built on `initiateMobilityReview()` and the `transfer` workflow.
+      Settlement and documents never wait on a retention proposal, or on the answer to one.
+    - A way to withdraw an exit on `/admin/hr/separation` when the person stays; only the employee record has 'Cancel
+      exit' today.
+    - A handover list of tasks, approvals, records and access, built from the existing per-person reads
+      (`listMyTasks()`, `pendingForApprover()`, `employeeAssets()`), with XXI slice 24. Each item has a receiving
+      person.
+    - The same list runs on every path that closes a record: the separation console, 'Mark as relieved' on
+      `/admin/hr/employees/[id]`, and the record close on `/admin/hr/completions` (`closeConcludedRecord()`).
+25. **E4. Settlement status and alumni (XXIII-41, 42).** Before this slice, an access defect found by the audit, held in
+    the owner's private audit register, is fixed with the owner's approval.
+    - Settlement status and deadline on the exit page.
+    - Documents are never held back, whatever the handover or feedback state. Owner decision 8 settles the
+      asset-clearance hold in `finaliseSettlement()`, and which of the two handoff paths remains.
+    - A restricted page for former staff (documents, verification, settlement record, correction requests, HR contact,
+      optional alumni). Every operational role ends when the record closes, and the login is kept with that restricted
+      scope. That means changing 'Mark as relieved', which deactivates the login today.
+    - The alumni promises on `/policy/recruitment` and `/policy/work-culture` are brought in line with what is built.
+
+### Analytics and accountability
+
+26. **A1. Journey measures and learning from departures (XXIII-43, 44).** Extends `src/lib/analytics-domains.ts`, which
+    already counts part of the list with basis lines, `MIN_GROUP` suppression and an executive roll-up built from the
+    same panel builders.
+    - Recurring issues from consented exit feedback are proposed as improvement requirements (N1). The source is
+      `hr_exit_interview_responses`, after E2, since today's answers are typed in by HR.
+    - They are counted across departures, suppressed below `MIN_GROUP`, and never quote one person's answers.
+    - A motive is never inferred.
+27. **A2. People care accountability (XXIII-45).** Outcomes per authority from the records above, never counting a
+    person's leave or resignation against anyone.
+
+### Rows kept by every slice
+
+- XXIII-51 (APIs) joins XXI slice 28 and XXII B19.
+- XXIII-52 (privacy) is kept by every slice.
+- XXIII-53 (end-to-end runs) joins XXI slice 29 and XXII B20.
+- XXIII-47 (traceability): every XXIII slice records into the decision registry once XXII B1 and B2 exist, not only N1.
+- XXIII-0 and XXIII-54: every slice updates the trackers, and nothing is claimed as done without a live check.
+
+## Directive XXIII: owner decisions needed
+
+1. **HR partner access.** Whether an HR partner assignment ever changes what that HR person can open. This includes
+   whether the register may write the `helpdesk.hr` and `onboarding` routing edges, which would make the partner the
+   assignee of the person's HR tickets and the owner of their onboarding steps. Until then an assignment is information
+   only. This is an access change.
+2. **Confidential requests.** Who may read confidential people-care requests and grievances, and who reads one when the
+   HR partner is named in it. This is an access change.
+3. **Leave policy.** For each entity and classification: the leave types, allowances and notice, and the statutory floor
+   for each jurisdiction.
+4. **New positions.** Who approves a new position, and above which cost it needs finance or the founder. Also whether
+   positions may still be created directly on `/admin/org/structure` without that approval.
+5. **Exit feedback.** Who reads exit feedback, and how long it is kept.
+6. **Recognition.** Who approves each kind of recognition, and whether recognition may propose a bonus through the
+   existing `bonus` workflow. Never for an unpaid intern: the bonus request does not check for an intern today, so R1
+   adds that check whatever the answer.
+7. **Test database.** The separate test database for end-to-end runs (item 15 of XXII above).
+8. **Settlement handoff.** Whether a settlement handoff keeps waiting on asset clearance (`finaliseSettlement()` holds it
+   today), against XXIII's rule that nothing is held back as leverage. Also which of the two handoff paths remains: the
+   settlement page and the separation console's 'Record handoff' check different things.

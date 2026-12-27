@@ -23,8 +23,9 @@ open defects, the deployment state and the next action.
 | XX | Meet, Calendar, Forms, and completing everything before it | [20_MEET_CALENDAR_FORMS.md](20_MEET_CALENDAR_FORMS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
 | XXI | Workforce demand, intake from every source, HR-controlled onboarding, the visual assignment desk and team deployment | [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
 | XXII | Professional credentials, leadership recommendations, the universal decision log and founder governance | [22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md](22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). The order XXI and XXII are built in: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) |
+| XXIII | The employee journey, an HR partner for every person, people care, leave, the organisational needs engine, development, recognition and a respectful exit | [23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md](23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); its order is in the same build plan |
 
-All twenty-two are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
+All twenty-three are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
 notification system. Nothing is rebuilt beside something that exists.
 
 ## Rules every change follows
