@@ -471,9 +471,17 @@ export async function applyRetention(actor: GovernanceActor, opts: { dryRun?: bo
       } else {
         const sets = target.identityColumns
           .map((c) => (c === 'subject_id' ? "subject_id = 'anonymised'" : `${c} = NULL`)).join(', ');
-        const r = rows(await db.execute(sql.raw(
+        const statement = sql.raw(
           `UPDATE ${target.table} SET ${sets} WHERE ${target.dateColumn} < ${lit(cutoff)}::timestamptz`
-          + ` AND subject_id <> 'anonymised' RETURNING id`)));
+          + ` AND subject_id <> 'anonymised' RETURNING id`);
+        // hgov_decision_log refuses every UPDATE (the trigger in ./schema.ts) except this one: writing
+        // 'anonymised' over subject_id and nothing else, inside a transaction that set hgov.anonymise.
+        // Transaction-local, so the next request on this pooled connection never inherits it. Set for
+        // every table this layer owns; on a table with no such trigger it does nothing.
+        const r = await db.transaction(async (tx: any) => {
+          await tx.execute(sql`SELECT set_config('hgov.anonymise', 'on', true)`);
+          return rows(await tx.execute(statement));
+        });
         report.push({ recordClass: p.recordClass, action: 'anonymise', affected: r.length, note: 'Identity severed; the row was kept.' });
       }
     } catch (e: any) {

@@ -233,10 +233,22 @@ Each slice is one pull request, testable without a database. Any slice that chan
      - Chain hashing through `contentHash()` and `chainHash()` in `src/lib/mailgov/audit-chain.ts`.
      - A setup module plus `db/decision-registry.sql` and its rollback script.
    - Extends: `ledger.ts`, the governance schema, `src/lib/bootstrap-modules.ts`.
-   - Off switch: nothing writes until `decisions.registry` is switched on.
+   - Off switch: nothing writes until `decisionsRegistry` is switched on.
    - Tests: the pure rules (every transition and refusal; chain verification against a tampered row); the writer against a
      database fake that records every statement (as `offer-actions.test.ts` does); a check that the SQL file and the DDL agree
      (`schema-sync.test.ts` pattern).
+   - **Built (this pull request).** Where it differs from the lines above:
+     - The switch is named `decisionsRegistry`, as every key in the catalogue is written. Its row in
+       `src/lib/feature-flags.ts` is added by the first slice that calls the writer (B2 or B3), because a row there is a promise
+       that something asks for it. Until then the writer refuses every call, and nothing calls it.
+     - Each row's own hash is `decisionContentHash()` in `registry-rule.ts`, over a fixed list of the row's fields, because
+       `contentHash()` in `audit-chain.ts` is shaped for mail events. `chainHash()` and `verifyChain()` are reused as they are.
+     - Triggers refuse TRUNCATE as well as UPDATE and DELETE. The one exception is retention, which may write `anonymised`
+       over `subject_id` and nothing else, inside a transaction that set `hgov.anonymise`.
+     - Also added: `verifyDecisionRegistry()` (every link from the genesis, every row's hash recomputed), `decisionHistory()`
+       and `decisionRegistryInstalled()`.
+     - Older readers (`decisionsFor()`, `agreementRate()`, `auditAnswer()`) tell registry rows apart, so nothing they show changes.
+     - No screen. B3 brings the first writes and B15 the founder's view of the chain.
 2. **B2. One writer for human decisions.** Covers XXII-20, 25 and 28.
    - Adds: `ai-boundary.ts` guards write spine rows, and `ai_recommendations` is referenced by id.
    - Extends: `src/lib/ai-boundary.ts`.

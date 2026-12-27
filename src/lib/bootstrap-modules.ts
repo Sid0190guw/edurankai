@@ -141,6 +141,11 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // so /admin/setup listed them as "this button cannot make them" and the only way to create them was
   // a hand-run psql. db/horizon-governance-schema.sql is the same DDL and still works by hand.
   { name: 'horizon-governance', run: async () => (await import('@/lib/horizon/governance/schema')).ensureGovernanceSchema() },
+  // THE DECISION REGISTRY (Directive XXII, slice B1): columns, unique indexes and an append-only
+  // trigger added to hgov_decision_log, which the entry above creates, so it runs after it. Additive:
+  // no row is rewritten, and the one relaxed rule is agreed_with_system becoming optional.
+  // Also db/decision-registry.sql for a hand run, and db/decision-registry-rollback.sql to undo it.
+  { name: 'decision-registry', run: async () => (await import('@/lib/horizon/governance/schema')).ensureDecisionRegistrySchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses

@@ -95,6 +95,10 @@ The ledger needs one additive change the owner runs (its `agreed_with_system` co
 decision no recommendation preceded). [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), XXII slices B1
 and B2, has the detail.
 
+Slice B1 is built on this decision. It changes nothing anybody sees: the writer is switched off and
+nothing calls it until B2 or B3. If the owner decides otherwise, `db/decision-registry-rollback.sql`
+removes it while no decision has been recorded.
+
 ## AD-7. An HR partner assignment is information, not access (proposed; the owner confirms)
 
 Directive XXIII asks that every person have an identifiable HR partner, with primary, secondary and
