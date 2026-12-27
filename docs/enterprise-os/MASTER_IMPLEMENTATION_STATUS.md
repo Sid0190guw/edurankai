@@ -59,6 +59,12 @@ Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audi
 sections, 36 partly built and 12 not started; none is finished. Parts exist across certificates and
 their verification pages, HR letters, completion certificates, the governance ledger and the founder
 console. The first slices are the decision registry (AD-6), then the integrity of issued documents.
+The registry's spine (B1) is built in this pull request. It holds the 42 categories and the 18-state
+lifecycle as rules, a writer that only appends, one hash chain with a check from its first row, and
+triggers that refuse UPDATE, DELETE and TRUNCATE. It is switched off and nothing calls it yet, so no
+section moves: B2 and B3 bring the first writes. Its tables need **Create module tables** on
+`/admin/setup`, or `db/decision-registry.sql`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+("The decision registry's spine").
 Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
 
 ## Directive XXIII: employee journey, people care, organisational needs

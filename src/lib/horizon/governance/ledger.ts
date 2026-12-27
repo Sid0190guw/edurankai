@@ -867,25 +867,33 @@ export async function recordDecisionEvent(
           RETURNING id, chain_seq, chain_hash`))[0];
         if (!r?.id) { lastError = 'The insert returned no row.'; continue; }
 
-        // 9. The action log row carries the same correlation id (XXII-25). A failure is reported
-        //    beside the result, never swallowed: the decision itself is recorded and stays.
-        const { logAudit } = await import('@/lib/audit');
-        const audit = await logAudit({
-          userId: decidedBy, action: 'decision.' + content.state, entity: 'hgov_decision_log', entityId: content.id,
-          diff: {
-            decisionKey, step: content.step, category: content.category, fromState: content.fromState,
-            state: content.state, correlationId: content.correlationId, recordRef: content.recordRef,
-            actedVia: content.actedVia,
-          },
-          ipAddress: content.ipAddress || undefined,
-        });
+        // 9. The action log row carries the same correlation id (XXII-25), and names whoever's request
+        //    wrote the row, as recordHumanDecision() does; the decider is in its diff. A failure is
+        //    reported beside the result, never swallowed, and never read as the decision failing: the
+        //    decision is recorded by now and stays.
+        let audit: { ok?: boolean; error?: string } | null = null;
+        try {
+          const { logAudit } = await import('@/lib/audit');
+          audit = await logAudit({
+            userId: input.actor?.id || decidedBy, action: 'decision.' + content.state, entity: 'hgov_decision_log',
+            entityId: content.id,
+            diff: {
+              decisionKey, step: content.step, category: content.category, fromState: content.fromState,
+              state: content.state, correlationId: content.correlationId, recordRef: content.recordRef,
+              actedVia: content.actedVia, decidedBy,
+            },
+            ipAddress: content.ipAddress || undefined,
+          });
+        } catch (e: any) {
+          audit = { ok: false, error: reason(e) };
+        }
         return {
           ok: true,
           data: {
             id: String(r.id), decisionKey, step: content.step, chainSeq: Number(r.chain_seq),
             chainHash: String(r.chain_hash), correlationId: content.correlationId,
             auditRecorded: audit?.ok === true,
-            ...(audit?.ok === true ? {} : { auditError: String((audit as any)?.error || 'the audit row was not written') }),
+            ...(audit?.ok === true ? {} : { auditError: String(audit?.error || 'the audit row was not written') }),
           },
         };
       } catch (e: any) {
@@ -920,6 +928,8 @@ export async function decisionHistory(decisionKey: string): Promise<{ readable: 
 
 /** How many chained rows one verification reads before it says it stopped short. */
 export const VERIFY_CEILING = 20000;
+/** Rows read per round trip, so a long chain is checked without holding all of it in memory. */
+export const VERIFY_PAGE = 1000;
 
 export type RegistryCheck =
   | {
@@ -937,9 +947,9 @@ export type RegistryCheck =
 /**
  * Check the whole chain from its first row (XXII-29, "independent audit verification").
  *
- * From the first row ever written, against GENESIS_HASH, which is the only strong form. A chain
- * longer than VERIFY_CEILING is checked up to it and the answer says so; the rows after it are not
- * called intact.
+ * From the first row ever written, against GENESIS_HASH, which is the only strong form, read
+ * VERIFY_PAGE rows at a time. A chain longer than VERIFY_CEILING is checked up to it and the answer
+ * says so; the rows after it are not called intact.
  */
 export async function verifyDecisionRegistry(): Promise<RegistryCheck> {
   try {
@@ -947,19 +957,58 @@ export async function verifyDecisionRegistry(): Promise<RegistryCheck> {
     const db = await database();
     const sql = await sqlTag();
     const cols = registrySelect(sql);
-    const r = rows(await db.execute(sql`
-      SELECT ${cols} FROM hgov_decision_log WHERE chain_seq IS NOT NULL
-       ORDER BY chain_seq ASC LIMIT ${VERIFY_CEILING + 1}`));
     const counts = rows(await db.execute(sql`
       SELECT COUNT(*) FILTER (WHERE decision_key IS NOT NULL AND chain_seq IS NULL)::int AS unchained,
              COUNT(*) FILTER (WHERE decision_key IS NULL)::int AS older
         FROM hgov_decision_log`))[0] || {};
-    const stoppedShort = r.length > VERIFY_CEILING;
-    const verdict = verifyDecisionRows(r.slice(0, VERIFY_CEILING).map(storedDecisionRow), GENESIS_HASH);
-    return {
-      readable: true, verdict, stoppedShort,
-      unchained: Number(counts.unchained || 0), olderRows: Number(counts.older || 0),
+    const unchained = Number(counts.unchained || 0);
+    const olderRows = Number(counts.older || 0);
+
+    // Page by page, each page linked to the last hash of the one before, so the check is the same
+    // as one over every row: a row removed at a page boundary breaks that link.
+    const total: RegistryVerdict = {
+      ok: true, checked: 0, brokenAtSeq: null, reason: null, gaps: [], headHash: null,
+      contentChecked: 0, anonymised: 0, contentMismatchAtSeq: null,
     };
+    let after = 0;
+    let prevHash = GENESIS_HASH;
+    let prevSeq: number | null = null;
+    let stoppedShort = false;
+    for (;;) {
+      if (total.checked >= VERIFY_CEILING) {
+        const more = rows(await db.execute(sql`
+          SELECT 1 AS more FROM hgov_decision_log WHERE chain_seq > ${after}::bigint LIMIT 1`));
+        stoppedShort = more.length > 0;
+        break;
+      }
+      const take = Math.min(VERIFY_PAGE, VERIFY_CEILING - total.checked);
+      const page = rows(await db.execute(sql`
+        SELECT ${cols} FROM hgov_decision_log WHERE chain_seq > ${after}::bigint
+         ORDER BY chain_seq ASC LIMIT ${take}`)).map(storedDecisionRow);
+      if (page.length === 0) break;
+      if (prevSeq !== null && page[0].chainSeq > prevSeq + 1) total.gaps.push({ afterSeq: prevSeq, beforeSeq: page[0].chainSeq });
+      const v = verifyDecisionRows(page, prevHash);
+      total.gaps.push(...v.gaps);
+      total.contentChecked += v.contentChecked;
+      total.anonymised += v.anonymised;
+      if (!v.ok) {
+        return {
+          readable: true, stoppedShort: false, unchained, olderRows,
+          verdict: {
+            ...v, checked: total.checked + v.checked, gaps: total.gaps,
+            contentChecked: total.contentChecked, anonymised: total.anonymised,
+          },
+        };
+      }
+      total.checked += v.checked;
+      total.headHash = v.headHash;
+      const last = page[page.length - 1];
+      prevHash = last.chainHash;
+      prevSeq = last.chainSeq;
+      after = last.chainSeq;
+      if (page.length < take) break;
+    }
+    return { readable: true, verdict: total, stoppedShort, unchained, olderRows };
   } catch (e: any) {
     return { readable: false, reason: missingColumn(e) ? 'The decision registry is not set up on this database yet.' : reason(e) };
   }

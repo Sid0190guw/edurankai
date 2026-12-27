@@ -162,11 +162,24 @@ Last updated: 2026-12-27.
   is left, and one older fault the review found, are in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known
   limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("One form, one application"). Merged as #90
   and checked live.
-- Directive XXIII saved and traced (this pull request): the text, a row per section in
+- Directive XXIII saved and traced: the text, a row per section in
   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (43 partly built, 12 not started), 27 slices
   and 8 owner decisions in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), and AD-7 (an HR partner
   assignment is information, not access). Two access defects found while tracing are in the owner's
-  private audit register and wait for the owner's approval.
+  private audit register and wait for the owner's approval. Merged as #91 and checked live.
+- The decision registry's spine, XXII slice B1 (this pull request): `hgov_decision_log` becomes one
+  append-only record of every decision, a row per event under one decision key. The rules are pure, in
+  `src/lib/decisions/registry-rule.ts`: 18 states and their moves, the 42 categories and what each needs,
+  the authority a row claims and when automation may not settle a decision, and the reason and override
+  rules. The writer, `recordDecisionEvent()` in `src/lib/horizon/governance/ledger.ts`, reads the chain's
+  tail inside its insert, and three unique indexes turn a race into a retry against the row that won.
+  Triggers refuse UPDATE, DELETE and TRUNCATE, except retention writing `anonymised` over the subject.
+  `verifyDecisionRegistry()` checks every link and every row's hash from the first row. It is switched
+  off (`decisionsRegistry`), the switch is not in the catalogue, and nothing calls the writer: B2 or B3
+  adds both. The owner presses **Create module tables** (the `decision-registry` module), or pastes
+  `db/decision-registry.sql`; the undo is `db/decision-registry-rollback.sql`. What it leaves is in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+  ("The decision registry's spine").
 
 ## How to resume
 
@@ -175,9 +188,9 @@ Last updated: 2026-12-27.
    Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment), XXII
    (credentials, leadership recommendations, the decision log, founder governance) and XXIII (employee
    journey, people care, organisational needs) are saved in this folder and traced section by section in
-   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done.
-   Next XXII's decision registry (slices B1 and B2, AD-6: the owner confirms the decision and runs its
-   schema), then XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
+   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
+   and so is the decision registry's spine (B1). Next B2, one writer for human decisions, which adds the
+   registry's switch (AD-6: the owner confirms the decision and runs its schema), then XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
    acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

@@ -74,8 +74,9 @@ In the order it will be done. Each item names what proves it finished.
    for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** Intake
-   integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. Next the
-   decision registry (AD-6), then XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
+   integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. The
+   decision registry's spine (B1, AD-6) is built in this pull request and switched off, with nothing
+   calling it yet. Next B2, then XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
    and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
    part of the plan.
 
@@ -103,6 +104,19 @@ In the order it will be done. Each item names what proves it finished.
 - Super-admin scope, payroll dual control, and where the signing key is kept.
 - Pressing **Create module tables** at `/admin/setup` (it now also creates the recruitment desk's two
   tables), or running `db/recruitment-schema.sql`.
+- For the decision registry (B1): pressing **Create module tables** again, which now also brings
+  `hgov_decision_log` up to the registry (the `decision-registry` module), or pasting
+  `db/decision-registry.sql` into the Supabase SQL editor. It adds 25 empty columns, seven indexes and
+  the triggers that refuse UPDATE, DELETE and TRUNCATE, and lets `agreed_with_system` be empty; no
+  existing row changes. Nothing is written to the registry until B2 or B3 adds its switch. To check it
+  afterwards, counts only: `SELECT COUNT(*) FILTER (WHERE decision_key IS NULL) AS older,
+  COUNT(*) FILTER (WHERE decision_key IS NOT NULL) AS registry FROM hgov_decision_log;` and
+  `SELECT tgname FROM pg_trigger WHERE tgrelid = 'hgov_decision_log'::regclass AND NOT tgisinternal;`
+  (two rows, `hgov_decision_log_no_change` and `hgov_decision_log_no_truncate`). The undo is
+  `db/decision-registry-rollback.sql`, which does nothing until its `confirm` line is changed and refuses
+  once any decision is recorded.
+- Confirming AD-6 (the registry is built on `hgov_decision_log`). B1 is built on it and changes nothing
+  anybody sees; choosing otherwise is the rollback above while the registry is still empty.
 - Whether to switch on the publication gate (`recruitmentPublicationGate` at `/admin/feature-flags`).
   On, every role without recorded confirmations can no longer be published, resumed or reopened.
 - Whether to switch on the seat gate (`recruitmentSeatGate` at `/admin/feature-flags`). On, an offer is
@@ -275,6 +289,29 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the decision registry's spine (B1). None of them affects anything live, since nothing writes yet.
+
+- The categories are set in code. A decision outside them is recorded as `other` with its own label on
+  the row; there is no screen to add a category.
+- An override must name what it overrides, say why and give a review date. Evidence and the expected
+  consequences are optional on it.
+- A row retention has anonymised still links into the chain, but its own hash can no longer be
+  recomputed, because the subject was part of what was hashed. The check counts such rows rather than
+  calling them tampered, so a field changed on one of them would not be noticed.
+- The check reads the first 20,000 chained rows, 1,000 at a time, and says when it stopped short. It proves the chain
+  from the first row ever written, but a chain emptied by somebody who first switched the triggers off
+  reads as an empty, intact chain. Only a copy of the chain's head kept outside the database
+  (`registryAnchor()`) shows that, and nothing keeps one yet (B15).
+- Any database session may set `hgov.anonymise`. The trigger stops a mistaken UPDATE, DELETE or TRUNCATE,
+  not code that sets the flag on purpose, and not the database owner, who can switch triggers off. The
+  hash chain is what records that.
+- Two writers racing for the chain's tail retry up to five times and then report that the registry was
+  busy, recording nothing. On a single connection eight opened at once all landed; it has not been
+  measured under real concurrent load.
+- Pre-existing, found while building B1 and not changed here: `/admin/governance` counts refused
+  accesses from `hgov_access_log`, a table that no longer exists (the access log is `hzn_access_log`, with
+  `succeeded` rather than `allowed`), so the page always says "The access log could not be read."
 
 From the checks on the seat gate and the waitlist (C2a). None of them is made worse by that change.
 

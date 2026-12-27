@@ -12,6 +12,7 @@ const world = vi.hoisted(() => ({
   switchState: true as boolean | null,
   audit: [] as any[],
   auditResult: { ok: true } as any,
+  auditThrows: false,
 }));
 
 vi.mock('@/lib/db', async () => {
@@ -33,11 +34,18 @@ vi.mock('@/lib/db', async () => {
 });
 vi.mock('@/lib/ensure-once', () => ({ ensureBatch: vi.fn(async () => {}), ensureOnce: vi.fn(async () => {}) }));
 vi.mock('@/lib/feature-flags', () => ({ featureSwitchState: vi.fn(async () => world.switchState) }));
-vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async (a: any) => { world.audit.push(a); return world.auditResult; }) }));
+vi.mock('@/lib/audit', () => ({
+  logAudit: vi.fn(async (a: any) => {
+    world.audit.push(a);
+    if (world.auditThrows) throw new Error('audit_log refused the row');
+    return world.auditResult;
+  }),
+}));
 vi.mock('@/lib/logger', () => ({ logEvent: vi.fn(), trackError: vi.fn() }));
 
 import {
-  agreementRate, auditAnswer, decisionHistory, decisionsFor, recordDecisionEvent, verifyDecisionRegistry,
+  VERIFY_CEILING, VERIFY_PAGE, agreementRate, auditAnswer, decisionHistory, decisionsFor, recordDecisionEvent,
+  verifyDecisionRegistry,
 } from './ledger';
 import { applyRetention } from './retention';
 import { GENESIS_HASH, chainHash, decisionContentHash, type DecisionRowContent } from '@/lib/decisions/registry-rule';
@@ -108,6 +116,7 @@ beforeEach(() => {
   world.switchState = true;
   world.audit = [];
   world.auditResult = { ok: true };
+  world.auditThrows = false;
 });
 
 describe('recordDecisionEvent: nothing is sent unless the switch is a plain yes', () => {
@@ -197,6 +206,34 @@ describe('recordDecisionEvent: the row', () => {
     expect(world.audit[0]).toMatchObject({ userId: PERSON, action: 'decision.proposed', entity: 'hgov_decision_log' });
     expect(world.audit[0].diff.correlationId).toBe('corr-123');
     expect((r as any).data).toMatchObject({ auditRecorded: false, auditError: 'audit_log is not there', correlationId: 'corr-123' });
+  });
+
+  it('the action log row names whoever sent the request, with the decider beside it', async () => {
+    script({});
+    const OTHER = 'dddddddd-0000-4000-8000-000000000004';
+    const r = await recordDecisionEvent(input({ actor: { id: OTHER, ip: '203.0.113.10' } }));
+    expect(r.ok).toBe(true);
+    expect(world.audit[0].userId).toBe(OTHER);
+    expect(world.audit[0].diff.decidedBy).toBe(PERSON);
+    expect(contentFromInsert(inserts()[0].params).decidedBy).toBe(PERSON);
+  });
+
+  it('an action log that throws is reported beside a decision that was recorded, not as a failure', async () => {
+    script({ inserts: [[{ id: 'kept', chain_seq: 4, chain_hash: 'h4' }]] });
+    world.auditThrows = true;
+    const r = await recordDecisionEvent(input());
+    expect(r.ok).toBe(true);
+    expect((r as any).data).toMatchObject({ id: 'kept', auditRecorded: false, auditError: 'audit_log refused the row' });
+    expect(inserts()).toHaveLength(1);
+  });
+
+  it('an exception is written on the row, inside what is hashed', async () => {
+    script({});
+    const r = await recordDecisionEvent(input({ category: 'product', exception: true, details: { team: 'Platform' } }));
+    expect(r.ok).toBe(true);
+    const c = contentFromInsert(inserts()[0].params);
+    expect(c.details).toEqual({ team: 'Platform', exception: true });
+    expect((c as any).contentHash).toBe(decisionContentHash(c));
   });
 
   it('moves a decision on from its latest row: the next step, from that state', async () => {
@@ -320,7 +357,8 @@ describe('verifyDecisionRegistry', () => {
     expect(v.verdict.contentChecked).toBe(3);
     expect(v.olderRows).toBe(2);
     expect(v.stoppedShort).toBe(false);
-    const read = world.sent.find((s) => /WHERE chain_seq IS NOT NULL ORDER BY chain_seq ASC/.test(s.text))!;
+    const read = world.sent.find((s) => /WHERE chain_seq > \$1::bigint ORDER BY chain_seq ASC LIMIT \$2$/.test(s.text))!;
+    expect(read.params).toEqual([0, VERIFY_PAGE]);
     expect(read.text).toContain(`to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS decided_at_iso`);
   });
 
@@ -331,6 +369,47 @@ describe('verifyDecisionRegistry', () => {
     expect(v.readable && v.verdict.ok).toBe(false);
     expect(v.readable && v.verdict.contentMismatchAtSeq).toBe(2);
   });
+
+  /** A fake that pages as Postgres would: rows after the first parameter, at most the second. */
+  const paging = (all: any[]) => (text: string, params: any[]) => {
+    if (/COUNT\(\*\) FILTER/.test(text)) return [{ unchained: 0, older: 0 }];
+    const after = Number(params[0]);
+    if (/^SELECT 1 AS more/.test(text)) return all.filter((r) => Number(r.chain_seq) > after).slice(0, 1).map(() => ({ more: 1 }));
+    return all.filter((r) => Number(r.chain_seq) > after).slice(0, Number(params[1]));
+  };
+
+  it('a chain longer than a page is read page by page, each page linked to the one before', async () => {
+    const all = storedRows(VERIFY_PAGE * 2 + 500);
+    world.respond = paging(all);
+    const v = await verifyDecisionRegistry();
+    expect(v.readable && v.verdict).toMatchObject({ ok: true, checked: all.length, contentChecked: all.length, gaps: [] });
+    expect(v.readable && v.verdict.headHash).toBe(all[all.length - 1].chain_hash);
+    const pages = world.sent.filter((s) => /^SELECT id, organisation_id/.test(s.text));
+    expect(pages.map((s) => s.params[0])).toEqual([0, VERIFY_PAGE, VERIFY_PAGE * 2]);
+  });
+
+  it('a row changed on a later page, or removed at a page boundary, is found where it is', async () => {
+    const changed = storedRows(VERIFY_PAGE + 600, (r, i) => { if (i === VERIFY_PAGE + 300) r.rationale = 'Rewritten afterwards to look better.'; });
+    world.respond = paging(changed);
+    const a = await verifyDecisionRegistry();
+    expect(a.readable && a.verdict).toMatchObject({ ok: false, contentMismatchAtSeq: VERIFY_PAGE + 300 });
+
+    const removed = storedRows(VERIFY_PAGE + 10).filter((r) => Number(r.chain_seq) !== VERIFY_PAGE + 1);
+    world.sent = [];
+    world.respond = paging(removed);
+    const b = await verifyDecisionRegistry();
+    expect(b.readable && b.verdict.ok).toBe(false);
+    expect(b.readable && b.verdict.brokenAtSeq).toBe(VERIFY_PAGE + 2);
+    expect(b.readable && b.verdict.gaps).toEqual([{ afterSeq: VERIFY_PAGE, beforeSeq: VERIFY_PAGE + 2 }]);
+  });
+
+  it('a chain past the ceiling is checked up to it, and the answer says it stopped short', async () => {
+    const all = storedRows(VERIFY_CEILING + 1);
+    world.respond = paging(all);
+    const v = await verifyDecisionRegistry();
+    expect(v.readable && v.verdict).toMatchObject({ ok: true, checked: VERIFY_CEILING });
+    expect(v.readable && v.stoppedShort).toBe(true);
+  }, 30000);
 
   it('a database the registry has not reached is unreadable, not empty', async () => {
     world.respond = () => pgErr('42703', 'column "chain_seq" does not exist');

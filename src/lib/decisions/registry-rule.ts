@@ -366,7 +366,7 @@ export interface DecisionEventInput {
   details?: Record<string, unknown> | null;
   effectiveAt?: string | Date | null;
   reviewDueAt?: string | Date | null;
-  /** An exception to a rule or policy. Needs a reason, as an override does. */
+  /** An exception to a rule or policy. Needs a reason, as an override does, and is recorded on the row as details.exception. */
   exception?: boolean;
 }
 
@@ -431,6 +431,9 @@ const opt = (v: unknown, max: number): string | null => text(v, max) || null;
 /** Prose keeps its line breaks: a reason written in two paragraphs is stored in two. */
 const prose = (v: unknown, max: number): string =>
   typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim().slice(0, max) : '';
+/** How long a value is once stored, by the same rule that stores it. */
+const flatLength = (v: unknown): number => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().length : 0);
+const proseLength = (v: unknown): number => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim().length : 0);
 
 /** An ISO timestamp with milliseconds, or null; undefined when the value is present but not a date. */
 function isoOrNull(v: unknown): string | null | undefined {
@@ -463,6 +466,10 @@ function cleanEvidence(list: unknown, refusals: string[]): EvidenceRef[] {
   if (list.length > 50) { refusals.push('At most 50 pieces of evidence are recorded on one row; point at a record that lists the rest.'); return []; }
   const out: EvidenceRef[] = [];
   for (const raw of list) {
+    if (flatLength((raw as any)?.kind) > 60 || flatLength((raw as any)?.ref) > 300 || flatLength((raw as any)?.label) > 500) {
+      refusals.push('A piece of evidence is longer than it may be (a kind of 60 characters, a place of 300, a label of 500). Nothing is cut short: shorten it.');
+      return [];
+    }
     const kind = text((raw as any)?.kind, 60);
     const ref = text((raw as any)?.ref, 300);
     const label = text((raw as any)?.label, 500);
@@ -509,6 +516,31 @@ export function checkDecisionEvent(input: DecisionEventInput, tail: DecisionTail
   // Said here, in words, rather than by the database as "invalid byte sequence".
   if (holdsNul(input)) {
     refusals.push('Part of this decision holds an invisible NUL character, usually from pasted text, which cannot be stored. Remove it and send it again.');
+  }
+  // A value longer than its place is refused, never cut: a cut pointer points somewhere else, a cut
+  // key can name another decision, and a cut reason is not the reason that was given.
+  const LIMITS: [number, number, string][] = [
+    [flatLength(input?.title), 200, 'The title'],
+    [proseLength(input?.description), 4000, 'The description'],
+    [proseLength(input?.rationale), 8000, 'The reason'],
+    [flatLength(input?.subject?.kind), 40, 'The subject\'s kind'],
+    [flatLength(input?.subject?.id), 200, 'The subject\'s id'],
+    [flatLength(input?.subject?.idScheme), 40, 'The subject\'s id scheme'],
+    [flatLength(input?.subject?.organisationId), 80, 'The organisation'],
+    [flatLength(input?.decisionKey), 120, 'The decision key'],
+    [flatLength(input?.correlationId), 120, 'The correlation id'],
+    [flatLength(input?.authorityRef), 360, 'The authority'],
+    [flatLength(input?.recordRef), 360, 'The record'],
+    [flatLength(input?.previousStateRef), 360, 'The previous state'],
+    [flatLength(input?.proposedStateRef), 360, 'The proposed state'],
+    [flatLength(input?.finalStateRef), 360, 'The final state'],
+    [flatLength(input?.overrideOf), 200, 'What it overrides'],
+    [flatLength(input?.recommendationRef), 200, 'The recommendation'],
+    [flatLength(input?.engineVersion), 120, 'The engine version'],
+    [flatLength(input?.policyVersion), 120, 'The policy version'],
+  ];
+  for (const [length, max, what] of LIMITS) {
+    if (length > max) refusals.push(what + ' is longer than the ' + max + ' characters it may hold. Nothing is cut short: shorten it.');
   }
   const category = decisionCategory(input?.category);
   if (!category) refusals.push('"' + String(input?.category) + '" is not a decision category the registry records.');
@@ -575,7 +607,9 @@ export function checkDecisionEvent(input: DecisionEventInput, tail: DecisionTail
     refusals.push('Agreeing or disagreeing with the system needs the recommendation it was shown.');
   }
   const isOverride = !!overrideOf || agreedWithSystem === false;
-  const exception = input?.exception === true;
+  // An exception is recorded on the row (details.exception), and a row that says it is one is held to
+  // the rule for exceptions, however the caller said so.
+  const exception = input?.exception === true || (details as any).exception === true;
 
   const impactRaw = String(input?.impact || '');
   const impact = impactRaw === 'informational' || impactRaw === 'high' ? impactRaw : 'advisory';
@@ -610,11 +644,10 @@ export function checkDecisionEvent(input: DecisionEventInput, tail: DecisionTail
         : 'Record why, in a sentence of at least ' + MIN_REASON + ' characters, written at the time.');
     }
 
-    // An override (XXII-28): what it overrides, why, and when it is looked at again.
-    if (isOverride) {
-      if (!overrideOf && !recommendationRef) refusals.push('An override names what it overrides.');
-      if (!reviewDueAt) refusals.push('An override is looked at again: give the date it is reviewed.');
-    }
+    // An override (XXII-28): what it overrides, why, and when it is looked at again. What it overrides
+    // is `override_of`, or the recommendation it departs from, which the agreement check above already
+    // requires; the reason is asked for just above.
+    if (isOverride && !reviewDueAt) refusals.push('An override is looked at again: give the date it is reviewed.');
 
     // What the category needs.
     const need = (f: CategoryField): boolean =>
@@ -659,7 +692,8 @@ export function checkDecisionEvent(input: DecisionEventInput, tail: DecisionTail
       authorityRef, rationale, recommendationRef, resultId, agreedWithSystem, overrideOf,
       engineVersion: opt(input?.engineVersion, 120), policyVersion: opt(input?.policyVersion, 120), impact,
       correlationId, recordRef, workflowInstanceId, previousStateRef, proposedStateRef, finalStateRef,
-      evidence, details, effectiveAt: effectiveAt ?? null, reviewDueAt: reviewDueAt ?? null, isOverride,
+      evidence, details: exception ? { ...details, exception: true } : details,
+      effectiveAt: effectiveAt ?? null, reviewDueAt: reviewDueAt ?? null, isOverride,
     },
   };
 }

@@ -98,8 +98,10 @@ describe('the categories (XXII-22)', () => {
     expect(refusals(checkDecisionEvent(base({ category: 'manual_override' }), null)).join(' ')).toMatch(/what it overrides/);
     const promo = { category: 'promotion', subject: { kind: 'employee', id: 'e-1' } };
     const t = tail({ category: 'promotion', subjectKind: 'employee', subjectId: 'e-1', state: 'awaiting_approval' });
-    expect(refusals(checkDecisionEvent(base({ ...promo, state: 'approved' }), t)).join(' ')).toMatch(/once approved, needs the date it takes effect/);
-    expect(checkDecisionEvent(base({ ...promo, state: 'approved', effectiveAt: '2027-01-01T00:00:00Z' }), t).ok).toBe(true);
+    for (const state of ['approved', 'conditionally_approved']) {
+      expect(refusals(checkDecisionEvent(base({ ...promo, state }), t)).join(' '), state).toMatch(/once approved, needs the date it takes effect/);
+      expect(checkDecisionEvent(base({ ...promo, state, effectiveAt: '2027-01-01T00:00:00Z' }), t).ok, state).toBe(true);
+    }
     // Not needed before approval.
     expect(checkDecisionEvent(base({ ...promo, state: 'proposed' }), null).ok).toBe(true);
   });
@@ -133,7 +135,9 @@ describe('opening and moving a decision', () => {
 describe('the reason (XXII-26) and the override (XXII-28)', () => {
   it('a reason is words, at least fifteen characters of them', () => {
     expect(MIN_REASON).toBe(15);
-    for (const bad of ['ok', 'approved', 'yes yes yes yes', '...............', 'aaaaaaaaaaaaaaaaaaaa', '1234567890123456', 'agreed with it']) {
+    for (const bad of ['ok', 'approved', 'yes yes yes yes', '...............', 'aaaaaaaaaaaaaaaaaaaa', '1234567890123456', 'agreed with it',
+      // fewer than eight letters; one word; two words
+      'a1 b2 c3 d4 5555555', 'Unsatisfactoriness', 'Insufficient experience']) {
       expect(isReason(bad), bad).toBe(false);
     }
     expect(isReason(REASON)).toBe(true);
@@ -165,6 +169,15 @@ describe('the reason (XXII-26) and the override (XXII-28)', () => {
     expect(checkDecisionEvent({ ...o, rationale: REASON, reviewDueAt: '2027-02-01' }, null).ok).toBe(true);
     // Agreeing or departing needs the recommendation.
     expect(refusals(checkDecisionEvent(base({ agreedWithSystem: true }), null)).join(' ')).toMatch(/recommendation it was shown/);
+  });
+
+  it('an override needs its reason even where the category and the state need none', () => {
+    const routine = { category: 'research', rationale: '', reviewDueAt: '2027-02-01' };
+    expect(checkDecisionEvent(base(routine), null).ok).toBe(true);
+    for (const o of [{ overrideOf: 'policy:research-ethics-v2' }, { recommendationRef: 'ai_recommendations:9', agreedWithSystem: false }]) {
+      expect(refusals(checkDecisionEvent(base({ ...routine, ...o }), null)).join(' '), JSON.stringify(o)).toMatch(/override or an exception is recorded with why/);
+      expect(checkDecisionEvent(base({ ...routine, ...o, rationale: REASON }), null).ok, JSON.stringify(o)).toBe(true);
+    }
   });
 
   it('agreed_with_system is empty unless a recommendation preceded the decision', () => {
@@ -251,6 +264,43 @@ describe('the shape of what is stored', () => {
     expect(checkDecisionEvent(base({ rationale: REASON + ' ' + typed }), null).ok).toBe(true);
   });
 
+  it('a value longer than its place is refused, never cut short', () => {
+    const at = (n: number) => 'a'.repeat(n);
+    for (const [o, what] of [
+      [{ title: 'T' + at(200) }, 'The title'], [{ rationale: REASON + ' ' + at(8000) }, 'The reason'],
+      [{ description: at(4001) }, 'The description'], [{ subject: { kind: 'organisation', id: 'o' + at(200) } }, "The subject's id"],
+      [{ subject: { kind: 'a' + at(40), id: 'x' } }, "The subject's kind"], [{ decisionKey: 'dec_' + at(117) }, 'The decision key'],
+      [{ correlationId: 'c' + at(120) }, 'The correlation id'], [{ recordRef: 'record:' + at(354) }, 'The record'],
+      [{ overrideOf: 'o' + at(200) }, 'What it overrides'], [{ recommendationRef: 'r' + at(200) }, 'The recommendation'],
+    ] as [Partial<DecisionEventInput>, string][]) {
+      const r = refusals(checkDecisionEvent(base(o), null)).join(' ');
+      expect(r, what).toContain(what + ' is longer than the');
+    }
+    expect(refusals(checkDecisionEvent(base({ evidence: [{ kind: 'document', ref: 'drive:' + at(300), label: 'x' }] }), null)).join(' '))
+      .toMatch(/piece of evidence is longer/);
+    // At the limit, it is kept whole.
+    const whole = checkDecisionEvent(base({ title: at(200), decisionKey: 'dec_' + at(116), recordRef: 'k' + at(58) + ':' + at(300) }), null);
+    expect(whole.ok && [whole.event.title.length, whole.event.decisionKey?.length, whole.event.recordRef?.length]).toEqual([200, 120, 360]);
+    // Spaces that are stored as one are counted as one.
+    expect(checkDecisionEvent(base({ title: 'Open' + ' '.repeat(300) + 'an office' }), null).ok).toBe(true);
+  });
+
+  it('an exception is recorded on the row, and a row that says it is one needs its reason', () => {
+    const r = checkDecisionEvent(base({ category: 'product', exception: true, details: { team: 'Platform' } }), null);
+    expect(r.ok && r.event.details).toEqual({ team: 'Platform', exception: true });
+    expect(refusals(checkDecisionEvent(base({ category: 'product', rationale: '', details: { exception: true } }), null)).join(' '))
+      .toMatch(/An override or an exception is recorded with why/);
+    expect(checkDecisionEvent(base({ category: 'product', rationale: '' }), null).ok).toBe(true);
+  });
+
+  it('a correlation id is a key: letters, digits and . _ : -, three characters or more', () => {
+    for (const bad of ['has a space', 'ab', 'semi;colon', 'slash/ed']) {
+      expect(refusals(checkDecisionEvent(base({ correlationId: bad }), null)).join(' '), bad).toMatch(/correlation id may hold only/);
+    }
+    const r = checkDecisionEvent(base({ correlationId: 'req:2026-12-27.a_b-c' }), null);
+    expect(r.ok && r.event.correlationId).toBe('req:2026-12-27.a_b-c');
+  });
+
   it('returns every refusal at once', () => {
     const r = checkDecisionEvent({ category: 'x', state: 'y', title: '', subject: { kind: '', id: '' }, decidedBy: '', actedVia: '' } as any, null);
     expect(refusals(r).length).toBeGreaterThanOrEqual(5);
@@ -305,6 +355,23 @@ describe('the content hash', () => {
     expect(decisionContentHash(content(1, { step: 2 }))).not.toBe(h);
     expect(decisionContentHash(content(1, { title: 'ab', description: 'c' })))
       .not.toBe(decisionContentHash(content(1, { title: 'a', description: 'bc' })));
+  });
+
+  it('covers every stored field: a change to any one of them, the time included, changes the hash', () => {
+    const c0 = content(1);
+    const h = decisionContentHash(c0);
+    const keys = Object.keys(c0) as (keyof DecisionRowContent)[];
+    expect(keys).toHaveLength(38);
+    const other = (k: keyof DecisionRowContent, v: unknown): unknown =>
+      k === 'agreedWithSystem' ? true
+        : typeof v === 'number' ? v + 1
+          : typeof v === 'string' ? v + 'x'
+            : v === null ? 'x'
+              : Array.isArray(v) ? [...v, { kind: 'document', ref: 'drive:a', label: 'A' }]
+                : { ...(v as object), added: 1 };
+    for (const k of keys) {
+      expect(decisionContentHash({ ...c0, [k]: other(k, c0[k]) } as DecisionRowContent), k).not.toBe(h);
+    }
   });
 });
 
