@@ -69,6 +69,11 @@ In the order it will be done. Each item names what proves it finished.
    form versioning (XX-29). Calls of two to five people are done (#82). A forwarding server
    for larger calls (XX-2) and transcription (XX-3) wait on the owner.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
+7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** First
+   intake integrity (two requests for one form at the same moment, "Known limits"), then the decision
+   registry (AD-6), then the two lists in their own orders. Items 2 to 4 and 6 above fall inside them
+   and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
+   part of the plan.
 
 ## Waiting on the owner
 
