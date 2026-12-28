@@ -75,8 +75,9 @@ In the order it will be done. Each item names what proves it finished.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) has each line and its proof.
 7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** Intake
    integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. The
-   decision registry's spine (B1, AD-6) is built in this pull request and switched off, with nothing
-   calling it yet. Next B2, then XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
+   decision registry's spine (B1, AD-6) is done (#92) and switched off. B2, which records the six
+   decisions the AI boundary reserves for a person in it, is built in this pull request; nothing calls
+   those guards yet. Next XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
    and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
    part of the plan.
 
@@ -108,15 +109,19 @@ In the order it will be done. Each item names what proves it finished.
   `hgov_decision_log` up to the registry (the `decision-registry` module), or pasting
   `db/decision-registry.sql` into the Supabase SQL editor. It adds 25 empty columns, seven indexes and
   the triggers that refuse UPDATE, DELETE and TRUNCATE, and lets `agreed_with_system` be empty; no
-  existing row changes. Nothing is written to the registry until B2 or B3 adds its switch. To check it
+  existing row changes. Nothing is written to the registry until B3 adds its switch. To check it
   afterwards, counts only: `SELECT COUNT(*) FILTER (WHERE decision_key IS NULL) AS older,
   COUNT(*) FILTER (WHERE decision_key IS NOT NULL) AS registry FROM hgov_decision_log;` and
   `SELECT tgname FROM pg_trigger WHERE tgrelid = 'hgov_decision_log'::regclass AND NOT tgisinternal;`
   (two rows, `hgov_decision_log_no_change` and `hgov_decision_log_no_truncate`). The undo is
   `db/decision-registry-rollback.sql`, which does nothing until its `confirm` line is changed and refuses
   once any decision is recorded.
-- Confirming AD-6 (the registry is built on `hgov_decision_log`). B1 is built on it and changes nothing
-  anybody sees; choosing otherwise is the rollback above while the registry is still empty.
+- Confirming AD-6 (the registry is built on `hgov_decision_log`). B1 and B2 are built on it and change
+  nothing anybody sees; choosing otherwise is the rollback above while the registry is still empty.
+- Whether HR intelligence may count the decisions on the six that the registry now holds (XXII owner
+  decision 16). `src/lib/hr-intelligence/signals.ts` reads only `ai_human_decisions`, which nothing writes
+  since B2, and its list of admissible sources (`ADMISSIBLE_SOURCES` in `src/lib/hr-intelligence/types.ts`)
+  is policy, so it is not changed without the owner.
 - Whether to switch on the publication gate (`recruitmentPublicationGate` at `/admin/feature-flags`).
   On, every role without recorded confirmations can no longer be published, resumed or reopened.
 - Whether to switch on the seat gate (`recruitmentSeatGate` at `/admin/feature-flags`). On, an offer is
@@ -289,6 +294,25 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the six decisions in the registry (B2). None of them affects anything live, since nothing calls the
+guards and the registry is switched off.
+
+- A second failed attempt in a row to carry a decision out cannot be recorded in the registry, because a
+  failure cannot follow a failure there. `withHumanAuthority()` writes it to the action log
+  (`ai.human_decision.action_failed`) and returns both reasons; a caller of `recordDecisionOutcome()` must
+  do the same.
+- A hiring or rejection decision is recorded on the application, the other four on the employee record.
+  `decisionsFor()` finds a decision by the one subject it names, so a hiring decision is not found by the
+  employee id the person has afterwards. There is no person record to join the two (see the boundary's
+  `SubjectRef`).
+- HR intelligence counts only the older table, which nothing writes now; see the owner's list above.
+- `requireHumanDecision()` checks the decision's kind, person and state, not who is asking: the screen that
+  carries a decision out checks the permission, as before.
+- A decision is listed by how it was settled last. One deferred against a recommendation and later
+  approved with it is not counted as an override.
+- What was decided, the reason and the note are prose, kept as written. Retention anonymises the subject,
+  not names written into that prose.
 
 From the decision registry's spine (B1). None of them affects anything live, since nothing writes yet.
 

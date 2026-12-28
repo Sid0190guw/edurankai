@@ -59,9 +59,9 @@ export {
 // The decision registry (Directive XXII, slice B1): hgov_decision_log as the spine. The rules are pure
 // and live in @/lib/decisions/registry-rule.
 export {
-  VERIFY_CEILING, decisionHistory, decisionRegistryInstalled, recordDecisionEvent, storedDecisionRow,
-  verifyDecisionRegistry,
-  type DecisionEventRecord, type DecisionEventResult, type RegistryCheck,
+  VERIFY_CEILING, decisionHistory, decisionRegistryInstalled, recordDecisionEvent, registryDecisionsAbout,
+  storedDecisionRow, verifyDecisionRegistry,
+  type DecisionEventRecord, type DecisionEventResult, type RegistryCheck, type SettledDecision,
 } from './ledger';
 
 // Retention and erasure.

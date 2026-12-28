@@ -23,7 +23,9 @@
 // missing one metric is useful, a report with one unsourced sentence in it is not trustworthy
 // anywhere.
 import { logAudit } from '@/lib/audit';
-import { decisionsFor, recommendationsFor, type ConsequentialDecision } from '@/lib/ai-boundary';
+import {
+  decisionInWords, decisionsFor, recommendationsFor, type ConsequentialDecision, type RecordedDecision,
+} from '@/lib/ai-boundary';
 import { screenTerminology } from '@/lib/horizon/contracts';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
@@ -271,6 +273,36 @@ function sectionOf<K extends SectionKind>(
 // THE ENTRY POINT
 // =================================================================================================
 
+/**
+ * One decision the AI boundary holds, as a claim in section 6: from the decision registry, or from
+ * ai_human_decisions for a decision recorded before it. Exported for its test.
+ */
+export function boundaryDecisionClaim(d: RecordedDecision, now: string, stamp: EngineStamp): HumanDecisionClaim {
+  return humanDecisionClaim({
+    decidedByUserId: d.decidedByUserId,
+    // The decision registry keeps the decider's name as it stood when they decided. An older
+    // ai_human_decisions row stores only their id; resolving it would be one extra round trip per
+    // decision on a page that already makes several, so the id is shown and the surface that owns
+    // people can resolve it.
+    decidedByName: d.decidedByName || 'User ' + d.decidedByUserId.slice(0, 8),
+    decidedAt: d.decidedAt,
+    // A registry decision says how it was settled and where it stands, not only what was put.
+    decision: decisionInWords(d),
+    decisionKind: d.decisionKind,
+    followedRecommendation: d.followedRecommendation,
+    overrideReason: d.overrideReason,
+    recommendationId: d.recommendationId,
+    now, stamp,
+    sources: [sourceRef({
+      provider: 'ai_boundary', system: 'ai_boundary',
+      table: d.store === 'decision_registry' ? 'hgov_decision_log' : 'ai_human_decisions',
+      ownedBy: d.store === 'decision_registry' ? 'src/lib/horizon/governance/ledger.ts' : 'src/lib/ai-boundary.ts',
+      recordId: d.id, capturedAt: d.decidedAt,
+    })],
+    evidence: [evidenceRef('human_decision', d.id, 'Decision recorded in ' + d.sourceModule)],
+  });
+}
+
 export async function generateReport(
   options: GenerateOptions,
   opts: { locals?: any } = {},
@@ -378,27 +410,7 @@ export async function generateReport(
 
   try {
     const recorded = await decisionsFor(subject.ref, 25);
-    for (const d of recorded) {
-      humanDecisions.push(humanDecisionClaim({
-        decidedByUserId: d.decidedByUserId,
-        // ai_human_decisions stores the decider's id, not their name. Resolving it to a name would
-        // be one extra round trip per decision on a page that already makes several; the id is shown
-        // and the surface that owns people can resolve it.
-        decidedByName: 'User ' + d.decidedByUserId.slice(0, 8),
-        decidedAt: d.decidedAt,
-        decision: d.decision,
-        decisionKind: d.decisionKind,
-        followedRecommendation: d.followedRecommendation,
-        overrideReason: d.overrideReason,
-        recommendationId: d.recommendationId,
-        now, stamp,
-        sources: [sourceRef({
-          provider: 'ai_boundary', system: 'ai_boundary', table: 'ai_human_decisions',
-          ownedBy: 'src/lib/ai-boundary.ts', recordId: d.id, capturedAt: d.decidedAt,
-        })],
-        evidence: [evidenceRef('human_decision', d.id, 'Decision recorded in ' + d.sourceModule)],
-      }));
-    }
+    for (const d of recorded) humanDecisions.push(boundaryDecisionClaim(d, now, stamp));
   } catch (e: any) {
     notes.push('Recorded human decisions could not be read: ' + dbReason(e) + '.');
   }

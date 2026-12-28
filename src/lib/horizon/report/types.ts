@@ -31,9 +31,10 @@
 // EvidenceRef, SubjectRef, ConsequentialDecision, AiPermittedAct and StoredRecommendation come from
 // src/lib/ai-boundary.ts and are RE-EXPORTED here, not redeclared. That module already owns the line
 // between what a machine may conclude and what a person must decide; it owns ai_recommendations and
-// ai_human_decisions; and it already refuses a recommendation that cannot answer its seven
-// explanation questions. A second vocabulary for the same concepts would let two screens disagree
-// about what "evidence" means, which is precisely the failure this engine exists to prevent.
+// records human decisions in the decision registry; and it already refuses a recommendation that
+// cannot answer its seven explanation questions. A second vocabulary for the same concepts would let
+// two screens disagree about what "evidence" means, which is precisely the failure this engine exists
+// to prevent.
 import type {
   EvidenceRef, SubjectRef, ConsequentialDecision, AiPermittedAct, StoredRecommendation,
 } from '@/lib/ai-boundary';
@@ -294,7 +295,7 @@ export interface HumanDecisionClaim extends ClaimCommon {
   decisionKind: string;
   /** Null when there was no recommendation in front of them. */
   followedRecommendation: boolean | null;
-  /** Required by ai_human_decisions' CHECK constraint when they did not follow it. */
+  /** Required when they did not follow it: the registry's override rule (ai_human_decisions' CHECK, on older rows). */
   overrideReason: string | null;
   recommendationId: string | null;
 }

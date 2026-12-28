@@ -926,6 +926,79 @@ export async function decisionHistory(decisionKey: string): Promise<{ readable: 
   }
 }
 
+/** The states that settle a decision, in the order a reader looks for them. */
+const SETTLING_STATES = ['approved', 'conditionally_approved', 'rejected', 'deferred'];
+
+/** One settled decision as registryDecisionsAbout() reads it: the row that settled it, and where it stands now. */
+export interface SettledDecision extends DecisionEventRecord {
+  /** The state of the decision's latest row: 'implemented', 'reversed', or the settling state itself. */
+  currentState: string;
+}
+
+/**
+ * Settled decisions in these categories, newest first: for each decision the latest row in one of
+ * `states` (by default the four that settle one), with the state the decision stands in now. For the
+ * AI boundary's readers (src/lib/ai-boundary.ts, slice B2).
+ *
+ * `subjectIds` matches the row's own subject_id, the one subject a registry row names; null reads
+ * every subject (the boundary's list of overrides), and an empty list reads nothing. `agreedWithSystem`
+ * false keeps only the decisions whose settling row departed from a recommendation.
+ *
+ * `readable: false` is "could not be read", never "none". A database the registry has not reached
+ * holds no registry decision, and says so with `installed: false`.
+ */
+export async function registryDecisionsAbout(q: {
+  subjectIds: string[] | null;
+  categories: string[];
+  states?: string[];
+  agreedWithSystem?: boolean | null;
+  organisationId?: string;
+  limit?: number;
+}): Promise<{ readable: true; installed: boolean; decisions: SettledDecision[] } | { readable: false; reason: string }> {
+  const clean = (xs: unknown[]): string[] =>
+    Array.from(new Set(xs.map((x) => String(x ?? '').trim()).filter(Boolean))).slice(0, 50);
+  const ids = q?.subjectIds === null ? null : clean(Array.isArray(q?.subjectIds) ? q.subjectIds : []);
+  const categories = clean(Array.isArray(q?.categories) ? q.categories : []);
+  const states = clean(Array.isArray(q?.states) && q.states.length ? q.states : SETTLING_STATES);
+  if ((ids !== null && ids.length === 0) || categories.length === 0) return { readable: true, installed: true, decisions: [] };
+  const n = Math.min(500, Math.max(1, Math.round(Number(q?.limit) || 50)));
+  const org = String(q?.organisationId || 'org_edurankai');
+  try {
+    await ensureDecisionRegistrySchema();
+    const db = await database();
+    const sql = await sqlTag();
+    const cols = registrySelect(sql);
+    const list = (xs: string[]) => sql.join(xs.map((x) => sql`${x}`), sql`, `);
+    const about = ids === null ? sql`TRUE` : sql`subject_id IN (${list(ids)})`;
+    // On the row that settled the decision last, not on any earlier one: a decision deferred against
+    // a recommendation and later approved with it is listed by how it was settled in the end.
+    const agreed = q?.agreedWithSystem === false ? sql`d.agreed_with_system = FALSE`
+      : q?.agreedWithSystem === true ? sql`d.agreed_with_system = TRUE` : sql`TRUE`;
+    const r = rows(await db.execute(sql`
+      SELECT d.*,
+             (SELECT l.state FROM hgov_decision_log l
+               WHERE l.decision_key = d.decision_key ORDER BY l.step DESC LIMIT 1) AS current_state
+        FROM (SELECT DISTINCT ON (decision_key) ${cols}, decided_at AS settled_at
+                FROM hgov_decision_log
+               WHERE decision_key IS NOT NULL AND organisation_id = ${org}
+                 AND category IN (${list(categories)}) AND state IN (${list(states)})
+                 AND ${about}
+               ORDER BY decision_key, step DESC) d
+       WHERE ${agreed}
+       ORDER BY d.settled_at DESC
+       LIMIT ${n}`));
+    return {
+      readable: true, installed: true,
+      decisions: r.map((x: any) => ({ ...eventRecord(x), currentState: String(x.current_state ?? x.state) })),
+    };
+  } catch (e: any) {
+    // The registry's columns missing, or the log itself: a database the registry has not reached.
+    const noTable = String(e?.cause?.code || e?.code || '') === '42P01' || /relation "?hgov_decision_log"? does not exist/i.test(reason(e));
+    if (missingColumn(e) || noTable) return { readable: true, installed: false, decisions: [] };
+    return { readable: false, reason: reason(e) };
+  }
+}
+
 /** How many chained rows one verification reads before it says it stopped short. */
 export const VERIFY_CEILING = 20000;
 /** Rows read per round trip, so a long chain is checked without holding all of it in memory. */

@@ -59,12 +59,16 @@ Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audi
 sections, 36 partly built and 12 not started; none is finished. Parts exist across certificates and
 their verification pages, HR letters, completion certificates, the governance ledger and the founder
 console. The first slices are the decision registry (AD-6), then the integrity of issued documents.
-The registry's spine (B1) is built in this pull request. It holds the 42 categories and the 18-state
-lifecycle as rules, a writer that only appends, one hash chain with a check from its first row, and
-triggers that refuse UPDATE, DELETE and TRUNCATE. It is switched off and nothing calls it yet, so no
-section moves: B2 and B3 bring the first writes. Its tables need **Create module tables** on
-`/admin/setup`, or `db/decision-registry.sql`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-("The decision registry's spine").
+The registry's spine (B1) is built (#92). It holds the 42 categories and the 18-state lifecycle as
+rules, a writer that only appends, one hash chain with a check from its first row, and triggers that
+refuse UPDATE, DELETE and TRUNCATE. Its tables need **Create module tables** on `/admin/setup`, or
+`db/decision-registry.sql`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The decision
+registry's spine"). B2, in this pull request, records the six decisions the AI boundary reserves for a
+person (hiring, rejection, termination, promotion, compensation, discipline) in it, with the
+recommendation cited by id, overrides with their reason and review date, and whether each was carried
+out; nothing writes `ai_human_decisions` any more. Nothing calls those guards yet and the registry is
+switched off, so no section moves: B3 brings the first live writes and the switch's catalogue row. The
+proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The six decisions in the registry").
 Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
 
 ## Directive XXIII: employee journey, people care, organisational needs
