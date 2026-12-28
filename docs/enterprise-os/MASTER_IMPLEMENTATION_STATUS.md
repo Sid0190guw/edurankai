@@ -63,7 +63,7 @@ The registry's spine (B1) is built (#92). It holds the 42 categories and the 18-
 rules, a writer that only appends, one hash chain with a check from its first row, and triggers that
 refuse UPDATE, DELETE and TRUNCATE. Its tables need **Create module tables** on `/admin/setup`, or
 `db/decision-registry.sql`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The decision
-registry's spine"). B2, in this pull request, records the six decisions the AI boundary reserves for a
+registry's spine"). B2 (#93) records the six decisions the AI boundary reserves for a
 person (hiring, rejection, termination, promotion, compensation, discipline) in it, with the
 recommendation cited by id, overrides with their reason and review date, and whether each was carried
 out; nothing writes `ai_human_decisions` any more. Nothing calls those guards yet and the registry is
@@ -74,11 +74,13 @@ Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
 ## Directive XXIII: employee journey, people care, organisational needs
 
 Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27, from the
-repository only): of 55 sections, 43 partly built and 12 not started; none is finished. Parts exist across
+repository only): of 55 sections, 45 partly built and 10 not started; none is finished. Parts exist across
 the person event log (`hr_events`), the onboarding journey, leave, the helpdesk, the skill matrix,
-development plans, separation and settlement. Nothing records a person's HR partner, and requisitions,
+development plans, separation and settlement. The HR partner register (J1, in this pull request) records each
+person's primary, secondary and escalation HR partner, by department, team or person, as information only; its
+table needs **Create module tables** on `/admin/setup`, and the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+("The HR partner register"). Requisitions,
 procurement requests, helpdesk tickets and development plans each keep their own register, with no shared
 registry of organisational requirements. Two access defects found by the audit are held in the owner's
 private audit register and are fixed, with the owner's approval, before the slices that depend on them
-(L2 and E4). The first slices are the HR partner register (J1) and, after XXII's decision registry, the
-requirement registry (N1). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".
+(L2 and E4). After J1 comes the requirement registry (N1). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".

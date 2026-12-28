@@ -113,4 +113,9 @@ would be an access change, and waits for the owner's decision. The people-care r
 follow-ups and the exit case manager read the register to know whom to notify. Routing a person's HR
 tickets or onboarding steps to their partner waits for the same decision, because a ticket's assignee can
 read and work it.
+
+Slice J1 is built on this decision (this pull request). The register writes only its own table: no
+organisation-graph edge, no ticket and no onboarding step, and nothing that decides what anybody may open
+reads it. A partner must hold the HR desk already, so naming one gives them nothing they did not have.
+If the owner decides otherwise, `db/hr-partner-register-rollback.sql` removes the table.
 [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII", has the detail.

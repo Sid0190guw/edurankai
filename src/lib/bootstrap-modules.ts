@@ -146,6 +146,11 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // no row is rewritten, and the one relaxed rule is agreed_with_system becoming optional.
   // Also db/decision-registry.sql for a hand run, and db/decision-registry-rollback.sql to undo it.
   { name: 'decision-registry', run: async () => (await import('@/lib/horizon/governance/schema')).ensureDecisionRegistrySchema() },
+  // THE HR PARTNER REGISTER (Directive XXIII, slice J1): hr_partner_assignments and three indexes, no
+  // REFERENCES, CREATE TABLE/INDEX IF NOT EXISTS only. Read by /portal/hr/partners, the HR desk's record
+  // page and the portal's HR partner card. Also db/hr-partner-register.sql for a hand run, and
+  // db/hr-partner-register-rollback.sql to undo it.
+  { name: 'hr-partner-register', run: async () => (await import('@/lib/hr/partner-schema')).ensureHrPartnerSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses
