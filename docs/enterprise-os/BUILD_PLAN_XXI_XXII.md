@@ -237,7 +237,7 @@ Each slice is one pull request, testable without a database. Any slice that chan
    - Tests: the pure rules (every transition and refusal; chain verification against a tampered row); the writer against a
      database fake that records every statement (as `offer-actions.test.ts` does); a check that the SQL file and the DDL agree
      (`schema-sync.test.ts` pattern).
-   - **Built (this pull request).** Where it differs from the lines above:
+   - **Built (#92).** Where it differs from the lines above:
      - The switch is named `decisionsRegistry`, as every key in the catalogue is written. Its row in
        `src/lib/feature-flags.ts` is added by the first slice that calls the writer (B2 or B3), because a row there is a promise
        that something asks for it. Until then the writer refuses every call, and nothing calls it.
@@ -253,6 +253,28 @@ Each slice is one pull request, testable without a database. Any slice that chan
    - Adds: `ai-boundary.ts` guards write spine rows, and `ai_recommendations` is referenced by id.
    - Extends: `src/lib/ai-boundary.ts`.
    - Tests: pure tests plus database-fake tests, including one that no code path writes `ai_human_decisions` any more.
+   - **Built (this pull request).** Where it differs from the lines above:
+     - The six decisions the boundary reserves for a person each have a registry category: hiring
+       `applicant_selection`, rejection `applicant_rejection`, termination `offboarding`, promotion `promotion`,
+       compensation `compensation_approval`, discipline `warning_issuance`.
+     - `recordConsequentialDecision()` replaces the boundary's `recordHumanDecision()`, which nothing called. A decision
+       taken there is two rows, `proposed` and then how it was settled, under one correlation id, because a registry
+       decision starts as proposed; both are checked against the rules before the first is written. One already open
+       (a routed request) is settled with one row. The agreement with the recommendation is on the settling row only, so
+       `agreementRate()` counts each decision once.
+     - `withHumanAuthority()` appends `implemented`, or `implementation_failed` with the database's reason, after the
+       change it guards, and `requireHumanDecision()` refuses a decision already carried out. Neither was in the plan.
+     - One subject per decision: the application for hiring and rejection, the employee record for the other four. The
+       person's other ids are not written on the row, and a record pointer that names the person is refused, because
+       retention anonymises only the subject.
+     - `decisionsFor()` and `overrides()` read the registry and `ai_human_decisions` together, and now throw when either
+       cannot be read. `registryDecisionsAbout()` is new in `ledger.ts`; the ledger's own `recordHumanDecision()` is
+       unchanged.
+     - The `decisionsRegistry` row in `src/lib/feature-flags.ts` moves to B3: nothing calls the guards yet, so the switch
+       would turn nothing on.
+     - `src/lib/hr-intelligence/signals.ts` still counts only `ai_human_decisions`. Reading the registry there is an
+       owner decision, because `ADMISSIBLE_SOURCES` in `src/lib/hr-intelligence/types.ts` says a new source is policy,
+       not code.
 3. **B3. Automatic capture, first wave.** Covers XXII-26, 22 and 39, and parts of 28 and 45.
    - Adds: hooks at existing commit points, each writing a spine row by pointer and putting the same correlation id into the
      audit row:
@@ -267,7 +289,7 @@ Each slice is one pull request, testable without a database. Any slice that chan
 
      A failed spine write is returned and tracked, as `logAudit()` failures are, except where the existing path already fails closed.
      Idempotency comes from a unique decision key, state and source.
-   - Off switch: the B1 switch.
+   - Off switch: the B1 switch, whose row in `src/lib/feature-flags.ts` this slice adds, being the first with a live caller.
    - Tests: one database-fake test per hook; the shared correlation id; a retry writes nothing new.
 4. **B4. Credential register integrity.** Covers XXII-9, part of 7, 29, 44 and 45.
    - Adds:
@@ -412,6 +434,9 @@ Each slice is one pull request, testable without a database. Any slice that chan
 13. Decide who holds `horizon.governance.view` for the decision search screen.
 14. Decide retention periods for decision records and the credential registers.
 15. Approve a separate test database for end-to-end runs with several accounts. This involves spending.
+16. Decide whether HR intelligence (`src/lib/hr-intelligence/signals.ts`) may count the decisions on the six recorded in the
+    registry, as it counts those in `ai_human_decisions`. Its admissible sources are a policy list, and since B2 nothing
+    new reaches `ai_human_decisions`.
 
 ## Directive XXIII: build order
 

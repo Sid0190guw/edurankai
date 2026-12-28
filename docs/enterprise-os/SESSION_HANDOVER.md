@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 ## Where things stand
 
@@ -167,7 +167,7 @@ Last updated: 2026-12-27.
   and 8 owner decisions in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), and AD-7 (an HR partner
   assignment is information, not access). Two access defects found while tracing are in the owner's
   private audit register and wait for the owner's approval. Merged as #91 and checked live.
-- The decision registry's spine, XXII slice B1 (this pull request): `hgov_decision_log` becomes one
+- The decision registry's spine, XXII slice B1: `hgov_decision_log` becomes one
   append-only record of every decision, a row per event under one decision key. The rules are pure, in
   `src/lib/decisions/registry-rule.ts`: 18 states and their moves, the 42 categories and what each needs,
   the authority a row claims and when automation may not settle a decision, and the reason and override
@@ -179,7 +179,19 @@ Last updated: 2026-12-27.
   adds both. The owner presses **Create module tables** (the `decision-registry` module), or pastes
   `db/decision-registry.sql`; the undo is `db/decision-registry-rollback.sql`. What it leaves is in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-  ("The decision registry's spine").
+  ("The decision registry's spine"). Merged as #92 and checked live; the registry itself is not live
+  until the owner runs its schema.
+- The six decisions in the registry, XXII slice B2 (this pull request): the AI boundary's guards for
+  hiring, rejection, termination, promotion, compensation and discipline (`src/lib/ai-boundary.ts`) record
+  each decision in the registry through `recordDecisionEvent()`, as two rows under one correlation id
+  (proposed, then how it was settled), with the recommendation cited by id and a departure from it held to
+  the override rule. `withHumanAuthority()` records whether the change it guards was carried out, and
+  `requireHumanDecision()` refuses a decision already carried out. `decisionsFor()` and `overrides()` read
+  the registry beside `ai_human_decisions`, which nothing writes any more, and the HORIZON report shows
+  both. Nothing calls the guards yet; the switch's catalogue row comes with B3. HR intelligence still
+  counts only the older table, which is the owner's decision 16. What it leaves is in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+  ("The six decisions in the registry").
 
 ## How to resume
 
@@ -189,8 +201,8 @@ Last updated: 2026-12-27.
    (credentials, leadership recommendations, the decision log, founder governance) and XXIII (employee
    journey, people care, organisational needs) are saved in this folder and traced section by section in
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
-   and so is the decision registry's spine (B1). Next B2, one writer for human decisions, which adds the
-   registry's switch (AD-6: the owner confirms the decision and runs its schema), then XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
+   and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is built
+   (AD-6: the owner confirms the decision and runs its schema). Next XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
    acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

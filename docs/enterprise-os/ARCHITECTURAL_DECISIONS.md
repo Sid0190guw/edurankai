@@ -95,9 +95,10 @@ The ledger needs one additive change the owner runs (its `agreed_with_system` co
 decision no recommendation preceded). [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), XXII slices B1
 and B2, has the detail.
 
-Slice B1 is built on this decision. It changes nothing anybody sees: the writer is switched off and
-nothing calls it until B2 or B3. If the owner decides otherwise, `db/decision-registry-rollback.sql`
-removes it while no decision has been recorded.
+Slice B1 is built on this decision (#92). It changes nothing anybody sees: the writer is switched off.
+Slice B2 records the AI boundary's six decisions there and stops writing `ai_human_decisions`, which is
+kept and read beside it for the rows it holds; nothing calls those guards until B3. If the owner decides
+otherwise, `db/decision-registry-rollback.sql` removes it while no decision has been recorded.
 
 ## AD-7. An HR partner assignment is information, not access (proposed; the owner confirms)
 

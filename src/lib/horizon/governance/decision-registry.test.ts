@@ -45,7 +45,7 @@ vi.mock('@/lib/logger', () => ({ logEvent: vi.fn(), trackError: vi.fn() }));
 
 import {
   VERIFY_CEILING, VERIFY_PAGE, agreementRate, auditAnswer, decisionHistory, decisionsFor, recordDecisionEvent,
-  verifyDecisionRegistry,
+  registryDecisionsAbout, verifyDecisionRegistry,
 } from './ledger';
 import { applyRetention } from './retention';
 import { GENESIS_HASH, chainHash, decisionContentHash, type DecisionRowContent } from '@/lib/decisions/registry-rule';
@@ -427,6 +427,66 @@ describe('decisionHistory', () => {
     world.respond = () => pgErr('57014', 'canceling statement due to statement timeout');
     expect(await decisionHistory('dec_1')).toEqual({ readable: false, reason: 'canceling statement due to statement timeout' });
     expect(await decisionHistory('')).toEqual({ readable: false, reason: 'No decision was named.' });
+  });
+});
+
+describe('registryDecisionsAbout (the AI boundary\'s reader, slice B2)', () => {
+  const settled = (o: any = {}) => ({
+    ...storedRows(1)[0], decision_key: 'dec_2', step: '2', from_state: 'proposed', state: 'approved', decision: 'approved',
+    category: 'promotion', subject_kind: 'employee', subject_id: 'b1', subject_scheme: 'hr_employee',
+    agreed_with_system: false, recommendation_ref: 'ai_recommendations:r1', review_due_at_iso: '2027-03-01T00:00:00.000Z',
+    current_state: 'implemented', ...o,
+  });
+
+  it('reads, for each decision about these subjects, the latest row that settled it and where it stands now', async () => {
+    world.respond = () => [settled(), settled({ decision_key: 'dec_3', state: 'rejected', current_state: null })];
+    const r = await registryDecisionsAbout({
+      subjectIds: ['b1', 'b1', ' b2 ', ''], categories: ['promotion', 'offboarding'], organisationId: 'org_edurankai', limit: 20,
+    });
+    expect(r.readable && r.installed).toBe(true);
+    expect(r.readable && r.decisions.map((d) => [d.decisionKey, d.state, d.currentState, d.subject.id, d.agreedWithSystem, d.reviewDueAt]))
+      .toEqual([
+        ['dec_2', 'approved', 'implemented', 'b1', false, '2027-03-01T00:00:00.000Z'],
+        ['dec_3', 'rejected', 'rejected', 'b1', false, '2027-03-01T00:00:00.000Z'],
+      ]);
+    expect(world.sent).toHaveLength(1);
+    const q = world.sent[0];
+    expect(q.text).toMatch(/^SELECT d\.\*, \(SELECT l\.state FROM hgov_decision_log l WHERE l\.decision_key = d\.decision_key ORDER BY l\.step DESC LIMIT 1\) AS current_state FROM \(SELECT DISTINCT ON \(decision_key\) id, organisation_id, /);
+    expect(q.text).toMatch(/, decided_at AS settled_at FROM hgov_decision_log WHERE decision_key IS NOT NULL AND organisation_id = \$1 AND category IN \(\$2, \$3\) AND state IN \(\$4, \$5, \$6, \$7\) AND subject_id IN \(\$8, \$9\) ORDER BY decision_key, step DESC\) d WHERE TRUE ORDER BY d\.settled_at DESC LIMIT \$10$/);
+    expect(q.params).toEqual(['org_edurankai', 'promotion', 'offboarding', 'approved', 'conditionally_approved', 'rejected', 'deferred', 'b1', 'b2', 20]);
+  });
+
+  it('departures are filtered on that settling row once it is picked, never on an earlier one', async () => {
+    world.respond = () => [];
+    await registryDecisionsAbout({ subjectIds: null, categories: ['promotion'], agreedWithSystem: false });
+    const q = world.sent[0];
+    const inner = q.text.slice(q.text.indexOf('FROM (SELECT DISTINCT ON'), q.text.indexOf(') d WHERE'));
+    expect(inner).toMatch(/AND TRUE ORDER BY decision_key, step DESC$/);
+    expect(inner).not.toMatch(/agreed_with_system =/);
+    expect(q.text).toMatch(/\) d WHERE d\.agreed_with_system = FALSE ORDER BY d\.settled_at DESC LIMIT \$7$/);
+    expect(q.params).toEqual(['org_edurankai', 'promotion', 'approved', 'conditionally_approved', 'rejected', 'deferred', 50]);
+    world.sent = [];
+    await registryDecisionsAbout({ subjectIds: null, categories: ['promotion'], agreedWithSystem: true, states: ['implemented'], limit: 10000 });
+    expect(world.sent[0].text).toMatch(/\) d WHERE d\.agreed_with_system = TRUE ORDER BY/);
+    expect(world.sent[0].params).toEqual(['org_edurankai', 'promotion', 'implemented', 500]);
+  });
+
+  it('no subjects, or no categories, reads nothing and sends nothing', async () => {
+    const none = { readable: true, installed: true, decisions: [] };
+    expect(await registryDecisionsAbout({ subjectIds: [], categories: ['promotion'] })).toEqual(none);
+    expect(await registryDecisionsAbout({ subjectIds: ['  ', ''], categories: ['promotion'] })).toEqual(none);
+    expect(await registryDecisionsAbout({ subjectIds: null, categories: [] })).toEqual(none);
+    expect(world.sent).toEqual([]);
+  });
+
+  it('a database the registry has not reached holds none; any other failure is unreadable, not none', async () => {
+    const ask = () => registryDecisionsAbout({ subjectIds: ['b1'], categories: ['promotion'] });
+    world.respond = () => pgErr('42703', 'column "decision_key" does not exist');
+    expect(await ask()).toEqual({ readable: true, installed: false, decisions: [] });
+    world.respond = () => pgErr('42P01', 'relation "hgov_decision_log" does not exist');
+    expect(await ask()).toEqual({ readable: true, installed: false, decisions: [] });
+    world.respond = () => pgErr('57014', 'canceling statement due to statement timeout');
+    expect(await ask()).toEqual({ readable: false, reason: 'canceling statement due to statement timeout' });
   });
 });
 

@@ -31,8 +31,8 @@
 //      id of a recommendation already stored through ai-boundary.
 //
 // WHAT YOU CANNOT DO THROUGH THIS SURFACE, BY DESIGN: record a decision. Decisions belong to
-// src/lib/ai-boundary.ts and its recordHumanDecision(), which enforces the override reason in a
-// CHECK constraint. This engine reads them and never writes one.
+// src/lib/ai-boundary.ts and its recordConsequentialDecision(), which records them in the decision
+// registry, whose rules require an override's reason. This engine reads them and never writes one.
 
 // --- generation ---------------------------------------------------------------------------------
 export { generateReport } from './engine';

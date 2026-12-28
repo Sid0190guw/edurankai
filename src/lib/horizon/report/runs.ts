@@ -18,12 +18,13 @@
 //
 // THERE IS NO DECISION COLUMN ON THIS TABLE AND THERE WILL NOT BE ONE.
 //
-// Human decisions live in `ai_human_decisions`, owned by src/lib/ai-boundary.ts, which enforces —
-// in a CHECK constraint as well as in code — that a decision departing from a recommendation records
-// why. Adding `decision` and `decided_by` here would create a second place a decision can be stored,
-// with none of that enforcement, and within a release the two would disagree about what somebody
-// decided. Section 6 of every document in this engine is READ from ai_human_decisions and from the
-// owning patches' own decision tables. Nothing here writes one.
+// Human decisions are recorded through src/lib/ai-boundary.ts in the decision registry
+// (hgov_decision_log), whose rules require that a decision departing from a recommendation records
+// why; older ones are in `ai_human_decisions`. Adding `decision` and `decided_by` here would create
+// another place a decision can be stored, with none of that enforcement, and within a release the two
+// would disagree about what somebody decided. Section 6 of every document in this engine is READ
+// through ai-boundary's decisionsFor() and from the owning patches' own decision tables. Nothing here
+// writes one.
 //
 // Nor does this table hold employee data of its own. Every fact inside `document` was read from
 // another patch's relation through a provider, and the document is a snapshot of what was shown —
