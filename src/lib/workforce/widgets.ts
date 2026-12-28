@@ -1036,6 +1036,26 @@ export const WIDGETS: readonly WidgetDefinition[] = [
       'this is the one row belonging to someone else that a personal workspace may read.',
   },
   {
+    key: 'hr_partner.card',
+    title: 'Your HR partner',
+    group: 'people',
+    dataSource:
+      'hr_partner_assignments in force today for the viewer, their team (org_employee_assignments, ' +
+      'org_teams) or their department, through partnersForPerson() in src/lib/hr/partner-register.ts. ' +
+      'Partner name and designation only.',
+    requires: [],
+    audience: withEmployeeRecord,
+    priority: 602,
+    size: 'sm',
+    render: 'identity',
+    href: null,
+    notes:
+      'INFORMATION, NOT ACCESS (AD-7): naming an HR partner routes no ticket and opens nothing, and the ' +
+      'card says so. The register is created by Create module tables; until then the card renders ' +
+      'nothing at all rather than "none". Installed with nobody named, it says so, because that is the ' +
+      'sentence that gets one named. A failed read says it failed, never that there is nobody.',
+  },
+  {
     key: 'department.card',
     title: 'Your department',
     group: 'people',

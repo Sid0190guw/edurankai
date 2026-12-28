@@ -181,7 +181,7 @@ Last updated: 2026-12-28.
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
   ("The decision registry's spine"). Merged as #92 and checked live; the registry itself is not live
   until the owner runs its schema.
-- The six decisions in the registry, XXII slice B2 (this pull request): the AI boundary's guards for
+- The six decisions in the registry, XXII slice B2: the AI boundary's guards for
   hiring, rejection, termination, promotion, compensation and discipline (`src/lib/ai-boundary.ts`) record
   each decision in the registry through `recordDecisionEvent()`, as two rows under one correlation id
   (proposed, then how it was settled), with the recommendation cited by id and a departure from it held to
@@ -191,7 +191,19 @@ Last updated: 2026-12-28.
   both. Nothing calls the guards yet; the switch's catalogue row comes with B3. HR intelligence still
   counts only the older table, which is the owner's decision 16. What it leaves is in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-  ("The six decisions in the registry").
+  ("The six decisions in the registry"). Merged as #93 and checked live; nothing calls it there yet.
+- The HR partner register, XXIII slice J1 (this pull request): `hr_partner_assignments`
+  (`src/lib/hr/partner-schema.ts`), its pure rules (`src/lib/hr/partner-rule.ts`) and its store
+  (`src/lib/hr/partner-register.ts`). The HR desk names a primary, a secondary and an escalation HR partner
+  for a department, a team or one person on `/portal/hr/partners`, ends or withdraws one with a reason, and
+  sees who has none and what each partner holds. A person's partner is found most specific first (them,
+  their team and its parents, their department), role by role, passing over a partner who can no longer
+  act as one. The person sees theirs on `/portal/employee` and the track portals; HR on each record.
+  Information only (AD-7): it writes no routing edge until XXIII owner decision 1. No switch: until the
+  owner presses **Create module tables** (the `hr-partner-register` module) or pastes
+  `db/hr-partner-register.sql`, the page says it is not set up and the portal shows no card. What it leaves
+  is in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+  ("The HR partner register").
 
 ## How to resume
 
@@ -201,8 +213,9 @@ Last updated: 2026-12-28.
    (credentials, leadership recommendations, the decision log, founder governance) and XXIII (employee
    journey, people care, organisational needs) are saved in this folder and traced section by section in
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
-   and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is built
-   (AD-6: the owner confirms the decision and runs its schema). Next XXIII's J1 and N1, then the plan's own order, which places Recruitment C3 (stored
+   and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is done
+   (#93; AD-6: the owner confirms the decision and runs its schema). XXIII's HR partner register (J1) is built
+   (AD-7; the owner runs its schema). Next N1, then the plan's own order, which places Recruitment C3 (stored
    acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

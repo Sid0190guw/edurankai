@@ -40,6 +40,8 @@ import {
   requireHrDesk, readRecord, readAttendanceMonth, readLeaveLines, attendanceLabel, alertBand, daysBetween,
   type DeskRecord,
 } from '@/lib/workforce/hr-desk';
+import { partnersForPerson, NOT_SET_UP as PARTNERS_NOT_SET_UP, type PersonPartners, type PartnerCardEntry } from '@/lib/hr/partner-register';
+import { roleLabel as partnerRoleLabel, dayWords } from '@/lib/hr/partner-rule';
 
 const user = Astro.locals.user as any;
 // Lower-cased once, here: a uuid is the same uuid in either case, and every comparison on this page
@@ -125,6 +127,7 @@ let probationError = '';
 let hired: HiredRoleRead | null = null;
 let engagement: Engagement | null = null;
 let engagementError = '';
+let partners: PersonPartners | null = null;
 
 if (gate.ok) {
   if (!isUuid(id)) {
@@ -166,6 +169,10 @@ if (gate.ok) {
     const eng = await listEngagements({ employeeId: rec.id });
     if (eng.ready) engagement = eng.value[0] || null;
     else engagementError = eng.error;
+    // Their HR partners (src/lib/hr/partner-register.ts). Information only: it opens nothing for anybody.
+    // Not read for a closed record: nobody looks after somebody who has left, and the coverage list
+    // counts open records only.
+    if (rec.isActive) partners = await partnersForPerson(rec.id, today, { forSelf: false });
   }
 }
 
@@ -234,6 +241,26 @@ const onboardingNote = !rec ? ''
   : onboardingKey === 'pending' ? 'Their joining form has not been submitted yet. There is nothing to finish until it is sent and checked.'
   : '';
 
+// THEIR HR PARTNERS: one line per role, or the reason none can be shown.
+const partnerValue = (e: PartnerCardEntry) => e.name + (e.designation ? ', ' + e.designation : '') + '. ' + e.basis
+  + (e.until ? ', last day ' + dayWords(e.until) : '') + '.';
+const partnerNote = !partners ? ''
+  : partners.state === 'not-installed' ? PARTNERS_NOT_SET_UP
+  : partners.state === 'failed' ? 'Their HR partner could not be read just now: ' + partners.reason + '. This is not a statement that they have none.'
+  : partners.state === 'no-record' ? 'Their HR partner could not be looked up for this record.'
+  : '';
+const partnerLines = partners && partners.state === 'ok'
+  ? [
+    { label: partnerRoleLabel('primary'), value: partners.primary ? partnerValue(partners.primary) : 'None named. They have no accountable HR contact yet.' },
+    ...(partners.secondary ? [{ label: partnerRoleLabel('secondary'), value: partnerValue(partners.secondary) }] : []),
+    ...(partners.escalation ? [{ label: partnerRoleLabel('escalation'), value: partnerValue(partners.escalation) }] : []),
+  ]
+  : [];
+const partnerTeamsNote = partners && partners.state === 'ok' && partners.teamsUnread
+  ? 'Their team could not be read just now, so a partner named for their team may be missing here.'
+  : '';
+const partnerHref = rec && rec.isActive && partners && partners.state === 'ok' ? '/portal/hr/partners?person=' + encodeURIComponent(String(rec.id).toLowerCase()) + '#name' : '';
+
 // The paperwork that belongs to this person, each on the page that owns it. Nothing here decides it.
 const taskHref = rec ? '/portal/tasks?assign=' + encodeURIComponent(String(rec.id).toLowerCase()) + '#assign' : '';
 const canGiveTask = !!rec && rec.isActive && !isOwnRecord;
@@ -294,6 +321,29 @@ if (!flash && rec && isComplete && doneParams.get('done') === 'complete') {
           <dt>Work mode</dt><dd>{opt(rec.workMode)}</dd>
         </dl>
       </div>
+
+      {partners && (
+        <Fragment>
+          <p class="hd-sec">HR partner</p>
+          <div class="hd-card">
+            {partnerNote && <p class="hd-muted">{partnerNote}</p>}
+            {partnerLines.length > 0 && (
+              <dl class="hd-dl">
+                {partnerLines.map((l) => (
+                  <Fragment><dt>{l.label}</dt><dd>{l.value}</dd></Fragment>
+                ))}
+              </dl>
+            )}
+            {partnerTeamsNote && <p class="hd-muted" style="margin-top:8px;">{partnerTeamsNote}</p>}
+            {partnerHref && (
+              <div class="hd-row" style="margin-top:6px;">
+                <a href={partnerHref}>Name a partner for them alone</a>
+                <span class="hd-meta">Their department's or team's partner is set on HR partners.</span>
+              </div>
+            )}
+          </div>
+        </Fragment>
+      )}
 
       <p class="hd-sec">Onboarding</p>
       <div class="hd-card">

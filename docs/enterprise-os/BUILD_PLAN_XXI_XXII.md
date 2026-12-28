@@ -253,7 +253,7 @@ Each slice is one pull request, testable without a database. Any slice that chan
    - Adds: `ai-boundary.ts` guards write spine rows, and `ai_recommendations` is referenced by id.
    - Extends: `src/lib/ai-boundary.ts`.
    - Tests: pure tests plus database-fake tests, including one that no code path writes `ai_human_decisions` any more.
-   - **Built (this pull request).** Where it differs from the lines above:
+   - **Built (#93).** Where it differs from the lines above:
      - The six decisions the boundary reserves for a person each have a registry category: hiring
        `applicant_selection`, rejection `applicant_rejection`, termination `offboarding`, promotion `promotion`,
        compensation `compensation_approval`, discipline `warning_issuance`.
@@ -285,7 +285,9 @@ Each slice is one pull request, testable without a database. Any slice that chan
      - completion issue and hold;
      - HR document issue and revoke;
      - certificate issue, correction and revoke;
-     - applied promotions.
+     - applied promotions;
+     - HR partner assignment changes (XXIII J1, for XXIII-47): naming, ending and withdrawing a partner, under the
+       correlation id J1 already writes on its audit line.
 
      A failed spine write is returned and tracked, as `logAudit()` failures are, except where the existing path already fails closed.
      Idempotency comes from a unique decision key, state and source.
@@ -475,6 +477,31 @@ dependencies. Where a slice needs another directive's slice, it says so.
      HR referral (`requestHrSupport()`) is routed by its requester, so it is routed to the person's partner instead of
      the manager's.
    - Until then the register is information only and changes nothing a person can open.
+   - **Built (this pull request).** Where it differs from the lines above:
+     - The scopes are a department, a team or one person. A team resolves from `org_teams` and the person's open
+       primary posting in `org_employee_assignments`, up through its parent teams (at most eight); the department is
+       the record's own, or the nearest team's when the record has none. Each role is looked for on its own, so a team
+       with its own primary partner can still take its escalation from the department.
+     - Dates are days, both ends inclusive. Naming a partner from a day replaces whoever holds that scope and role from
+       that day on: a row that started earlier ends the day before, and one that had not started is withdrawn. One
+       person holds one role for a scope. A partial unique index allows one open-ended row per scope and role, so two
+       people naming one at the same moment cannot both succeed.
+     - An assignment is ended on a last day or, when entered in error, withdrawn. Both need a written reason, and
+       nothing is deleted. Each change writes one audit line (`hr_partner.assign`, `hr_partner.end`,
+       `hr_partner.withdraw`) with a correlation id.
+     - Who may be named: an open employee record, not an internship, whose switched-on sign-in holds the HR desk. A
+       partner who stops qualifying is passed over, so the people they covered fall to the next partner up, and the
+       register lists them under "Needs replacing". Anybody the HR desk admits may name, end or withdraw; each write
+       runs that gate itself.
+     - No switch: the table is the gate. Until the owner presses **Create module tables** (the `hr-partner-register`
+       module) or pastes `db/hr-partner-register.sql`, the register page says it is not set up and the portal shows no
+       card.
+     - Shown on `/portal/hr/partners` (a new HR desk tab), on each record at `/portal/hr/people/[id]`, as the
+       `hr_partner.card` widget on `/portal/employee`, and as a line on the five track portals.
+     - Workload is counts only: the people each partner is the one found for, by role; HR tickets assigned to them and
+       not resolved; onboarding steps they own that are not done. Nothing counts hires.
+     - Not built: recording the changes in the decision registry (XXIII-47) moves to B3's hooks, because B3 adds the
+       registry's switch and its capture pattern; and no routing edge is written (owner decision 1).
 2. **J2. The missing events, then journey stages (XXIII-1).** First, emit the nine event types `src/lib/hr-events.ts`
    defines and nothing writes (applied, interview completed, offer accepted, joined, promoted, transferred, leave
    approved, review completed, exited), each after the write that owns it, and emit `GoalCreated` where a goal is

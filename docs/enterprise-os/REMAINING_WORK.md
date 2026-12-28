@@ -76,8 +76,9 @@ In the order it will be done. Each item names what proves it finished.
 7. **Directives XXI and XXII, in the order of [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).** Intake
    integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. The
    decision registry's spine (B1, AD-6) is done (#92) and switched off. B2, which records the six
-   decisions the AI boundary reserves for a person in it, is built in this pull request; nothing calls
-   those guards yet. Next XXIII's J1 and N1, then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
+   decisions the AI boundary reserves for a person in it, is done (#93); nothing calls those guards yet.
+   XXIII's HR partner register (J1) is built in this pull request and needs Create module tables. Next N1,
+   then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
    and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
    part of the plan.
 
@@ -116,6 +117,13 @@ In the order it will be done. Each item names what proves it finished.
   (two rows, `hgov_decision_log_no_change` and `hgov_decision_log_no_truncate`). The undo is
   `db/decision-registry-rollback.sql`, which does nothing until its `confirm` line is changed and refuses
   once any decision is recorded.
+- For the HR partner register (J1): pressing **Create module tables** (the `hr-partner-register` module),
+  or pasting `db/hr-partner-register.sql` into the Supabase SQL editor. It creates one empty table,
+  `hr_partner_assignments`, and three indexes; no existing table changes. To check it afterwards, counts
+  only: `SELECT status, COUNT(*) FROM hr_partner_assignments GROUP BY status;` The undo is
+  `db/hr-partner-register-rollback.sql`, which does nothing until its `confirm` line is changed.
+- Confirming AD-7 (an HR partner assignment is information, not access) and XXIII owner decision 1
+  (whether it ever routes a person's HR tickets and onboarding steps to their partner).
 - Confirming AD-6 (the registry is built on `hgov_decision_log`). B1 and B2 are built on it and change
   nothing anybody sees; choosing otherwise is the rollback above while the registry is still empty.
 - Whether HR intelligence may count the decisions on the six that the registry now holds (XXII owner
@@ -294,6 +302,22 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the HR partner register (J1). None of them affects anything live until the owner creates its table.
+
+- Nobody is told when they are named, replaced or passed over. The register shows it; telling the
+  partner and the person comes with the slices that read the register (J4, J6, J7).
+- A partner who stops qualifying (record closed, sign-in off, desk taken back) is passed over at once, so
+  the people they covered fall to the next partner up or to none, until HR names another. They are listed
+  under "Needs replacing"; nothing names a replacement by itself.
+- A team's partner applies through a person's open primary posting only; a secondary posting is not read.
+- The coverage list counts open records up to 5,000 by name, and the page says so past that.
+- An assignment is matched to a department however its id is cased, but the department's name on a
+  person's card is joined exactly, as elsewhere on the HR desk; a record whose department id differs only
+  in case shows "For your department" without the name.
+- The register does not know when a partner is away: the secondary partner is shown, not used in their
+  place. That comes with the people-care slices.
+- Changes are in the action log with a correlation id, not yet in the decision registry (B3's hooks).
 
 From the six decisions in the registry (B2). None of them affects anything live, since nothing calls the
 guards and the registry is switched off.

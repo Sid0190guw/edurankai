@@ -1,0 +1,472 @@
+---
+// /portal/hr/partners — THE HR PARTNER REGISTER (Directive XXIII slice J1): who is the primary, the
+// secondary and the escalation HR partner for each department, team and person, who has none, and what
+// each partner holds.
+//
+// GATE FIRST. requireHrDesk() runs before any read or POST, and each of the three writes runs it again
+// inside src/lib/hr/partner-register.ts, so this page cannot change anything its reader may not. A form
+// sent from another site is refused by name.
+//
+// INFORMATION, NOT ACCESS (AD-7). Naming a partner changes nothing anybody can open: HR tickets and
+// onboarding steps are not routed by it, and no organisation-graph edge is written. Whether it ever is
+// is the owner's decision 1 for Directive XXIII. The page says so where a partner is named.
+//
+// WHAT IS SHOWN: names, titles and departments, dates, who made each change and why, and counts. Never
+// an email address and nothing else from anybody's record. Every read that fails says why in place of
+// its list; none is shown as "nobody".
+//
+// A finished write redirects (303) to a plain GET carrying only a known code, so reloading the page
+// never repeats it and nothing a stranger puts in a link is printed back.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { civilToday } from '@/lib/page-safety';
+import {
+  readStanding, readHistory, readScopeOptions, nameScopes, readPartnerCandidates, readCoverage, readWorkload,
+  readPersonOption, assignPartner, endPartnerAssignment, withdrawPartnerAssignment, NOT_SET_UP, STANDING_LIMIT, PEOPLE_LIMIT,
+  type StandingAssignment, type HistoryRow, type PartnerCandidate, type PersonOption, type ScopeOptions,
+  type CoverageRead, type WorkloadRead, type PartnerWrite,
+} from '@/lib/hr/partner-register';
+import {
+  PARTNER_ROLES, COVERAGE_KINDS, PARTNER_RESPONSIBILITIES, roleLabel, roleInSentence, roleShort, roleHint, scopeLabel, coverageLabel,
+  coverageHint, dayWords, inForceOn, standingSentence, normId, NOTE_MAX, REASON_MAX,
+} from '@/lib/hr/partner-rule';
+
+const PAGE = '/portal/hr/partners';
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const today = civilToday();
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const url = new URL(Astro.request.url);
+const personParam = normId(url.searchParams.get('person') || '');
+const doneCode = String(url.searchParams.get('done') || '');
+const closedCount = Math.max(0, Math.min(99, Math.floor(Number(url.searchParams.get('closed') || 0) || 0)));
+const withdrewCount = Math.max(0, Math.min(99, Math.floor(Number(url.searchParams.get('withdrew') || 0) || 0)));
+const auditMissing = url.searchParams.get('audit') === '0';
+const doneText = (code: string): string => (code === 'assigned'
+  ? 'The partner is named.'
+  : code === 'ended'
+    ? 'The assignment now ends on the day you gave. It stays on record for the days it covered.'
+    : code === 'withdrawn'
+      ? 'The assignment is withdrawn. It counts on no day, and stays on record with your reason.'
+      : '');
+const successParts = [
+  doneText(doneCode),
+  doneCode === 'assigned' && closedCount > 0 ? 'Whoever held it before now ends the day before.' : '',
+  doneCode === 'assigned' && withdrewCount > 0 ? 'An assignment that had not started yet was withdrawn, because it never took effect.' : '',
+  doneText(doneCode) && auditMissing ? 'The audit line could not be written; the change stands. Tell the owner.' : '',
+].filter(Boolean);
+const successMsg = successParts.join(' ');
+
+let errorMsg = '';
+if (gate.ok && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    errorMsg = 'That form did not come from this site, so nothing was changed.';
+  } else {
+    let fd: FormData | null = null;
+    try {
+      fd = await Astro.request.formData();
+    } catch (e: any) {
+      console.error('[portal/hr/partners] form', why(e));
+      errorMsg = 'The form could not be read, so nothing was changed. Reload and try again.';
+    }
+    if (fd) {
+      const action = String(fd.get('action') || '');
+      let out: PartnerWrite | null = null;
+      if (action === 'assign') {
+        out = await assignPartner({
+          user, today,
+          input: {
+            scope: fd.get('scope'), role: fd.get('role'), partnerEmployeeId: fd.get('partner'),
+            coverage: fd.get('coverage'), effectiveFrom: fd.get('from'), note: fd.get('note'),
+          },
+        });
+      } else if (action === 'end') {
+        out = await endPartnerAssignment({ user, id: fd.get('id'), lastDay: fd.get('last_day'), reason: fd.get('reason'), today });
+      } else if (action === 'withdraw') {
+        out = await withdrawPartnerAssignment({ user, id: fd.get('id'), reason: fd.get('reason') });
+      } else {
+        errorMsg = 'That action is not offered on this page. Nothing was changed.';
+      }
+      if (out && out.ok) {
+        const q = new URLSearchParams({ done: action === 'assign' ? 'assigned' : action === 'end' ? 'ended' : 'withdrawn' });
+        if (action === 'assign' && out.ended > 0) q.set('closed', String(out.ended));
+        if (action === 'assign' && out.withdrawn > 0) q.set('withdrew', String(out.withdrawn));
+        if (!out.audited) q.set('audit', '0');
+        return Astro.redirect(PAGE + '?' + q.toString(), 303);
+      }
+      if (out) errorMsg = out.error || 'Nothing was changed.';
+    }
+  }
+}
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/partners] compose', why(e));
+}
+
+let installed = true;
+let standingError = '';
+let standingCapped = false;
+let rows: StandingAssignment[] = [];
+let options: ScopeOptions | null = null;
+let scopeNamesError = '';
+let candidates: PartnerCandidate[] = [];
+let candidatesError = '';
+let candidatesCapped = false;
+let excludedInterns = 0;
+let cover: CoverageRead | null = null;
+let workload: WorkloadRead | null = null;
+let history: HistoryRow[] = [];
+let historyError = '';
+let person: PersonOption | null = null;
+let personError = '';
+
+if (gate.ok) {
+  // Sequential on purpose: one desk page, one connection at a time.
+  const standing = await readStanding(today);
+  installed = standing.installed;
+  if (!standing.ok) standingError = standing.reason || 'unknown error';
+  rows = standing.rows;
+  standingCapped = standing.capped;
+  if (installed && standing.ok) {
+    options = await readScopeOptions();
+    const named = await nameScopes(rows, options);
+    if (!named.ok) scopeNamesError = named.reason || 'unknown error';
+    const c = await readPartnerCandidates();
+    if (c.ok) { candidates = c.rows; candidatesCapped = c.capped; excludedInterns = c.excludedInterns; } else candidatesError = c.reason || 'unknown error';
+    cover = await readCoverage(today, rows, options.teams.rows, options.teams.installed && options.teams.ok);
+    const ids = Array.from(new Set(rows.map((r) => r.partnerEmployeeId).concat(candidates.map((p) => p.employeeId))));
+    workload = await readWorkload(ids);
+    const h = await readHistory(today);
+    if (h.ok) { history = h.rows; await nameScopes(history, options); } else historyError = h.reason || 'unknown error';
+    if (personParam) {
+      const p = await readPersonOption(personParam);
+      if (!p.ok) personError = p.reason || 'unknown error';
+      else person = p.person;
+    }
+  }
+}
+
+// What the markup shows, worked out here: comparisons inside JSX are one of this project's known traps.
+const ready = gate.ok && installed && !standingError;
+const inForce = rows.filter((r) => inForceOn(r, today));
+const scheduled = rows.filter((r) => r.effectiveFrom > today);
+const stale = inForce.filter((r) => r.partnerStanding !== 'usable');
+const byName = (a: StandingAssignment, b: StandingAssignment) =>
+  String(a.scopeName || '').localeCompare(String(b.scopeName || '')) || PARTNER_ROLES.indexOf(a.role) - PARTNER_ROLES.indexOf(b.role);
+const groups = [
+  { key: 'department', title: 'Departments', list: rows.filter((r) => r.scopeType === 'department').sort(byName) },
+  { key: 'team', title: 'Teams', list: rows.filter((r) => r.scopeType === 'team').sort(byName) },
+  { key: 'person', title: 'People named one by one', list: rows.filter((r) => r.scopeType === 'person').sort(byName) },
+];
+const scopeText = (r: StandingAssignment) => (r.scopeName || ('A ' + scopeLabel(r.scopeType).toLowerCase() + ' not found by name'));
+const datesText = (r: { effectiveFrom: string; effectiveUntil: string | null }) => {
+  const started = r.effectiveFrom <= today;
+  const from = (started ? 'Since ' : 'Starts ') + dayWords(r.effectiveFrom);
+  return r.effectiveUntil ? from + ', last day ' + dayWords(r.effectiveUntil) : from;
+};
+const madeText = (r: StandingAssignment) => (r.createdByName ? 'Named by ' + r.createdByName + (r.createdOn ? ' on ' + dayWords(r.createdOn) : '') : (r.createdOn ? 'Named on ' + dayWords(r.createdOn) : ''));
+// The end form's default: today, or the first day of one that has not started (it cannot end before it starts).
+const endDefault = (r: StandingAssignment) => (r.effectiveFrom > today ? r.effectiveFrom : today);
+const pillClass = (r: StandingAssignment) => (r.partnerStanding !== 'usable' ? 'hd-pill red' : r.role === 'primary' ? 'hd-pill hot' : 'hd-pill');
+
+const teamOptions = options && options.teams.ok ? options.teams.rows.filter((t) => t.isActive) : [];
+const deptOptions = options && options.departments.ok ? options.departments.rows : [];
+const teamsNote = !options
+  ? ''
+  : !options.teams.installed
+    ? 'Teams are not set up on this database, so partners are named by department or person.'
+    : !options.teams.ok
+      ? 'Teams could not be read just now: ' + (options.teams.reason || 'unknown error')
+      : '';
+const deptNote = options && !options.departments.ok ? 'Departments could not be read just now: ' + (options.departments.reason || 'unknown error') : '';
+const personScope = person && person.isActive ? 'person:' + person.id : '';
+const personClosed = !!person && !person.isActive;
+const canName = ready && candidates.length > 0;
+
+const uncovered = cover && cover.ok ? cover.withoutPrimary.slice(0, 100) : [];
+const uncoveredMore = cover && cover.ok ? Math.max(0, cover.withoutPrimary.length - uncovered.length) : 0;
+const coverageLine = cover && cover.ok
+  ? cover.withPrimary + ' of ' + cover.people + ' people with an open record have a primary HR partner; '
+    + cover.withoutPrimary.length + ' have none.'
+  : '';
+
+// Everybody to list under workload: anyone holding an assignment, and anyone who could.
+const partnerIds = Array.from(new Set(rows.map((r) => r.partnerEmployeeId).concat(candidates.map((p) => p.employeeId))));
+const nameOf = (id: string) => (rows.find((r) => r.partnerEmployeeId === id)?.partnerName || candidates.find((p) => p.employeeId === id)?.name || 'Unnamed record');
+const titleOf = (id: string) => (candidates.find((p) => p.employeeId === id)?.designation || rows.find((r) => r.partnerEmployeeId === id)?.partnerDesignation || null);
+const countText = (read: { ok: boolean; installed: boolean; counts: Map<string, number>; reason: string | null } | undefined, id: string, what: string, missing: string) => {
+  if (!read) return '';
+  if (!read.installed) return missing;
+  if (!read.ok) return what + ' could not be read just now';
+  const n = read.counts.get(id) || 0;
+  return n + ' ' + what.toLowerCase();
+};
+const workRows = partnerIds.map((id) => {
+  const load = cover && cover.ok ? (cover.byPartner.get(id) || { primary: 0, secondary: 0, escalation: 0 }) : null;
+  const held = rows.filter((r) => r.partnerEmployeeId === id);
+  return {
+    id,
+    name: nameOf(id),
+    title: titleOf(id),
+    peopleText: load
+      ? 'Primary for ' + load.primary + ', secondary for ' + load.secondary + ', escalation for ' + load.escalation
+      : 'People covered could not be counted just now',
+    heldText: held.length === 0
+      ? 'Holds no assignment'
+      : held.length + (held.length === 1 ? ' assignment' : ' assignments') + ', ' + held.filter((r) => r.coverage === 'dedicated').length + ' dedicated',
+    ticketsText: countText(workload?.tickets, id, 'Open HR tickets', 'The helpdesk is not set up on this database'),
+    onboardingText: countText(workload?.onboarding, id, 'Onboarding steps not done', 'The onboarding journey is not set up on this database'),
+    stale: held.some((r) => r.partnerStanding !== 'usable'),
+  };
+}).sort((a, b) => a.name.localeCompare(b.name));
+const historyText = (h: HistoryRow) => (h.status === 'revoked'
+  ? 'Withdrawn' + (h.revokedByName ? ' by ' + h.revokedByName : '') + (h.revokedOn ? ' on ' + dayWords(h.revokedOn) : '') + (h.revokeReason ? ': ' + h.revokeReason : '')
+  : 'Ended' + (h.endedByName ? ' by ' + h.endedByName : '') + (h.endedOn ? ' on ' + dayWords(h.endedOn) : '') + (h.endReason ? ': ' + h.endReason : ''));
+---
+<HrDeskFrame title="HR partners" active="partners" decidesLeave={gate.decidesLeave} composed={composed}
+  refusal={gate.ok ? null : { title: gate.title, reason: gate.reason }}>
+  <p class="hd-muted" style="margin-top:4px;">
+    Every person has a named HR partner: primary, secondary and an escalation contact, named for their department,
+    their team or for them alone. The most specific one wins, so a department's partner covers its teams unless a team has its own.
+  </p>
+  <div class="hd-flash note" style="margin-top:10px;">
+    Naming a partner changes nothing anybody can open. HR tickets and onboarding steps are not routed by it, and the
+    partner is not given anybody's records by it. It tells each person, and the HR desk, who their HR contact is.
+  </div>
+
+  {successMsg && <div class="hd-flash note" role="status">{successMsg}</div>}
+  {errorMsg && <div class="hd-flash err" role="alert">{errorMsg}</div>}
+
+  {!installed && (
+    <div class="hd-card hd-warn"><p class="hd-muted">{NOT_SET_UP}</p></div>
+  )}
+  {installed && standingError && (
+    <div class="hd-card hd-warn"><p class="hd-muted">The register could not be read just now: {standingError}</p></div>
+  )}
+
+  {ready && (
+    <Fragment>
+      <p class="hd-sec" id="coverage">Who has a partner</p>
+      <div class="hd-card">
+        {cover && !cover.ok
+          ? <p class="hd-muted">Coverage could not be worked out just now: {cover.reason}</p>
+          : (
+            <Fragment>
+              <p class="hd-muted">{coverageLine}</p>
+              {cover && cover.peopleCapped && <p class="hd-muted" style="margin-top:6px;">Only the first {PEOPLE_LIMIT} people by name were counted.</p>}
+              {cover && cover.teamsUnread && <p class="hd-muted" style="margin-top:6px;">Some teams have a partner, but who is in which team could not be read, so those partners were not counted for anybody.</p>}
+              {uncovered.map((p) => (
+                <div class="hd-row">
+                  <span>
+                    <a href={'/portal/hr/people/' + p.id}>{p.fullName}</a><br />
+                    <span class="hd-meta">{p.designation || 'No title recorded'}{p.departmentName ? ' · ' + p.departmentName : ' · No department recorded'}</span>
+                    {p.partial && <Fragment><br /><span class="hd-meta">{p.partial}</span></Fragment>}
+                  </span>
+                  <a class="hd-btn quiet" href={PAGE + '?person=' + p.id + '#name'}>Name a partner</a>
+                </div>
+              ))}
+              {uncoveredMore > 0 && <p class="hd-muted" style="margin-top:8px;">And {uncoveredMore} more. Naming a partner for their department covers everybody in it at once.</p>}
+            </Fragment>
+          )}
+      </div>
+
+      {stale.length > 0 && (
+        <Fragment>
+          <p class="hd-sec">Needs replacing</p>
+          <div class="hd-card hd-warn">
+            <p class="hd-muted" style="margin-bottom:6px;">These partners can no longer act as one, so they are passed over and the people they covered fall to the next partner up, or to none.</p>
+            {stale.map((r) => (
+              <div class="hd-row">
+                <span>
+                  <strong>{r.partnerName}</strong>, {roleInSentence(r.role)} for {scopeText(r)}<br />
+                  <span class="hd-meta">{standingSentence(r.partnerStanding, r.partnerName)}</span>
+                </span>
+                <span class="hd-pill red">Replace</span>
+              </div>
+            ))}
+          </div>
+        </Fragment>
+      )}
+
+      <p class="hd-sec" id="name">Name a partner</p>
+      <div class="hd-card">
+        {candidatesError && <p class="hd-muted">Who can be named could not be read just now: {candidatesError}</p>}
+        {!candidatesError && candidates.length === 0 && (
+          <p class="hd-muted">Nobody can be named yet. An HR partner needs an open employee record, a sign-in that holds the HR desk, and not an internship. Desk access gives somebody the desk.</p>
+        )}
+        {personError && <p class="hd-muted">That person could not be read just now: {personError}</p>}
+        {personClosed && <p class="hd-muted">{person && person.fullName}'s record is closed, so no partner is named for them.</p>}
+        {deptNote && <p class="hd-muted">{deptNote}</p>}
+        {teamsNote && <p class="hd-muted">{teamsNote}</p>}
+        {canName && (
+          <form method="post" class="pr-form">
+            <input type="hidden" name="action" value="assign" />
+            <label class="pr-field">
+              <span>For</span>
+              <select class="hd-select" name="scope" required>
+                {!personScope && <option value="">Choose a department or team</option>}
+                {personScope && person && <option value={personScope} selected>{person.fullName}, on their own</option>}
+                {deptOptions.length > 0 && (
+                  <optgroup label="Departments">
+                    {deptOptions.map((d) => <option value={'department:' + d.id}>{d.name}</option>)}
+                  </optgroup>
+                )}
+                {teamOptions.length > 0 && (
+                  <optgroup label="Teams">
+                    {teamOptions.map((t) => <option value={'team:' + t.id}>{t.name}</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+            <label class="pr-field">
+              <span>Role</span>
+              <select class="hd-select" name="role" required>
+                {PARTNER_ROLES.map((r) => <option value={r}>{roleLabel(r)}: {roleHint(r)}</option>)}
+              </select>
+            </label>
+            <label class="pr-field">
+              <span>HR partner</span>
+              <select class="hd-select" name="partner" required>
+                <option value="">Choose somebody on the HR desk</option>
+                {candidates.map((c) => <option value={c.employeeId}>{c.name}{c.designation ? ', ' + c.designation : ''}</option>)}
+              </select>
+            </label>
+            <label class="pr-field">
+              <span>Shared or dedicated</span>
+              <select class="hd-select" name="coverage">
+                {COVERAGE_KINDS.map((k) => <option value={k}>{coverageLabel(k)}: {coverageHint(k)}</option>)}
+              </select>
+            </label>
+            <label class="pr-field">
+              <span>First day</span>
+              <input class="hd-input" type="date" name="from" value={today} required />
+            </label>
+            <label class="pr-field">
+              <span>Note (optional)</span>
+              <input class="hd-input" type="text" name="note" maxlength={NOTE_MAX} placeholder="Why this partner, for the record" />
+            </label>
+            <p class="hd-muted">Naming a partner from a day replaces whoever holds that role there from that day on. Each person holds one role for a scope.</p>
+            <button class="hd-btn" type="submit">Name the partner</button>
+          </form>
+        )}
+        {candidatesCapped && <p class="hd-muted" style="margin-top:8px;">Only the first {candidates.length} people who can be named are listed.</p>}
+        {excludedInterns > 0 && <p class="hd-muted" style="margin-top:8px;">{excludedInterns} on the HR desk are not listed because their record is an internship.</p>}
+      </div>
+
+      <p class="hd-sec" id="assignments">Partners now and to come</p>
+      {scopeNamesError && <div class="hd-flash err">Some names could not be read just now: {scopeNamesError}</div>}
+      {standingCapped && <div class="hd-flash note">Only the first {STANDING_LIMIT} assignments are shown.</div>}
+      {rows.length === 0 && <div class="hd-card"><p class="hd-muted">No partner is named for anything yet.</p></div>}
+      {groups.filter((g) => g.list.length > 0).map((g) => (
+        <div class="hd-card">
+          <p style="font-size:14px;font-weight:700;margin:0 0 4px;">{g.title}</p>
+          {g.list.map((r) => (
+            <div class="hd-row pr-assignment">
+              <span>
+                <strong>{scopeText(r)}</strong>
+                <span class="hd-meta"> · {coverageLabel(r.coverage)}</span><br />
+                <span>{r.partnerName}</span><span class="hd-meta">{r.partnerDesignation ? ', ' + r.partnerDesignation : ''}</span><br />
+                <span class="hd-meta tnum">{datesText(r)}</span>
+                {madeText(r) && <Fragment><br /><span class="hd-meta">{madeText(r)}</span></Fragment>}
+                {r.note && <Fragment><br /><span class="hd-meta">Note: {r.note}</span></Fragment>}
+                {r.partnerStanding !== 'usable' && <Fragment><br /><span class="hd-meta">{standingSentence(r.partnerStanding, r.partnerName)}</span></Fragment>}
+                <details class="pr-act">
+                  <summary>End or withdraw</summary>
+                  <form method="post" class="pr-form">
+                    <input type="hidden" name="action" value="end" />
+                    <input type="hidden" name="id" value={r.id} />
+                    <label class="pr-field">
+                      <span>Last day as partner</span>
+                      <input class="hd-input" type="date" name="last_day" value={endDefault(r)} required />
+                    </label>
+                    <label class="pr-field">
+                      <span>Why it ends</span>
+                      <input class="hd-input" type="text" name="reason" minlength={15} maxlength={REASON_MAX} required placeholder="For example: moving to the recruitment team from Monday" />
+                    </label>
+                    <button class="hd-btn quiet" type="submit">End on that day</button>
+                  </form>
+                  <form method="post" class="pr-form">
+                    <input type="hidden" name="action" value="withdraw" />
+                    <input type="hidden" name="id" value={r.id} />
+                    <p class="hd-muted">Withdraw only what was entered in error: a withdrawn assignment counts on no day, as if it had never been made. To stop a partner from a day, end it instead.</p>
+                    <label class="pr-field">
+                      <span>Why it is withdrawn</span>
+                      <input class="hd-input" type="text" name="reason" minlength={15} maxlength={REASON_MAX} required placeholder="For example: named for the wrong department" />
+                    </label>
+                    <button class="hd-btn quiet" type="submit">Withdraw it</button>
+                  </form>
+                </details>
+              </span>
+              <span class={pillClass(r)}>{roleShort(r.role)}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+      {scheduled.length > 0 && <p class="hd-muted">{scheduled.length} of these start later; they are marked Starts.</p>}
+
+      <p class="hd-sec" id="workload">What each partner holds</p>
+      <div class="hd-card">
+        {workRows.length === 0
+          ? <p class="hd-muted">Nobody holds an assignment, and nobody can be named yet.</p>
+          : workRows.map((w) => (
+            <div class="hd-row">
+              <span>
+                <strong>{w.name}</strong><span class="hd-meta">{w.title ? ', ' + w.title : ''}</span><br />
+                <span class="hd-meta">{w.peopleText}</span><br />
+                <span class="hd-meta">{w.heldText}</span><br />
+                <span class="hd-meta">{w.ticketsText}{w.onboardingText ? ' · ' + w.onboardingText : ''}</span>
+              </span>
+              {w.stale && <span class="hd-pill red">Replace</span>}
+            </div>
+          ))}
+        <p class="hd-muted" style="margin-top:8px;">
+          People are counted where this partner is the one found for them. HR tickets are those assigned to the partner
+          and not yet resolved; onboarding steps are those they own that are not done. Nothing here counts hires.
+        </p>
+      </div>
+
+      <p class="hd-sec">What an HR partner looks after</p>
+      <div class="hd-card">
+        <p class="hd-muted">{PARTNER_RESPONSIBILITIES.join(', ')}.</p>
+      </div>
+
+      <p class="hd-sec" id="history">Ended and withdrawn</p>
+      <div class="hd-card">
+        {historyError
+          ? <p class="hd-muted">The history could not be read just now: {historyError}</p>
+          : history.length === 0
+            ? <p class="hd-muted">Nothing has ended or been withdrawn yet.</p>
+            : history.map((h) => (
+              <div class="hd-row">
+                <span>
+                  <strong>{scopeText(h)}</strong><span class="hd-meta"> · {roleShort(h.role)}</span><br />
+                  <span>{h.partnerName}</span><br />
+                  <span class="hd-meta tnum">{dayWords(h.effectiveFrom)}{h.effectiveUntil ? ' to ' + dayWords(h.effectiveUntil) : ''}</span><br />
+                  <span class="hd-meta">{historyText(h)}</span>
+                </span>
+                <span class="hd-pill">{h.status === 'revoked' ? 'Withdrawn' : 'Ended'}</span>
+              </div>
+            ))}
+      </div>
+    </Fragment>
+  )}
+</HrDeskFrame>
+
+<style>
+  .pr-form { display: grid; gap: 10px; margin-top: 4px; }
+  .pr-field { display: grid; gap: 4px; font-size: 13px; color: #5c5349; }
+  .pr-field .hd-input, .pr-field .hd-select { width: 100%; }
+  .pr-act { margin-top: 8px; }
+  .pr-act summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #1a1510; min-height: 32px; display: flex; align-items: center; }
+  .pr-act summary:focus-visible { outline: 2px solid #FF4F00; outline-offset: 2px; }
+  .pr-act .pr-form { border-top: 1px solid #f1ebe0; padding-top: 10px; margin-top: 8px; }
+  .pr-assignment > span:first-child { min-width: 0; flex: 1 1 auto; }
+</style>

@@ -115,6 +115,23 @@ export async function loadTrackPortal(user: any, url: URL, track: Track): Promis
     console.error('[portal-page] workbench', err?.cause?.message || err?.message);
   }
 
+  // THEIR HR PARTNER (Directive XXIII slice J1), from the HR partner register: named for them, for their
+  // team, or for their department. Information only; it routes nothing. Shown once the register is set
+  // up; a register that is not set up, or a read that did not answer, adds no line (never "none named"),
+  // and the failure is logged.
+  try {
+    const { partnersForPerson } = await import('@/lib/hr/partner-register');
+    const { civilToday } = await import('@/lib/page-safety');
+    const p = await partnersForPerson(ws.employeeId, civilToday(), { forSelf: true });
+    if (p.state === 'ok') {
+      facts.push({ label: 'HR partner', value: p.primary ? p.primary.name + (p.primary.designation ? ', ' + p.primary.designation : '') : 'Not named yet' });
+    } else if (p.state === 'failed') {
+      console.error('[portal-page] hr partner', p.reason);
+    }
+  } catch (err: any) {
+    console.error('[portal-page] hr partner', err?.cause?.message || err?.message);
+  }
+
   let openTasks: number | null = null;
   try {
     const { taskCounts } = await import('@/lib/employee-tasks');
