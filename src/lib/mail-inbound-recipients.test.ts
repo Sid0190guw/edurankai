@@ -143,6 +143,41 @@ describe('an arriving message when the mail platform is only partly set up', () 
   });
 });
 
+// THE STATEMENT ITSELF, BECAUSE A FAKE DATABASE ACCEPTS ANY STATEMENT. One arm of the configured lookup
+// selected a bare `id` from three joined tables that each have one. Postgres refuses that statement
+// before it reads a row (42702, "column reference "id" is ambiguous"), so once the mail-platform tables
+// existed every arriving message failed here, and the scheduled poll on 30 December, the first after
+// #96, stopped on it with sqlstate=42702. The fake above answered it with rows. These read the text
+// the code sends instead: every column it selects names its table, and no column is a bare `id`.
+describe('the configured lookup as Postgres reads it', () => {
+  const lookupText = async () => {
+    w.configured = [];
+    await resolveInboundRecipients(ADDRESS);
+    const s = w.sent.find((x) => x.text.includes('WITH targets AS'));
+    expect(s).toBeTruthy();
+    return s!.text;
+  };
+
+  it('names the table of every column it selects, in each arm and in the outer select', async () => {
+    const text = await lookupText();
+    const lists = [...text.matchAll(/SELECT (.+?) FROM /g)].map((m) => m[1]);
+    // Six arms, the outer select, and the two EXISTS checks.
+    expect(lists.length).toBe(9);
+    for (const list of lists) {
+      for (const item of list.split(', ')) {
+        expect(item, 'in: SELECT ' + list).toMatch(/^(1|[a-z_]+\.[a-z_]+( AS [a-z_]+)?)$/);
+      }
+    }
+  });
+
+  it('never refers to a bare id, which every one of its tables has', async () => {
+    const text = await lookupText();
+    expect(text.match(/(^|[^.\w])id\b/g)).toBeNull();
+    // The arm that broke: the mailbox found by its own primary address.
+    expect(text).toContain('SELECT m.id AS mailbox_id FROM mp_mailboxes m JOIN mp_organizations o');
+  });
+});
+
 describe('what the delivery writes', () => {
   it('stores a message with a NUL character and over-long headers, cleaned to fit', async () => {
     await deliverInbound({

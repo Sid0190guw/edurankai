@@ -229,9 +229,14 @@ export async function resolveInboundRecipients(email: string): Promise<ResolvedU
   await ensureMailSchema();
   const address = normalizeEmail(email);
   try {
+    // EVERY COLUMN BELOW NAMES ITS TABLE. The second arm used to select a bare `id` from three joined
+    // tables that each have one, and Postgres refuses that statement whatever is in the tables
+    // ("column reference "id" is ambiguous", 42702). It is not a schema error, so nothing fell back:
+    // once the mail-platform tables existed, every arriving message failed here, and on the IMAP door
+    // the poll held its place on the first one and delivered nothing after it.
     const result = rows<ConfiguredMailboxRecipientRow>(await db.execute(sql`
       WITH targets AS (
-        SELECT mailbox_id
+        SELECT a.mailbox_id
         FROM mp_email_addresses a
         JOIN mp_domains d ON d.id = a.domain_id AND d.org_id = a.org_id
         WHERE lower(a.address) = ${address}
@@ -242,7 +247,7 @@ export async function resolveInboundRecipients(email: string): Promise<ResolvedU
           AND d.status = 'verified'
           AND d.purpose IN ('receiving', 'both')
         UNION
-        SELECT id AS mailbox_id
+        SELECT m.id AS mailbox_id
         FROM mp_mailboxes m
         JOIN mp_organizations o ON o.id = m.org_id
         JOIN mp_domains d ON d.org_id = m.org_id
