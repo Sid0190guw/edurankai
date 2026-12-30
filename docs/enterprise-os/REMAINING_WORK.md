@@ -130,6 +130,18 @@ In the order it will be done. Each item names what proves it finished.
   it stops with a sentence naming it and nothing is kept. To check it afterwards, counts only:
   `SELECT status, COUNT(*) FROM org_requirements GROUP BY status;`
   The undo is `db/requirement-registry-rollback.sql`, which does nothing until its `confirm` line is changed.
+- For the absence switch (the owner's report of 2026-12-30): pressing **Create module tables** (the
+  `hr-absence-switch` module), or pasting `db/hr-absence-switch.sql` into the Supabase SQL editor. It creates three
+  empty tables, `hr_absence_switch_settings`, `hr_absence_switch_offs` and `hr_absence_switch_warnings`, and their
+  indexes. Then it switches row security on for those three and takes every privilege on them away from the `anon`
+  and `authenticated` roles. No existing table changes. Then, at `/admin/hr/attendance/absence-switch`, press
+  Preview and read who the morning run would warn or switch off and why. Anybody whose attendance is marked in
+  batches rather than every day would show up there. Then turn the rule on, with the day it counts from. To check
+  it afterwards, counts only: `SELECT COUNT(*) FILTER (WHERE restored_at IS NULL) AS off_now, COUNT(*) AS ever
+  FROM hr_absence_switch_offs;` The undo is `db/hr-absence-switch-rollback.sql`, which does nothing until its
+  `confirm` line is changed. Switch every sign-in that is still off back on before running it.
+- Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
+  core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
   9). Nothing in the application records an approval owner, so each is one line pasted into the Supabase SQL
   editor:
@@ -326,6 +338,27 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the absence switch (2026-12-30).
+
+- A person whose sign-in is off is refused at the sign-in screen the same way as a wrong password: the screen
+  never says whether an account exists or is switched off. They learn why from the email, or from their lead.
+- A sign-in switched back on here comes back on if the employee record is still open, even if somebody also
+  deactivated the account on `/admin/users` while it was off for absence. That person's switch-off then shows
+  "the sign-in came back on". Deactivate on the employee record instead, which keeps it off.
+- The attendance sweep's flags are separate. A person whose sign-in is off can still be flagged at five, seven and
+  nine working days, as before.
+- A sign-in left off for 30 days counts as a closed account for face sign-in retention
+  (`src/lib/auth/face-erasure.ts`): the nightly face retention run deletes the enrolment, and the person enrols
+  again after their sign-in is back on. Whether a sign-in switched off for absence should be kept out of that
+  rule is the owner's decision; it is unchanged.
+- Days are counted as the attendance sweep counts them, ending yesterday in UTC. The morning run is at 04:10 UTC
+  (09:40 in India), when the two calendars agree; a preview run after 18:30 UTC counts one day earlier.
+- People on core hours (senior staff and leads, the HR leads included) and officers are left out, because
+  `src/lib/engagement-policy.ts` gives their engagements no attendance component. Covering them is the owner's
+  decision.
+- The run reads at most the people the attendance sweep assesses in one run (2,000). Past that, the preview and
+  the run's report say how far it got.
 
 From the HR letters on the HR desk (2026-12-30).
 

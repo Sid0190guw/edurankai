@@ -498,6 +498,10 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Requirement registry', table: 'org_requirements', owner: 'src/lib/needs/requirement-schema.ts' },
   { module: 'Requirement history', table: 'org_requirement_events', owner: 'src/lib/needs/requirement-schema.ts' },
   { module: 'Requirement links', table: 'org_requirement_links', owner: 'src/lib/needs/requirement-schema.ts' },
+  // Absent, the absence switch says it is not set up and the nightly sweep switches nobody off.
+  { module: 'Absence switch (setting)', table: 'hr_absence_switch_settings', owner: 'src/lib/hr/absence-switch-schema.ts' },
+  { module: 'Absence switch (switch-offs)', table: 'hr_absence_switch_offs', owner: 'src/lib/hr/absence-switch-schema.ts' },
+  { module: 'Absence switch (warnings)', table: 'hr_absence_switch_warnings', owner: 'src/lib/hr/absence-switch-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

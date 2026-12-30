@@ -1,0 +1,297 @@
+---
+// /admin/hr/attendance/absence-switch — THE OWNER'S SWITCH FOR THE ABSENCE RULE, A PREVIEW, AND EVERY SWITCH-OFF.
+//
+// The owner, 2026-12-30: after three working days in a row with nothing recorded, a person's sign-in is
+// switched off on its own, and switching it back on is for their lead or above. The rule is in
+// src/lib/hr/absence-switch-rule.ts and the run in src/lib/hr/absence-switch.ts, called each morning by
+// /api/cron/hr-sweep.
+//
+// WHO OPENS THIS. Middleware gates /admin/hr/attendance/* on the attendance section, and this page asks
+// again: the attendance desk at edit level, or the owner. Only the owner (settings.edit) turns the rule on
+// or off, and only the owner switches a sign-in back on here; a lead does it from /portal/manager/sign-ins.
+//
+// THE PREVIEW WRITES NOTHING. It runs the same plan the morning run does, against any day to count from,
+// and lists what the run would do and why. It is a button, not a page load: it reads the whole register.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can, canAccessSection } from '@/lib/auth/permissions';
+import { civilToday } from '@/lib/page-safety';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import {
+  readSwitchSettings, saveSwitchSettings, planAbsenceSwitch, listSwitchOffs, restoreSignIn,
+  type SwitchViewer, type SwitchOffRow, type SwitchPlan,
+} from '@/lib/hr/absence-switch';
+import {
+  ABSENCE_SWITCH_DAYS, ABSENCE_WARN_DAYS, EARLIEST_COUNT_FROM, MIN_REASON, dayList, longDay, isIsoDay, mayRestore,
+} from '@/lib/hr/absence-switch-rule';
+
+const PAGE = '/admin/hr/attendance/absence-switch';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login?next=' + encodeURIComponent(PAGE));
+const isOwner = can(user, 'settings.edit');
+const attendanceDesk = await canAccessSection(user, 'attendance', 'edit');
+if (!isOwner && !attendanceDesk) return Astro.redirect('/admin?denied=attendance');
+
+// Everything the markup reads is declared here, before it. `const` is not hoisted.
+const today = civilToday();
+const viewer: SwitchViewer = { userId: String(user.id || ''), role: user.role ? String(user.role) : null, scopeDepartmentId: null };
+const mayRestoreHere = mayRestore(viewer.role, 'none');
+const minusDays = (day: string, n: number): string => {
+  const d = new Date(day + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+};
+
+let flash = '';
+let flashTone = 'good';
+
+if (Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    flash = 'That form came from another site, so nothing was changed.';
+    flashTone = 'bad';
+  } else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    const action = String(fd.get('action') || '');
+    if (action === 'switch') {
+      if (!isOwner) {
+        flash = 'Only the owner turns the absence switch on or off. Nothing was changed.';
+        flashTone = 'bad';
+      } else {
+        const on = String(fd.get('on') || '') === 'yes';
+        const countFrom = String(fd.get('count_from') || '').trim() || null;
+        const r = await saveSwitchSettings({
+          on, countFrom, reason: String(fd.get('reason') || ''),
+          actor: { userId: String(user.id || ''), name: String(user.name || user.email || 'Owner') },
+          today, expectVersion: Number(fd.get('version') || 0),
+        });
+        if (r.ok) {
+          flash = on
+            ? 'Saved. The switch is on and counts from ' + longDay(String(countFrom)) + '. The next morning run warns at ' + ABSENCE_WARN_DAYS + ' working days and switches off at ' + ABSENCE_SWITCH_DAYS + ', after a warning.'
+            : 'Saved. The switch is off: the morning run warns nobody and switches nobody off. Sign-ins already off stay off until somebody switches them back on.';
+        } else {
+          flash = r.error;
+          flashTone = 'bad';
+        }
+      }
+    } else if (action === 'restore') {
+      const r = await restoreSignIn({
+        id: String(fd.get('id') || ''), viewer, actorName: String(user.name || user.email || 'Owner'), reason: String(fd.get('reason') || ''),
+      });
+      flash = r.message;
+      flashTone = r.ok ? 'good' : 'bad';
+    } else {
+      flash = 'That is not something this page does. Nothing was changed.';
+      flashTone = 'bad';
+    }
+  }
+}
+
+const s = await readSwitchSettings();
+const params = new URL(Astro.request.url).searchParams;
+const wantPreview = params.get('preview') === '1';
+const fromParam = String(params.get('from') || '').trim();
+const previewDefault = s.on && s.countFrom ? s.countFrom : minusDays(today, 14);
+const previewFrom = isIsoDay(fromParam) && fromParam <= today && fromParam >= minusDays(today, 120) ? fromParam : previewDefault;
+const plan: SwitchPlan | null = wantPreview ? await planAbsenceSwitch({ countFrom: previewFrom }) : null;
+const kindLabel = (k: string): string => (k === 'switch_off' ? 'Switch the sign-in off' : k === 'warn' ? 'Warn by email' : 'Nothing');
+const planRows = plan && plan.ok
+  ? plan.decisions.map((d) => ({
+    d,
+    p: plan.people.get(d.employeeId) || null,
+    label: kindLabel(d.kind),
+    tone: d.kind === 'switch_off' ? 'bad' : d.kind === 'warn' ? 'warn' : '',
+  }))
+  : [];
+const wouldOff = planRows.filter((r) => r.d.kind === 'switch_off').length;
+const wouldWarn = planRows.filter((r) => r.d.kind === 'warn').length;
+
+const open = await listSwitchOffs(viewer, { open: true, everyone: true });
+const recent = open.ok ? await listSwitchOffs(viewer, { open: false, everyone: true, limit: 100 }) : null;
+const openRows: SwitchOffRow[] = open.ok ? open.rows : [];
+const recentRows: SwitchOffRow[] = recent && recent.ok ? recent.rows : [];
+
+const stateLine = s.tableMissing
+  ? 'Not set up. The owner presses Create module tables on /admin/setup; until then the morning run switches nobody off.'
+  : !s.read
+    ? 'The switch could not be read just now, so the morning run does nothing. ' + (s.error || '')
+    : s.on
+      ? 'On, counting from ' + longDay(String(s.countFrom)) + '.'
+      : 'Off. The morning run warns nobody and switches nobody off.';
+const changedLine = s.updatedAt
+  ? 'Last changed ' + s.updatedAt + (s.updatedByName ? ' by ' + s.updatedByName : '') + (s.reason ? ': ' + s.reason : '.')
+  : '';
+const mailLine = (r: SwitchOffRow): string => r.mailed === true ? 'Told by email' : r.mailed === false ? 'Email not sent' + (r.mailError ? ': ' + r.mailError : '') : 'Not recorded';
+---
+<AdminLayout title="Absence switch" activeNav="hr-absence-switch">
+<div class="wrap">
+  <p class="eyebrow">HR &middot; Attendance</p>
+  <h1>Absence switch</h1>
+  <p class="lede">
+    When this is on, a person with {ABSENCE_WARN_DAYS} working days in a row with nothing recorded (no clock-in, no leave, no working from
+    home) is warned by email, and at {ABSENCE_SWITCH_DAYS}, after that warning, their sign-in is switched off and every place they are
+    signed in is signed out. Their employment record is not touched. Their lead, anybody above them, the head of their department or the
+    HR lead switches it back on from the portal, with a reason that is kept. It counts no day before the day it is switched on, and no day
+    up to and including the day a sign-in was switched back on. A day covered by a leave request waiting for a decision, or by an attendance correction, does
+    not count. It applies to interns, apprentices and anybody on a scheduled week; it leaves out people on core hours and officers, whose
+    engagements have no attendance component, anybody never recorded present, and the owner&rsquo;s account. The run is each morning, with
+    the attendance sweep.
+  </p>
+
+  {flash && <div class={'flash ' + flashTone} role={flashTone === 'bad' ? 'alert' : 'status'}>{flash}</div>}
+
+  <section class="block">
+    <h2>The switch</h2>
+    <p class="sub"><strong>{stateLine}</strong> {changedLine}</p>
+    {isOwner && !s.tableMissing && (
+      <form method="post" class="settings">
+        <input type="hidden" name="action" value="switch" />
+        <input type="hidden" name="version" value={String(s.version)} />
+        <fieldset class="choice">
+          <legend>The rule</legend>
+          <label><input type="radio" name="on" value="yes" checked={s.on} /> On: warn at {ABSENCE_WARN_DAYS} working days, switch off at {ABSENCE_SWITCH_DAYS}</label>
+          <label><input type="radio" name="on" value="no" checked={!s.on} /> Off</label>
+        </fieldset>
+        <label class="field">
+          <span>Count from</span>
+          <input type="date" name="count_from" value={s.countFrom || today} min={EARLIEST_COUNT_FROM} max={today} />
+          <small>No day before this one counts. Keep today unless you mean to count days people were not told about.</small>
+        </label>
+        <label class="field">
+          <span>Why (kept with the change)</span>
+          <textarea name="reason" rows="2" required minlength={MIN_REASON} maxlength="1000"></textarea>
+        </label>
+        <button type="submit">Save the switch</button>
+      </form>
+    )}
+    {!isOwner && <p class="sub">Only the owner turns this on or off.</p>}
+  </section>
+
+  <section class="block">
+    <h2>Preview</h2>
+    <p class="sub">What the morning run would do if it counted from the day below. It writes nothing and tells nobody. It reads the whole register, so it runs only when asked.</p>
+    <form method="get" class="filters">
+      <input type="hidden" name="preview" value="1" />
+      <label>Count from
+        <input type="date" name="from" value={previewFrom} max={today} />
+      </label>
+      <button type="submit">Preview</button>
+    </form>
+    {plan && !plan.ok && <div class="flash bad" role="alert">{plan.error}</div>}
+    {plan && plan.ok && plan.truncated && plan.note && <div class="flash warn" role="note">{plan.note}</div>}
+    {plan && plan.ok && (
+      <>
+        <p class="sub">Counted from {longDay(previewFrom)} across {plan.assessed} records: {wouldOff} would be switched off and {wouldWarn} warned. Below is everybody with {ABSENCE_WARN_DAYS} or more days that could count, and why the run would or would not act.</p>
+        {planRows.length === 0 ? <p class="sub">Nobody has {ABSENCE_WARN_DAYS} or more working days in a row with nothing recorded since that day.</p> : (
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>Person</th><th>Days that count</th><th>The run would</th><th>Why</th></tr></thead>
+              <tbody>
+                {planRows.map((r) => (
+                  <tr>
+                    <td>{r.p ? r.p.name : r.d.employeeId}{r.p && r.p.code ? <span class="rm">{r.p.code}</span> : null}</td>
+                    <td>{r.d.dates.length ? dayList(r.d.dates) : 'None'}</td>
+                    <td><span class={'pill ' + r.tone}>{r.label}</span></td>
+                    <td class="muted">{r.d.why}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </>
+    )}
+  </section>
+
+  <section class="block">
+    <h2>Sign-ins switched off now</h2>
+    {!open.ok && <div class="flash bad" role="alert">{open.error}</div>}
+    {open.ok && openRows.length === 0 && <p class="sub">None.</p>}
+    {openRows.length > 0 && (
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Person</th><th>Days</th><th>Switched off</th><th>Email</th>{mayRestoreHere && <th>Switch back on</th>}</tr></thead>
+          <tbody>
+            {openRows.map((r) => (
+              <tr>
+                <td>{r.name}{r.code ? <span class="rm">{r.code}</span> : null}</td>
+                <td>{dayList(r.dates)}</td>
+                <td class="mono">{r.switchedAt}</td>
+                <td class="muted">{mailLine(r)}</td>
+                {mayRestoreHere && (
+                  <td>
+                    <form method="post" class="mini">
+                      <input type="hidden" name="action" value="restore" />
+                      <input type="hidden" name="id" value={r.id} />
+                      <input type="text" name="reason" required minlength={MIN_REASON} maxlength="1000" placeholder="Why, for the record" aria-label={'Why ' + r.name + '\u2019s sign-in is being switched back on'} />
+                      <button type="submit">Switch back on</button>
+                    </form>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    {!mayRestoreHere && openRows.length > 0 && <p class="sub">Their lead, anybody above them, the head of their department or the HR lead switches them back on from <a href="/portal/manager/sign-ins">Sign-ins switched off</a> in the portal.</p>}
+  </section>
+
+  <section class="block">
+    <h2>Switched back on in the last 30 days</h2>
+    {recentRows.length === 0 ? <p class="sub">None.</p> : (
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Person</th><th>Switched off</th><th>Back on</th><th>By</th><th>Why</th></tr></thead>
+          <tbody>
+            {recentRows.map((r) => (
+              <tr>
+                <td>{r.name}</td>
+                <td class="mono">{r.switchedAt}</td>
+                <td class="mono">{r.restoredAt}{r.restoredSignIn === false ? <span class="rm">Sign-in stayed off: record closed</span> : null}</td>
+                <td>{r.restoredByName || ''}</td>
+                <td class="muted">{r.restoredReason || ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </section>
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1150px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 16px; color: var(--o-hi); margin: 0 0 6px; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 14px; line-height: 1.6; max-width: 95ch; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft, var(--o-bg2)); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .block { margin: 0 0 22px; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; }
+  .mono { font-family: var(--o-font-mono); white-space: nowrap; }
+  .muted { color: var(--o-low); }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .settings { display: grid; gap: 10px; background: var(--o-bg2); border: 1px solid var(--o-stroke); border-radius: 12px; padding: 12px 14px; max-width: 70ch; }
+  .choice { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 13px; color: var(--o-hi); }
+  .choice legend { font-size: 12px; color: var(--o-soft); margin-bottom: 4px; }
+  .choice label { display: flex; gap: 8px; align-items: center; min-height: 32px; }
+  .field { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .field small { font-size: 11.5px; color: var(--o-low); line-height: 1.45; }
+  input, select, textarea { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; }
+  button { justify-self: start; background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 10px; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .mini { display: grid; gap: 6px; min-width: 220px; }
+</style>
+</AdminLayout>

@@ -1,0 +1,139 @@
+---
+// /portal/manager/sign-ins — SIGN-INS SWITCHED OFF FOR ABSENCE, AND SWITCHING THEM BACK ON.
+//
+// The owner, 2026-12-30: after three working days in a row with nothing recorded, the absence switch
+// (src/lib/hr/absence-switch.ts) switches a person's sign-in off, and switching it back on is for their lead
+// or somebody above them. This is where that happens.
+//
+// WHO SEES WHOM. The HR lead and the owner see every switch-off (RESTORE_ROLES in
+// src/lib/hr/absence-switch-rule.ts). Anybody else sees the people under them in the reporting line, at any
+// depth, and the people in a department they head (src/lib/workforce/people-under.ts), and nobody else.
+// Their own switch-off is never on their own list. The scope is decided on the server from the session,
+// never from the form, and switching one back on asks the same question again (restoreSignIn).
+//
+// A REASON IS KEPT for every sign-in switched back on: who, when and why, on the switch-off's row and in
+// the audit log.
+//
+// MOBILE FIRST: one column, every target at least 44px. No client JavaScript.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { listSwitchOffs, restoreSignIn, type SwitchViewer, type SwitchOffRow } from '@/lib/hr/absence-switch';
+import { dayList, MIN_REASON } from '@/lib/hr/absence-switch-rule';
+
+const PAGE = '/portal/manager/sign-ins';
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent(PAGE));
+
+// Everything the markup reads is declared here, before it. `const` is not hoisted.
+const viewer: SwitchViewer = {
+  userId: String(user.id || ''),
+  role: user.role ? String(user.role) : null,
+  // A department head's department comes from the session, never from the form.
+  scopeDepartmentId: user.role === 'department_head' && user.assignedDepartmentId ? String(user.assignedDepartmentId) : null,
+};
+const actorName = String(user.name || user.email || 'A lead');
+
+let msg = '';
+let msgOk = true;
+if (Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    msg = 'That form came from another site, so nothing was changed.';
+    msgOk = false;
+  } else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    if (String(fd.get('action') || '') === 'restore') {
+      const r = await restoreSignIn({ id: String(fd.get('id') || ''), viewer, actorName, reason: String(fd.get('reason') || '') });
+      msg = r.message;
+      msgOk = r.ok;
+    } else {
+      msg = 'That is not something this page does. Nothing was changed.';
+      msgOk = false;
+    }
+  }
+}
+
+const open = await listSwitchOffs(viewer, { open: true });
+const recent = open.ok ? await listSwitchOffs(viewer, { open: false, limit: 50 }) : null;
+const openRows: SwitchOffRow[] = open.ok ? open.rows : [];
+const recentRows: SwitchOffRow[] = recent && recent.ok ? recent.rows : [];
+const seesAll = open.ok ? open.seesAll : false;
+const scopeLine = seesAll
+  ? 'You see every sign-in the absence switch turned off, because you are the HR lead or the owner.'
+  : 'You see the people under you in the reporting line, and anybody in a department you head.';
+const mailLine = (r: SwitchOffRow): string => r.mailed === true
+  ? 'They were told by email.'
+  : r.mailed === false
+    ? 'The email to them did not go out' + (r.mailError ? ' (' + r.mailError + ')' : '') + ', so tell them yourself.'
+    : 'Whether they were told by email is not recorded.';
+const sessionsLine = (r: SwitchOffRow): string => r.sessionsEnded === 0
+  ? ''
+  : ' ' + String(r.sessionsEnded) + ' signed-in session' + (r.sessionsEnded === 1 ? ' was' : 's were') + ' ended.';
+const backLine = (r: SwitchOffRow): string => r.restoredSignIn === false
+  ? 'The switch-off was closed, but the sign-in stayed off (their record is closed, or it was already back on).'
+  : 'The sign-in came back on.';
+---
+<EmployeeShell title="Sign-ins switched off" back="/portal/manager" backLabel="My team" person={user.name || ''} width={640} bottomPad={64} bare>
+<div class="wrap si">
+  <p class="si-intro">After three working days in a row with nothing recorded (no clock-in, no leave, no working from home), and a warning the day before, a person&rsquo;s sign-in is switched off and they are told by email. Their employment is not changed. You switch it back on here, with a sentence on why, and the count starts again the next day.</p>
+  <p class="si-meta">{scopeLine}</p>
+
+  {msg && <div class={'si-msg ' + (msgOk ? 'ok' : 'bad')} role="status">{msg}</div>}
+
+  {!open.ok && (
+    <div class="si-card"><h3>{open.tableMissing ? 'The absence switch is not set up yet' : 'This list could not be read'}</h3><p>{open.error}</p></div>
+  )}
+
+  {open.ok && openRows.length === 0 && (
+    <div class="si-card"><h3>Nobody&rsquo;s sign-in is switched off</h3><p>{seesAll ? 'No sign-in is switched off for absence right now.' : 'Nobody under you has their sign-in switched off for absence right now.'}</p></div>
+  )}
+
+  {openRows.map((r) => (
+    <div class="si-card">
+      <p class="si-eyebrow">Switched off {r.switchedAt}</p>
+      <h3>{r.name}</h3>
+      <p class="si-meta">{[r.code, r.designation].filter(Boolean).join(', ')}</p>
+      <p>Nothing was recorded on {dayList(r.dates)}. {mailLine(r)}{sessionsLine(r)}</p>
+      <form method="POST">
+        <input type="hidden" name="action" value="restore" />
+        <input type="hidden" name="id" value={r.id} />
+        <label class="si-lab" for={'reason-' + r.id}>Why it is being switched back on (kept on the record)</label>
+        <textarea id={'reason-' + r.id} name="reason" rows="3" required minlength={MIN_REASON} maxlength="1000" placeholder="For example: they were unwell and have now applied for sick leave for those days."></textarea>
+        <button class="si-btn" type="submit">Switch the sign-in back on</button>
+      </form>
+    </div>
+  ))}
+
+  {recentRows.length > 0 && (
+    <>
+      <h2 class="si-sec">Switched back on in the last 30 days</h2>
+      {recentRows.map((r) => (
+        <div class="si-card quiet">
+          <h3>{r.name}</h3>
+          <p class="si-meta">Switched off {r.switchedAt}; back on {r.restoredAt}{r.restoredByName ? ' by ' + r.restoredByName : ''}.</p>
+          {r.restoredReason && <p>{r.restoredReason}</p>}
+          <p class="si-meta">{backLine(r)}</p>
+        </div>
+      ))}
+    </>
+  )}
+</div>
+
+<style is:global>
+  .si { padding-top: 12px; }
+  .si .si-intro { font-size: 14.5px; line-height: 1.6; color: #3a332d; margin: 0 0 8px; }
+  .si .si-meta { font-size: 12.5px; color: #6b635c; margin: 0 0 8px; line-height: 1.5; }
+  .si .si-card { background: #fff; border: 1px solid rgba(14,11,8,0.1); border-radius: 16px; padding: 18px; margin: 0 0 14px; }
+  .si .si-card.quiet { background: #faf8f4; }
+  .si .si-card h3 { margin: 0 0 6px; font-size: 17px; }
+  .si .si-card p { margin: 0 0 6px; font-size: 14px; line-height: 1.6; color: #3a332d; }
+  .si .si-eyebrow { font-size: 11px !important; letter-spacing: 0.16em; text-transform: uppercase; color: #b4471c !important; font-weight: 800; }
+  .si .si-sec { font-size: 15px; margin: 22px 0 10px; }
+  .si .si-msg { border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; font-size: 14px; line-height: 1.55; }
+  .si .si-msg.ok { background: rgba(5,150,105,.1); border: 1px solid rgba(5,150,105,.3); color: #065f46; }
+  .si .si-msg.bad { background: rgba(220,38,38,.08); border: 1px solid rgba(220,38,38,.3); color: #991b1b; }
+  .si .si-lab { display: block; font-size: 12px; font-weight: 700; color: #3a332d; margin: 12px 0 6px; }
+  .si textarea { width: 100%; box-sizing: border-box; border: 1px solid rgba(14,11,8,0.18); border-radius: 12px; padding: 12px; font-size: 15px; font-family: inherit; }
+  .si .si-btn { margin-top: 12px; width: 100%; min-height: 48px; border: 0; border-radius: 12px; background: #1a1510; color: #fff; font-weight: 700; font-size: 15px; cursor: pointer; }
+</style>
+</EmployeeShell>

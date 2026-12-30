@@ -158,6 +158,13 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // written by /portal/employee/requirements. Also db/requirement-registry.sql for a hand run, and
   // db/requirement-registry-rollback.sql to undo it.
   { name: 'requirement-registry', run: async () => (await import('@/lib/needs/requirement-schema')).ensureRequirementSchema() },
+  // THE ABSENCE SWITCH (the owner, 2026-12-30): hr_absence_switch_settings, hr_absence_switch_offs and
+  // hr_absence_switch_warnings with their indexes, no REFERENCES, CREATE TABLE/INDEX IF NOT EXISTS, then one DO
+  // block that keeps the three private, as the requirement registry does. Read and written by the nightly
+  // /api/cron/hr-sweep, /admin/hr/attendance/absence-switch and /portal/manager/sign-ins. Until it runs the
+  // switch says it is not set up and nobody is switched off. Also db/hr-absence-switch.sql for a hand run, and
+  // db/hr-absence-switch-rollback.sql to undo it.
+  { name: 'hr-absence-switch', run: async () => (await import('@/lib/hr/absence-switch-schema')).ensureAbsenceSwitchSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses
