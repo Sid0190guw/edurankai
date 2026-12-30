@@ -686,6 +686,10 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // of a PARTICULAR shared mailbox is a second question, asked per request by requireSharedAccess()
       // in src/lib/mail-shared.ts.
       { id: 'mail-shared', label: 'Shared mailboxes', href: '/admin/mail/shared', icon: 'users', section: 'settings' },
+      // WHO MAILED WHOM, ACROSS THE COMPANY, and every message that arrived for an address nobody holds (the
+      // owner, 2026-12-30). Beside the inbox because Mail administration is at its 28-entry limit. 'settings',
+      // and the page asks settings.edit itself: /admin/mail has no section gate in middleware.
+      { id: 'mail-log', label: 'Mail log', href: '/admin/mail/log', icon: 'document', section: 'settings' },
       { id: 'help', label: 'Help inbox', href: '/admin/help', icon: 'chat', section: 'messages' },
       // WHAT THE PUBLIC CONTACT FORM COLLECTS. /admin/contact was orphaned: the page exists, writes
       // `handled_by_user_id` and `handled_at` back to contact_submissions, and nothing anywhere linked

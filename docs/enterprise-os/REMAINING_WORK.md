@@ -140,6 +140,13 @@ In the order it will be done. Each item names what proves it finished.
   it afterwards, counts only: `SELECT COUNT(*) FILTER (WHERE restored_at IS NULL) AS off_now, COUNT(*) AS ever
   FROM hr_absence_switch_offs;` The undo is `db/hr-absence-switch-rollback.sql`, which does nothing until its
   `confirm` line is changed. Switch every sign-in that is still off back on before running it.
+- For the mail log (the owner's report of 2026-12-30): pressing **Create module tables** (the
+  `mail-inbound-unrouted` module), or pasting `db/mail-inbound-unrouted.sql` into the Supabase SQL editor. It
+  creates one empty table, `mail_inbound_unrouted`, and its two indexes, then switches row security on for it and
+  takes every privilege on it away from the `anon` and `authenticated` roles. No existing table changes. Until then
+  `/admin/mail/log` says "Reached nobody" is not set up. To check it afterwards, counts only:
+  `SELECT door, COUNT(*) FROM mail_inbound_unrouted GROUP BY door;` The undo is
+  `db/mail-inbound-unrouted-rollback.sql`, which does nothing until its `confirm` line is changed.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -339,6 +346,22 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From the mail log (2026-12-30).
+
+- Only mail that passes through the site is listed. Mail sent from a mail program or the mail provider's own
+  webmail, and mail the provider delivers to a mailbox of its own without the site reading it, never reaches the
+  site, so the log cannot show it. An address the provider keeps for itself is the usual reason a message to a
+  company address never arrives here; the provider's own routing for that address decides it.
+- "Reached nobody" starts recording once its table exists. Nothing before that is recorded, and a row is kept for
+  180 days, removed when the next such arrival is recorded.
+- The confidential rule leaves out the one address counselling requests go to (`WELLNESS_COUNSELLOR_EMAIL`).
+  Another intake that should be private is left out only once it is marked as one that may not forward what was
+  written (`src/lib/intake-routing.ts`).
+- The site's own sends are paged by time alone, because a send-log line may have no id. Two lines written in the
+  same microsecond on either side of a page break would show one of them on neither page.
+- A search reads every line in the days asked for; no index serves it. Narrow it by day on a large log.
+- Campaign sends and mail sent through the mail API keep their own records and are not in this log.
+
 From the absence switch (2026-12-30).
 
 - A person whose sign-in is off is refused at the sign-in screen the same way as a wrong password: the screen
@@ -384,8 +407,8 @@ From the inbound mail fix (2026-12-30).
   prints the diagnostic with no database code (the refusal is the lookup's own), and the server log says the
   mail-platform schema is only partly installed. Pressing **Create module tables** on `/admin/setup` creates the
   missing ones.
-- Only the inbound path (the recipient lookup and the delivery) has been run against a real Postgres, in the
-  lookup fix after #96. The other mail statements are still checked against stand-in databases, which accept a
+- Only the inbound path (the recipient lookup and the delivery, in the lookup fix after #96) and the mail log's
+  reads and recorder have been run against a real Postgres. The other mail statements are still checked against stand-in databases, which accept a
   statement Postgres would refuse, so a defect of that kind elsewhere in the mail code shows only when it runs.
 - The poll takes 100 messages a run and the scheduled runs come every few hours, so mail held since the poll
   stopped arrives over several runs. "Check now" on `/admin/mail/settings` runs one at once.

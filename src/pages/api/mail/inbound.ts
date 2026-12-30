@@ -28,6 +28,9 @@ import { normalizeInboundMessageId } from '@/lib/mail-inbound-routing';
 // "signed webhooks available (HMAC + replay window)" whenever that variable is set. The signature
 // was being sent, advertised as verified, and thrown away here. See the block in the handler.
 import { verifyInbound, LEGACY_SECRET_HEADER } from '@/lib/mailops/webhook';
+// A message for an address nobody holds is written down for /admin/mail/log (src/lib/mail-unrouted.ts).
+import { recordUnroutedArrival } from '@/lib/mail-unrouted';
+import { shouldRecordArrival } from '@/lib/mail-log-rule';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -176,9 +179,13 @@ export const POST: APIRoute = async ({ request }) => {
   try {
     let delivered = 0;
     const unresolved: string[] = [];
+    // The addresses that reached nobody, for the mail log: every one that resolved to no account here.
+    // `unresolved` above stays what this answer has always said.
+    const nobody: string[] = [];
     const seen = new Set<string>();
     for (const addr of toList) {
       const recipients = await resolveInboundRecipients(addr);
+      if (!recipients.some((r) => !!r.userId) && !nobody.includes(addr)) nobody.push(addr);
       // MAIL TO AN ADDRESS WITH NO MAILBOX WAS ACCEPTED AND THROWN AWAY. The loop skipped it, the
       // response was `{ ok: true, delivered: 0 }`, and the sending MTA read that 200 as delivery -
       // so no bounce ever reached the person who wrote to us and no line anywhere recorded that a
@@ -209,6 +216,10 @@ export const POST: APIRoute = async ({ request }) => {
     }
     if (delivered === 0) {
       console.error('[api/mail/inbound] message from', fromEmail, 'reached NO mailbox and has been discarded - subject', subject.slice(0, 120));
+    }
+    // Written down for /admin/mail/log as well as logged. Never throws, so the answer is the same either way.
+    if (shouldRecordArrival(nobody, seen.size)) {
+      await recordUnroutedArrival({ door: 'webhook', fromEmail, addresses: nobody, delivered: seen.size, subject, rfcMessageId: rfcId });
     }
     return json({ ok: true, delivered, unresolved });
   } catch (e: any) {

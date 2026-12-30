@@ -165,6 +165,13 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // switch says it is not set up and nobody is switched off. Also db/hr-absence-switch.sql for a hand run, and
   // db/hr-absence-switch-rollback.sql to undo it.
   { name: 'hr-absence-switch', run: async () => (await import('@/lib/hr/absence-switch-schema')).ensureAbsenceSwitchSchema() },
+  // THE MAIL LOG (the owner, 2026-12-30): mail_inbound_unrouted, one row per message that arrived for an
+  // address nobody here holds, with its two indexes, no REFERENCES, CREATE TABLE/INDEX IF NOT EXISTS, then one
+  // DO block that keeps it private, as the absence switch does. Written by the inbound poll and the webhook
+  // (src/lib/mail-unrouted.ts), read by /admin/mail/log. Until it runs such a message is still not recorded,
+  // and the page says the list is not set up. Also db/mail-inbound-unrouted.sql for a hand run, and
+  // db/mail-inbound-unrouted-rollback.sql to undo it.
+  { name: 'mail-inbound-unrouted', run: async () => (await import('@/lib/mail-log-schema')).ensureMailUnroutedSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses
