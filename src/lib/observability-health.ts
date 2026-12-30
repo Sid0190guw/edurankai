@@ -502,6 +502,9 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Absence switch (setting)', table: 'hr_absence_switch_settings', owner: 'src/lib/hr/absence-switch-schema.ts' },
   { module: 'Absence switch (switch-offs)', table: 'hr_absence_switch_offs', owner: 'src/lib/hr/absence-switch-schema.ts' },
   { module: 'Absence switch (warnings)', table: 'hr_absence_switch_warnings', owner: 'src/lib/hr/absence-switch-schema.ts' },
+  // Absent, a message that arrives for an address nobody holds is still not recorded, and /admin/mail/log
+  // says its list of them is not set up.
+  { module: 'Mail log (arrivals that reached nobody)', table: 'mail_inbound_unrouted', owner: 'src/lib/mail-log-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

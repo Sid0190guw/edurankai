@@ -1,0 +1,237 @@
+---
+// /admin/mail/log — EVERY MESSAGE SENT AND RECEIVED THROUGH THIS SITE, THE SITE'S OWN SENDS, AND EVERY
+// ARRIVAL THAT REACHED NOBODY. OWNER ONLY.
+//
+// The owner, 2026-12-30, asked for a log of the mail people at the company send, after a message sent to a
+// company address from outside never reached the person it was for. The rules are in
+// src/lib/mail-log-rule.ts, the reads in src/lib/mail-log.ts, and the record of an arrival that reached
+// nobody in src/lib/mail-unrouted.ts.
+//
+// WHO OPENS THIS. settings.edit: super_admin alone. LOAD-BEARING, as on /admin/mail/settings: /admin/mail has
+// no PATH_SECTION entry in src/middleware.ts, so no section gate covers this path and this line is the only
+// gate after canOpenAdmin(). Weaken it and every admin-capable role reads who mailed whom across the company.
+//
+// THE VIEW IS AUDITED FIRST, AND NOTHING IS READ WHEN THAT FAILS. GET only: the page changes nothing.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import {
+  MAIL_LOG_PATH, MAIL_LOG_VIEWS, MAIL_LOG_PAGE_SIZE, CONFIDENTIAL_NOTE, NOT_HERE_NOTE,
+  parseMailLogFilter, mailLogHref, viewTitle, viewLede, istStamp, pollStatus, hasStatusFilter,
+} from '@/lib/mail-log-rule';
+import { auditMailLogView, readMailLog, readInboundPoll, confidentialAddresses, type MailLogPage } from '@/lib/mail-log';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user, 'settings.edit')) return Astro.redirect('/admin/mail');
+
+// Everything the markup reads is declared here, before it. `const` is not hoisted.
+const filter = parseMailLogFilter(Astro.url.searchParams);
+const audit = await auditMailLogView(String(user.id || ''), filter);
+const page: MailLogPage | null = audit.ok ? await readMailLog(filter, confidentialAddresses()) : null;
+const poll = pollStatus(await readInboundPoll(), new Date());
+const pollClass = 'flash ' + (poll.tone === 'ok' ? 'good' : poll.tone === 'bad' ? 'bad' : 'warn');
+
+const view = filter.view;
+const tabs = MAIL_LOG_VIEWS.map((v) => ({
+  view: v,
+  title: viewTitle(v),
+  href: mailLogHref({ view: v, q: filter.q, fromDay: filter.fromDay, toDay: filter.toDay }),
+  current: v === view,
+}));
+const showStatus = hasStatusFilter(view);
+const statusOptions = [
+  { value: '', label: 'Any' },
+  { value: 'failed', label: 'Not sent or bounced' },
+  { value: 'sent', label: 'Sent' },
+  { value: 'queued', label: 'Waiting to send' },
+];
+const currentStatus = filter.status || '';
+const filtered = !!(filter.q || filter.fromDay || filter.toDay || filter.status);
+const lines = page ? page.lines : [];
+const hasLines = lines.length > 0;
+const olderHref = page && page.older
+  ? mailLogHref({ view, q: filter.q, fromDay: filter.fromDay, toDay: filter.toDay, status: filter.status, before: page.older })
+  : null;
+const newestHref = filter.cursor
+  ? mailLogHref({ view, q: filter.q, fromDay: filter.fromDay, toDay: filter.toDay, status: filter.status })
+  : null;
+const clearHref = mailLogHref({ view });
+const showDoor = view === 'unrouted';
+const showState = view !== 'received';
+const toHeading = view === 'received' ? 'Reached' : view === 'unrouted' ? 'Sent to, held by nobody' : 'To';
+const stateHeading = view === 'sent' ? 'Outside delivery' : view === 'system' ? 'Mail server' : 'Outcome';
+let emptySentence = '';
+if (page && !page.error && !page.notSetUp && !hasLines) {
+  if (filtered || filter.cursor) emptySentence = 'Nothing in this list matches these filters.';
+  else if (view === 'sent') emptySentence = 'No message has been sent from a mailbox here yet.';
+  else if (view === 'received') emptySentence = 'No message from outside has reached a mailbox here yet.';
+  else if (view === 'system') emptySentence = 'The site has not logged a send of its own yet.';
+  else emptySentence = 'No message has arrived for an address nobody here holds since this list was set up.';
+}
+---
+<AdminLayout title="Mail log" activeNav="mail-log">
+<div class="wrap">
+  <p class="eyebrow">Mail administration</p>
+  <h1>Mail log</h1>
+  <p class="lede">
+    Who sent what to whom, and when, for the mail that passes through this site, and every message that arrived for an
+    address nobody here holds. A line never shows what a message says: no body, no attachment, nothing about whether it was
+    opened. Each view of this page is written to the audit log. <a href="/admin/mail/health">Mail health</a> &middot;
+    <a href="/admin/mail/settings">Mail settings</a>
+  </p>
+
+  <p class={pollClass}>{poll.text}</p>
+
+  <nav class="tabs" aria-label="Lists">
+    {tabs.map((t) => (
+      <a class={t.current ? 'tab on' : 'tab'} href={t.href} aria-current={t.current ? 'page' : undefined}>{t.title}</a>
+    ))}
+  </nav>
+
+  <p class="sub">{viewLede(view)}</p>
+
+  <form class="filters" method="get" action={MAIL_LOG_PATH}>
+    <input type="hidden" name="view" value={view} />
+    <label>Address, name or subject
+      <input type="search" name="q" value={filter.q} maxlength="120" />
+    </label>
+    <label>From day
+      <input type="date" name="from" value={filter.fromDay || ''} />
+    </label>
+    <label>To day
+      <input type="date" name="to" value={filter.toDay || ''} />
+    </label>
+    {showStatus && (
+      <label>Delivery
+        <select name="status">
+          {statusOptions.map((o) => (
+            <option value={o.value} selected={o.value === currentStatus}>{o.label}</option>
+          ))}
+        </select>
+      </label>
+    )}
+    <button type="submit">Show</button>
+    {filtered && <a class="clear" href={clearHref}>Clear the filters</a>}
+  </form>
+  <p class="small">Days are India days. A search matches any part of an address, a name or a subject.</p>
+
+  {filter.problems.map((p) => <p class="flash warn">{p}</p>)}
+
+  {!audit.ok && (
+    <p class="flash bad">
+      This view could not be written to the audit log, so nothing was read. The audit log said: {audit.error}. Try again in a moment.
+    </p>
+  )}
+
+  {page && page.error && (
+    <p class="flash bad">This list could not be read, so nothing is shown. That is not the same as no mail. The database said: {page.error}</p>
+  )}
+
+  {page && page.notSetUp && (
+    <p class="flash warn">
+      This list is not set up yet: its table has not been created. Press Create module tables on
+      <a href="/admin/setup">Platform setup</a> (the mail-inbound-unrouted row creates it). Until then a message that
+      arrives for an address nobody holds is still not recorded anywhere.
+    </p>
+  )}
+
+  {page && page.partial && <p class="flash warn">{page.partial}</p>}
+
+  {emptySentence && <p class="empty">{emptySentence}</p>}
+
+  {hasLines && (
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>When</th>
+            {showDoor && <th>Came in</th>}
+            <th>From</th>
+            <th>{toHeading}</th>
+            <th>Subject</th>
+            {showState && <th>{stateHeading}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l) => (
+            <tr>
+              <td class="mono">{istStamp(l.at)}</td>
+              {showDoor && <td>{l.door}</td>}
+              <td>{l.from}</td>
+              <td>
+                {l.to.shown.map((s) => <span class="person">{s}</span>)}
+                {l.to.more ? <span class="rm">and {l.to.more} more</span> : null}
+              </td>
+              <td>{l.subject}</td>
+              {showState && (
+                <td>
+                  {l.state ? (
+                    <span>
+                      <span class={'pill ' + l.state.tone}>{l.state.label}</span>
+                      {l.state.detail && <span class="rm">{l.state.detail}</span>}
+                    </span>
+                  ) : (
+                    <span class="muted">Not read</span>
+                  )}
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+
+  {(olderHref || newestHref) && (
+    <p class="pager">
+      {newestHref && <a href={newestHref}>Back to the newest</a>}
+      {olderHref && <a href={olderHref}>Older lines</a>}
+    </p>
+  )}
+  {hasLines && <p class="small">Up to {MAIL_LOG_PAGE_SIZE} lines a page, newest first.</p>}
+
+  <div class="notes">
+    <p>{NOT_HERE_NOTE}</p>
+    <p>{CONFIDENTIAL_NOTE}</p>
+  </div>
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1200px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 12px; line-height: 1.6; max-width: 95ch; }
+  .sub { font-size: 12.5px; color: var(--o-mid); margin: 0 0 10px; line-height: 1.55; max-width: 95ch; }
+  .small { font-size: 11.5px; color: var(--o-low); margin: 0 0 12px; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 12px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft, var(--o-bg2)); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+  .tab { font-size: 13px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--o-stroke); color: var(--o-soft); text-decoration: none; min-height: 32px; display: inline-flex; align-items: center; }
+  .tab.on { background: var(--o-brand); border-color: var(--o-brand); color: var(--o-on); font-weight: 600; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 6px; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  input, select { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; min-height: 32px; }
+  input[type="search"] { min-width: 240px; }
+  button { background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; min-height: 32px; }
+  .clear { font-size: 12.5px; align-self: center; }
+  .empty { font-size: 13px; color: var(--o-mid); margin: 0 0 12px; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; overflow-wrap: anywhere; }
+  .mono { font-family: var(--o-font-mono); white-space: nowrap; }
+  .muted { color: var(--o-low); }
+  .person { display: block; }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.ok { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .pager { display: flex; gap: 16px; font-size: 13px; margin: 0 0 6px; }
+  .notes { margin-top: 18px; border-top: 1px solid var(--o-stroke); padding-top: 10px; }
+  .notes p { font-size: 12px; color: var(--o-mid); line-height: 1.55; margin: 0 0 8px; max-width: 95ch; }
+</style>
+</AdminLayout>

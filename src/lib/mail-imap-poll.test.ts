@@ -8,6 +8,12 @@ const w = vi.hoisted(() => ({
   deliver: [] as any[],
   failFor: new Map<string, any[]>(),   // subject -> errors to throw, one per call, in order
   updates: [] as any[],
+  // Who each address reaches. Everyone reaches Person One unless a test says otherwise.
+  resolve: (_addr: string): any[] => [{ userId: '00000000-0000-4000-8000-000000000101', email: 'person@example.org', name: 'Person One' }],
+  // The To and Cc of a message, by subject, when a test gives them.
+  heads: new Map<string, { to: string[]; cc: string[] }>(),
+  unrouted: [] as any[],
+  unroutedFails: false,
 }));
 
 const dialect = new PgDialect();
@@ -19,6 +25,11 @@ vi.mock('@/lib/db', () => ({
       const r = dialect.sqlToQuery(q);
       if (/FROM mail_config/.test(r.sql)) return [{ imap_host: 'imap.example.org', imap_port: 993, imap_user: 'inbox@example.org', imap_pass: 'stored', imap_secure: true, imap_last_uid: 10, imap_last_run: null }];
       if (/UPDATE mail_config SET imap_last_uid/.test(r.sql)) { w.updates.push(r.params); return []; }
+      if (/INSERT INTO mail_inbound_unrouted/.test(r.sql)) {
+        if (w.unroutedFails) throw pgError('57014', 'canceling statement due to statement timeout');
+        w.unrouted.push(r.params);
+        return [{ id: 'u' + w.unrouted.length }];
+      }
       return [];
     },
   },
@@ -38,7 +49,8 @@ vi.mock('imapflow', () => ({
 vi.mock('mailparser', () => ({
   simpleParser: async (src: Buffer) => ({
     from: { value: [{ address: 'sender@example.org', name: 'Sender' }] },
-    to: { value: [{ address: 'person@example.org' }] },
+    to: { value: (w.heads.get(src.toString())?.to || ['person@example.org']).map((address) => ({ address })) },
+    cc: { value: (w.heads.get(src.toString())?.cc || []).map((address) => ({ address })) },
     subject: src.toString(), text: 'Text of ' + src.toString(), html: '<p>' + src.toString() + '</p>',
     messageId: '<' + src.toString() + '@example.org>', inReplyTo: '',
   }),
@@ -46,7 +58,7 @@ vi.mock('mailparser', () => ({
 vi.mock('@/lib/mail', () => ({
   ensureMailSchema: async () => {},
   getMailConfig: async () => ({}),
-  resolveInboundRecipients: async () => [{ userId: '00000000-0000-4000-8000-000000000101', email: 'person@example.org', name: 'Person One' }],
+  resolveInboundRecipients: async (addr: string) => w.resolve(addr),
   deliverInbound: async (d: any) => {
     w.deliver.push(d);
     const queue = w.failFor.get(d.subject);
@@ -56,10 +68,16 @@ vi.mock('@/lib/mail', () => ({
 }));
 
 import { pollImapInbox } from './mail-imap';
+import { resetUnroutedNotice } from './mail-unrouted';
 import { MINIMAL_COPY_NOTE } from './mail-inbound-clean';
+
+const PERSON = { userId: '00000000-0000-4000-8000-000000000101', email: 'person@example.org', name: 'Person One' };
 
 beforeEach(() => {
   w.messages = []; w.deliver = []; w.failFor = new Map(); w.updates = [];
+  w.resolve = () => [PERSON];
+  w.heads = new Map(); w.unrouted = []; w.unroutedFails = false;
+  resetUnroutedNotice();
 });
 
 describe('a message the database refuses for its data', () => {
@@ -117,5 +135,75 @@ describe('an ordinary poll', () => {
     expect(r).toMatchObject({ ok: true, fetched: 2, delivered: 2 });
     expect(w.deliver.map((d) => d.subject)).toEqual(['a', 'b']);
     expect(w.updates).toEqual([[12]]);
+  });
+});
+
+describe('a message for an address nobody holds', () => {
+  // Params of the unrouted INSERT: [keep days, door, from, addresses, delivered, subject, message id].
+  const nobodyHolds = (addr: string) => (addr === 'person@example.org' ? [PERSON] : []);
+
+  it('is written down once, the poll goes on, and its place moves past it', async () => {
+    w.resolve = nobodyHolds;
+    w.messages = [{ uid: 11, subject: 'lost' }, { uid: 12, subject: 'after' }];
+    w.heads.set('lost', { to: ['Nobody@example.org'], cc: [] });
+    const r = await pollImapInbox({ limit: 100 });
+    expect(r).toMatchObject({ ok: true, fetched: 2, delivered: 1 });
+    expect(w.deliver.map((d) => d.subject)).toEqual(['after']);
+    expect(w.unrouted).toEqual([[180, 'imap', 'sender@example.org', 'nobody@example.org', 0, 'lost', '<lost@example.org>']]);
+    expect(w.updates).toEqual([[12]]);
+  });
+
+  it('is written down with the people it did reach counted, when only one of its addresses is held', async () => {
+    w.resolve = nobodyHolds;
+    w.messages = [{ uid: 11, subject: 'half' }];
+    w.heads.set('half', { to: ['person@example.org'], cc: ['stranger@example.org'] });
+    const r = await pollImapInbox({ limit: 100 });
+    expect(r).toMatchObject({ ok: true, delivered: 1 });
+    expect(w.unrouted).toEqual([[180, 'imap', 'sender@example.org', 'stranger@example.org', 1, 'half', '<half@example.org>']]);
+  });
+
+  it('is written down when what the address resolves to has no account', async () => {
+    w.resolve = () => [{ userId: null, email: 'empty@example.org', name: null }];
+    w.messages = [{ uid: 11, subject: 'empty' }];
+    w.heads.set('empty', { to: ['empty@example.org'], cc: [] });
+    await pollImapInbox({ limit: 100 });
+    expect(w.deliver).toEqual([]);
+    expect(w.unrouted.map((p) => p[3])).toEqual(['empty@example.org']);
+  });
+
+  it('is written down with no address when it came as a blind copy', async () => {
+    w.messages = [{ uid: 11, subject: 'blind' }];
+    w.heads.set('blind', { to: [], cc: [] });
+    await pollImapInbox({ limit: 100 });
+    expect(w.unrouted).toEqual([[180, 'imap', 'sender@example.org', '', 0, 'blind', '<blind@example.org>']]);
+  });
+
+  it('writes nothing when every address is held', async () => {
+    w.messages = [{ uid: 11, subject: 'fine' }];
+    w.heads.set('fine', { to: ['person@example.org'], cc: ['person@example.org'] });
+    await pollImapInbox({ limit: 100 });
+    expect(w.deliver).toHaveLength(1);
+    expect(w.unrouted).toEqual([]);
+  });
+
+  it('never stops the poll or holds its place when the record cannot be written', async () => {
+    w.resolve = nobodyHolds;
+    w.unroutedFails = true;
+    w.messages = [{ uid: 11, subject: 'lost' }, { uid: 12, subject: 'after' }];
+    w.heads.set('lost', { to: ['nobody@example.org'], cc: [] });
+    const r = await pollImapInbox({ limit: 100 });
+    expect(r).toMatchObject({ ok: true, fetched: 2, delivered: 1 });
+    expect(w.updates).toEqual([[12]]);
+  });
+
+  it('is not written while a delivery on the same message has failed, so the retry writes it once', async () => {
+    w.resolve = nobodyHolds;
+    w.messages = [{ uid: 11, subject: 'stuck' }];
+    w.heads.set('stuck', { to: ['nobody@example.org', 'person@example.org'], cc: [] });
+    w.failFor.set('stuck', [pgError('08006', 'connection failure')]);
+    const r = await pollImapInbox({ limit: 100 });
+    expect(r.ok).toBe(false);
+    expect(w.unrouted).toEqual([]);
+    expect(w.updates).toEqual([[10]]);
   });
 });

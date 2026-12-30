@@ -18,6 +18,8 @@ import { isDataRefusal, minimalInboundCopy, reasonOf, sqlStateOf } from '@/lib/m
 import { assertMailSecretReadableBeforeReplace, decodeMailSecret, encodeMailSecret } from '@/lib/mail-secrets';
 import { cryptoFailureCode, cryptoFailureMessage } from '@/lib/crypto';
 import { diagnoseImapFailure, type MailConnectionDiagnostic, type MailConnectionStage } from '@/lib/mail-connection-diagnostics';
+import { recordUnroutedArrival } from '@/lib/mail-unrouted';
+import { shouldRecordArrival } from '@/lib/mail-log-rule';
 
 function rows(r: any) { return Array.isArray(r) ? r : (r?.rows || []); }
 
@@ -237,8 +239,13 @@ export async function pollImapInbox(opts: { force?: boolean; limit?: number } = 
           const inReplyTo = (parsed.inReplyTo || '').toString() || null;
 
           const seen = new Set<string>();
+          // AN ADDRESS NOBODY HOLDS IS WRITTEN DOWN, NOT SKIPPED. It used to fall through this loop with no
+          // record anywhere, so mail sent to it looked like mail never sent (src/lib/mail-unrouted.ts). The
+          // record is a side note: it never throws, so it cannot stop the poll or hold its place.
+          const nobody: string[] = [];
           for (const addr of toAddrs) {
             const recipients = await resolveInboundRecipients(addr);
+            if (!recipients.some((r) => !!r.userId) && nobody.indexOf(addr) < 0) nobody.push(addr);
             for (const resolved of recipients) {
               if (!resolved.userId || seen.has(resolved.userId)) continue;
               seen.add(resolved.userId);
@@ -268,6 +275,9 @@ export async function pollImapInbox(opts: { force?: boolean; limit?: number } = 
               }
               delivered++;
             }
+          }
+          if (shouldRecordArrival(nobody, seen.size)) {
+            await recordUnroutedArrival({ door: 'imap', fromEmail: fromAddr, addresses: nobody, delivered: seen.size, subject, rfcMessageId: rfcId });
           }
         } catch (error: any) {
           // Do not move the persisted UID watermark past a failed database write or identity lookup.
