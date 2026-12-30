@@ -241,7 +241,7 @@ Last updated: 2026-12-30.
   scheduled run prints. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail no longer stops on one
   message"). The first scheduled run after the deploy still failed, and its log named the database's code,
   42702, an ambiguous column, which neither of those two causes raises: the next bullet.
-- Inbound mail, the lookup Postgres refused (this pull request). The lookup that finds an arriving message's
+- Inbound mail, the lookup Postgres refused (#99, merged and deployed). The lookup that finds an arriving message's
   recipients through the mail platform's tables selected a bare `id` from three joined tables that each have
   one. Postgres refuses that statement before it reads a row, so once those tables existed every arriving
   message failed at its first address, on both doors, and the poll held its place on the first one. It is not
@@ -274,13 +274,20 @@ Last updated: 2026-12-30.
   off: the owner presses Create module tables, reads the preview on `/admin/hr/attendance/absence-switch` and
   turns it on there, and no day before that counts. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Sign-ins switched
   off after three unrecorded working days").
+- A log of the mail that passes through the site (this pull request; the owner's report of 2026-12-30). The owner
+  gets `/admin/mail/log` (`settings.edit`): mail sent from the site's mailboxes, mail received, the site's own sends
+  from the send log, and arrivals that reached nobody. Times, addresses, subjects and outcomes only, never what a
+  message says; each view is audited before anything is read; mail to or from the counselling address is left out
+  of every list. Both inbound doors now record a message for an address nobody holds in `mail_inbound_unrouted`
+  (180 days), which exists once the owner presses Create module tables. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
+  ("A log of the mail that passes through the site").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
-  - inbound mail (#96, and the lookup it left refusing every message, this pull request);
+  - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
     leads too (#97);
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
     person's lead or above (#98);
-  - a log of the mail people send from the company's addresses.
+  - a log of the mail people send from the company's addresses (this pull request).
 
 ## How to resume
 
