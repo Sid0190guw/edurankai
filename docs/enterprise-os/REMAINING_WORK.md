@@ -327,6 +327,18 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From the inbound mail fix (2026-12-30).
+
+- When a receiving mail domain IS verified in `mp_domains` and the other mail-platform tables are only partly
+  there, an arriving message is still refused, and on the IMAP door that stops the poll: configured routing may
+  send an address somewhere the company-address mapping would not, so it is not guessed. The scheduled run then
+  prints `sqlstate=42P01` (a table missing) or `42703` (a column missing). Pressing **Create module tables** on
+  `/admin/setup` creates the missing ones.
+- The poll takes 100 messages a run and the scheduled runs come every few hours, so mail held since the poll
+  stopped arrives over several runs. "Check now" on `/admin/mail/settings` runs one at once.
+- A message stored as its plain text keeps no HTML in the product; the original is in the company mailbox the
+  poll reads, which nothing in the product shows.
+
 From the requirement registry (N1). None of them affects anything live until the owner creates its tables.
 
 - Nobody is told when a requirement is routed to them, assigned to them or comes due for review: they see it on

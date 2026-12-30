@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { assertMailSecretReadableBeforeReplace, decodeMailSecret, encodeMailSecret } from '@/lib/mail-secrets';
 import { cryptoFailureCode, cryptoFailureMessage } from '@/lib/crypto';
 import { resolveConfiguredMailboxRecipients, type ConfiguredMailboxRecipientRow } from '@/lib/mail-inbound-routing';
+import { cleanInboundDelivery, sqlStateOf } from '@/lib/mail-inbound-clean';
 // THE BINDING THAT NEVER RAN. Five statements in this file matched a column against a JS array with
 // `= ANY(${jsArray}::uuid[])` / `::text[]`. postgres-js serialises a JS array as a RECORD literal, so
 // Postgres answers "cannot cast type record to uuid[]" and the statement never executes — the exact
@@ -194,6 +195,32 @@ export async function resolveAddress(email: string): Promise<ResolvedUser> {
 }
 
 /**
+ * Whether configured routing could match anything: a domain in mp_domains verified for receiving, which
+ * every arm of the configured lookup needs. False when the table is missing or holds no such domain;
+ * true when it holds one, and also when its columns are older than that test and it holds any row at
+ * all, so that a domain being set up is never routed around; null when it could not be read. Asked only
+ * after the configured lookup failed on the schema.
+ */
+async function receivingDomainVerified(): Promise<boolean | null> {
+  try {
+    const reg = rows(await db.execute(sql`SELECT to_regclass('public.mp_domains') IS NOT NULL AS present`))[0];
+    if (!reg || reg.present !== true) return false;
+    try {
+      const v = rows(await db.execute(sql`
+        SELECT EXISTS (SELECT 1 FROM mp_domains WHERE deleted_at IS NULL AND status = 'verified' AND purpose IN ('receiving', 'both')) AS verified`))[0];
+      return v?.verified === true;
+    } catch (e: any) {
+      if (sqlStateOf(e) !== '42703') throw e;
+      const any = rows(await db.execute(sql`SELECT EXISTS (SELECT 1 FROM mp_domains) AS recorded`))[0];
+      return any?.recorded === true;
+    }
+  } catch (e: any) {
+    console.error('[mail] whether a receiving mail domain is verified could not be read:', e?.cause?.message || e?.message);
+    return null;
+  }
+}
+
+/**
  * Resolve an inbound address through configured mailbox ownership and membership first.
  * A configured mailbox with no active authorized users must not fall through to the
  * legacy login-email mapping.
@@ -321,10 +348,29 @@ export async function resolveInboundRecipients(email: string): Promise<ResolvedU
     const configured = resolveConfiguredMailboxRecipients(result, address);
     if (configured.matched) return configured.recipients;
   } catch (error: any) {
-    const code = error?.cause?.code || error?.code;
-    if (code !== '42P01') {
+    const code = sqlStateOf(error) || error?.cause?.code || error?.code;
+    // A table missing (42P01) or older than this query (42703) is the schema, not the database failing.
+    if (code !== '42P01' && code !== '42703') {
       console.error('[mail] configured inbound identity lookup failed:', error?.cause?.message || error?.message);
       throw error;
+    }
+    // WHEN NOTHING IS CONFIGURED, A PARTIAL SCHEMA CHANGES NOTHING. Every arm of the lookup above needs a
+    // verified receiving domain in mp_domains. With that table missing or holding none, the lookup on a
+    // full schema would match nothing and fall through to the company-address mapping below, so that is
+    // what happens here too. This used to refuse every message whenever any one mail-platform table existed
+    // without the others, and on the IMAP door that stopped all inbound mail for the whole company: the
+    // setup button creates those tables in two modules (mail-platform and mail-domains), so one of them
+    // succeeding without the other was enough. The refusal stays for a database where a receiving domain
+    // IS verified, because there configured routing may send an address somewhere the mapping would not.
+    const configured = await receivingDomainVerified();
+    if (configured === false) {
+      console.error('[mail] configured mailbox tables are incomplete (' + code + ': ' + String(error?.cause?.message || error?.message || '').slice(0, 200) + '); no receiving mail domain is verified, so the company-address mapping delivers this message.');
+      const legacy = await resolveAddress(address);
+      return legacy.userId ? [legacy] : [];
+    }
+    if (configured === null) {
+      console.error('[mail] configured mailbox tables are incomplete and whether a receiving mail domain is verified could not be read; refusing the company-address mapping for now.');
+      throw new Error('Configured mail identity schema could not be checked; refusing legacy inbound fallback.');
     }
     const schema = rows(await db.execute(sql`
       SELECT
@@ -1318,7 +1364,10 @@ export interface InboundResult {
 }
 
 /** Deliver one arriving message to one recipient: thread it, store it, file it, announce it. */
-export async function deliverInbound(d: InboundDelivery): Promise<InboundResult> {
+export async function deliverInbound(input: InboundDelivery): Promise<InboundResult> {
+  // EVERY FIELD AS THE TABLES ACCEPT IT. A NUL character or an over-long header made the insert fail,
+  // and on the IMAP door one such message stopped every message after it (src/lib/mail-inbound-clean.ts).
+  const d: InboundDelivery = cleanInboundDelivery(input);
   const rfcMessageId = String(d.rfcMessageId || '').slice(0, 255);
   // THE ENGINE, NOT A SECOND COPY OF ITS FIRST LINE. In-Reply-To is still tried first inside
   // findThreadForInbound(); what is new here is that a reply which lost the header now rejoins its

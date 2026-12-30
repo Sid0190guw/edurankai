@@ -83,6 +83,17 @@ describe('redacted mail connection diagnostics', () => {
     expect(diagnostic).toMatchObject({ code: 'IMAP_MESSAGE_PERSISTENCE_FAILED', stage: 'message_delivery' });
   });
 
+  it('names the SQLSTATE of a failure to store, and only for the two stages that store', () => {
+    const refused = Object.assign(new Error('Failed query: INSERT INTO mail_messages ...'), { cause: { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' } });
+    expect(diagnoseImapFailure(refused, 'message_delivery')).toMatchObject({ code: 'IMAP_MESSAGE_PERSISTENCE_FAILED', sqlState: '22021' });
+    expect(diagnoseImapFailure(refused, 'watermark_persistence')).toMatchObject({ code: 'IMAP_WATERMARK_PERSISTENCE_FAILED', sqlState: '22021' });
+    expect('sqlState' in diagnoseImapFailure(refused, 'message_fetch')).toBe(false);
+    // Never the database's sentence or the statement.
+    expect(JSON.stringify(diagnoseImapFailure(refused, 'message_delivery'))).not.toMatch(/INSERT|invalid byte/);
+    // A socket code is not a SQLSTATE.
+    expect('sqlState' in diagnoseImapFailure(Object.assign(new Error('x'), { code: 'EPIPE' }), 'message_delivery')).toBe(false);
+  });
+
   it('returns only a stable SMTP failure category, never the provider response text', () => {
     const diagnostic = diagnoseSmtpFailure(Object.assign(new Error('535 private-user private-password'), { code: 'EAUTH' }));
     expect(diagnostic).toEqual({
