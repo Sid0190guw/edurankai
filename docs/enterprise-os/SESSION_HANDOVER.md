@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-30.
 
 ## Where things stand
 
@@ -205,7 +205,7 @@ Last updated: 2026-12-28.
   is in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
   ("The HR partner register"). Merged as #94 and checked live; the register is not live until the owner runs its
   schema.
-- The requirement registry, XXIII slice N1 (this pull request): `org_requirements`, `org_requirement_events` and
+- The requirement registry, XXIII slice N1: `org_requirements`, `org_requirement_events` and
   `org_requirement_links` (`src/lib/needs/requirement-schema.ts`), its pure rules (`src/lib/needs/requirement-rule.ts`),
   its route (`src/lib/needs/requirement-route.ts`) and its store (`src/lib/needs/requirement-register.ts`). Anybody
   with an open employee record raises a requirement of one of the 22 categories on
@@ -226,7 +226,27 @@ Last updated: 2026-12-28.
   (35 findings) and 27 are fixed here; it left the same `?msg=` sentence and the link check (a link checks
   that the record exists, not that the person linking may see it). Both are in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The
-  requirement registry").
+  requirement registry"). Merged as #95 and checked live; the registry is not live until the owner runs its
+  schema.
+- Inbound mail (this pull request). The scheduled IMAP poll had failed on every run since 2026-12-25, with
+  "an inbound message could not be stored", so no mail reached anybody's inbox in the product. The poll holds
+  its place until a message is stored, so one message that cannot be stored stops every message after it.
+  Two causes are closed. (1) The address lookup refused every message whenever the mail-platform tables were
+  only partly there. The setup button creates them in two modules, so one of the two succeeding without the
+  other was enough. It now uses the company-address mapping, as it always did, when no receiving mail domain
+  is verified, because configured routing cannot match anything then. (2) A NUL character or an over-long
+  header made the insert fail. Every field is now cleaned to what its column accepts, and a message still
+  refused for its data is stored as its plain text, with a sentence saying so. Any other failure still stops
+  the poll where it is. The poll now logs the database's own reason and reports its SQLSTATE, which the
+  scheduled run prints. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail no longer stops on one
+  message").
+- The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
+  - inbound mail (this pull request);
+  - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
+    leads too;
+  - switching off a sign-in after three working days of unexplained absence, with reactivation by the
+    person's lead or above;
+  - a log of the mail people send from the company's addresses.
 
 ## How to resume
 
@@ -238,7 +258,8 @@ Last updated: 2026-12-28.
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
    and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is done
    (#93; AD-6: the owner confirms the decision and runs its schema). XXIII's HR partner register (J1, #94) and
-   requirement registry (N1) are built (AD-7, AD-8; the owner runs their schemas). Next the plan's own order, which places Recruitment C3 (stored
+   requirement registry (N1, #95) are built (AD-7, AD-8; the owner runs their schemas). Then the owner's report
+   of 2026-12-30 (above, under "Where things stand"), then the plan's own order, which places Recruitment C3 (stored
    acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

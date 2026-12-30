@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm';
 // using that week. See the block above deliverInbound() in src/lib/mail.ts.
 import { ensureMailSchema, resolveInboundRecipients, getMailConfig, deliverInbound } from '@/lib/mail';
 import { normalizeInboundMessageId } from '@/lib/mail-inbound-routing';
+import { isDataRefusal, minimalInboundCopy, reasonOf, sqlStateOf } from '@/lib/mail-inbound-clean';
 import { assertMailSecretReadableBeforeReplace, decodeMailSecret, encodeMailSecret } from '@/lib/mail-secrets';
 import { cryptoFailureCode, cryptoFailureMessage } from '@/lib/crypto';
 import { diagnoseImapFailure, type MailConnectionDiagnostic, type MailConnectionStage } from '@/lib/mail-connection-diagnostics';
@@ -244,14 +245,27 @@ export async function pollImapInbox(opts: { force?: boolean; limit?: number } = 
 
               // deliverInbound() serializes and de-duplicates by RFC message id and user, so a
               // forced poll or a retry after an interrupted delivery cannot create another copy.
-              await deliverInbound({
+              const fields = {
                 userId: resolved.userId,
                 email: resolved.email,
                 name: resolved.name,
                 fromEmail: fromAddr, fromName, subject, bodyText, bodyHtml,
                 rfcMessageId: rfcId,
                 inReplyTo,
-              });
+              };
+              try {
+                await deliverInbound(fields);
+              } catch (error: any) {
+                // ONE MESSAGE THE DATABASE REFUSES FOR ITS DATA NO LONGER STOPS EVERYBODY'S MAIL. The
+                // watermark is held below until a message is stored, so a message that can never be
+                // stored used to block every message after it, for good. A refusal of the data itself
+                // (SQLSTATE class 22) is answered with the minimal copy: sender, subject and plain text,
+                // with a sentence that the rest could not be stored; the original stays in the mailbox
+                // this poll reads. Any other failure is thrown on and stops the poll where it is.
+                if (!isDataRefusal(error)) throw error;
+                console.error('[mail-imap] message refused for its data (' + sqlStateOf(error) + ': ' + reasonOf(error) + '); storing its plain text instead');
+                await deliverInbound(minimalInboundCopy(fields));
+              }
               delivered++;
             }
           }
@@ -260,7 +274,9 @@ export async function pollImapInbox(opts: { force?: boolean; limit?: number } = 
           // The next poll retries this message; the shared delivery transaction makes earlier
           // recipient copies idempotent if a multi-recipient delivery was only partly completed.
           runFailure = diagnoseImapFailure(error, 'message_delivery');
-          console.error('[mail-imap] message delivery failed:', runFailure.code, runFailure.stage);
+          // The database's own reason, which used to be dropped: the code alone said only that a message
+          // could not be stored, never why, so a stopped inbox had nothing to go on.
+          console.error('[mail-imap] message delivery failed:', runFailure.code, runFailure.stage, sqlStateOf(error) || '', reasonOf(error));
           break;
         }
         if (msg.uid > maxUid) maxUid = msg.uid;

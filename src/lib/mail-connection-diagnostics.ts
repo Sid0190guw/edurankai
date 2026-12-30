@@ -20,6 +20,12 @@ export type MailConnectionDiagnostic = {
   command?: string;
   protocolStatus?: 'NO' | 'BAD';
   protocolCode?: string;
+  /**
+   * The Postgres SQLSTATE, for a failure to store a message or the poll's progress: five characters
+   * from a fixed list the database publishes (22021, 42P01), never text from the message or the error.
+   * It says which kind of refusal stopped the poll without anybody reading the server log.
+   */
+  sqlState?: string;
 };
 
 export type SmtpConnectionDiagnostic = {
@@ -172,6 +178,9 @@ export function diagnoseImapFailure(error: unknown, fallbackStage: MailConnectio
     code = 'IMAP_OPERATION_FAILED';
   }
 
+  const persistence = fallbackStage === 'message_delivery' || fallbackStage === 'watermark_persistence';
+  const sqlState = persistence ? safeSqlState(chain) : undefined;
+
   return {
     code,
     stage,
@@ -179,7 +188,17 @@ export function diagnoseImapFailure(error: unknown, fallbackStage: MailConnectio
     ...(command ? { command } : {}),
     ...(protocolStatus ? { protocolStatus } : {}),
     ...(protocolCode ? { protocolCode } : {}),
+    ...(sqlState ? { sqlState } : {}),
   };
+}
+
+/** A Postgres SQLSTATE on the error or its cause: five digits or capitals, at least one a digit. */
+function safeSqlState(chain: ErrorLike[]): string | undefined {
+  for (const item of chain) {
+    const code = String(item.code || '');
+    if (/^[0-9A-Z]{5}$/.test(code) && /[0-9]/.test(code)) return code;
+  }
+  return undefined;
 }
 
 /** SMTP exception text can contain server-provided data; only stable categories leave this helper. */
