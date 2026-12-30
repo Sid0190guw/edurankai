@@ -325,6 +325,10 @@ export function composeLetterEmail(input: ComposeLetterInput): ComposedLetter {
 export interface SendLetterInput extends ComposeLetterInput {
   /** Who pressed the button. Recorded; never shown to the recipient. */
   actorUserId: string | null;
+  /** Where it was sent from, when not the console: 'desk' for the HR desk. Recorded on the audit line. */
+  surface?: string;
+  /** The register record the letter is about, when the sender picked one. Recorded on the audit line. */
+  employeeId?: string;
 }
 
 export interface SendLetterResult {
@@ -401,6 +405,8 @@ export async function sendLetterEmail(input: SendLetterInput): Promise<SendLette
         to,
         role: input.ctx.roleTitle || '',
         sent: r.ok,
+        ...(input.surface ? { surface: String(input.surface).slice(0, 40) } : {}),
+        ...(input.employeeId ? { employeeId: String(input.employeeId).slice(0, 64) } : {}),
         // The reason only. The letter body is never written to the audit log: it is the person's
         // own document and the log is read by more people than the letter is.
         note: r.ok ? '' : String(r.error || '').slice(0, 300),

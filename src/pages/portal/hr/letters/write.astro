@@ -1,0 +1,384 @@
+---
+// /portal/hr/letters/write — A LETTER OF RECOMMENDATION, A LETTER "TO WHOM IT MAY CONCERN", OR A
+// COMPLETION LETTER, WRITTEN ON THE HR DESK.
+//
+// The desk's version of /admin/hr/recommendation, for people who work in HR from the portal (the owner,
+// 2026-12-30). The letter is composed in the browser and THE PREVIEW IS THE DOCUMENT: the markup on the
+// screen is what is printed and what is emailed, through the same sender the console uses
+// (src/lib/hr/letter-mail.ts, by /api/portal/hr/letter-send). Nothing is attached.
+//
+// WHAT THE DESK ADDS (src/lib/hr/letters-desk-rule.ts): the letter is about a person picked from the
+// register, and the name on it is the register's; never the viewer's own record; never emailed to the
+// viewer's own address. The endpoint asks every one of those again, and the desk gate before them.
+//
+// THE COMPLETION LETTER HERE IS THE PLAIN WRITTEN ONE. The framed completion certificate with a serial
+// and a public verification page is issued from the completion review (/portal/hr/work), when every
+// criterion has passed; the letter of recommendation written there becomes a verifiable credential.
+// This page is for the letters that are not tied to that review: an earlier engagement, a request
+// from the person, a letter to a named addressee.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import RichMessageComposer from '@/components/admin/RichMessageComposer.astro';
+import { LETTER_TOKENS } from '@/lib/hr/letter-mail';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { employeesForDocuments, employeeForDocument, DOCUMENT_PICKER_LIMIT, type EmployeeForDoc } from '@/lib/hr/hr-documents-store';
+import { DESK_LETTER_KINDS, deskLetterRef, deskPersonRefusal, othersOnly } from '@/lib/hr/letters-desk-rule';
+import { civilToday } from '@/lib/page-safety';
+
+const PAGE = '/portal/hr/letters/write';
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the markup reads, declared before it. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const today = civilToday();
+const own = gate.ok ? gate.workspace : null;
+const viewer = { userId: user?.id ?? null, email: user?.email ?? null, employeeId: own ? own.employeeId : null };
+const refusal = !gate.ok ? { title: gate.title, reason: gate.reason } : null;
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/letters/write] compose', why(e));
+}
+
+const list = gate.ok ? await employeesForDocuments() : null;
+const people: EmployeeForDoc[] = list && list.ok ? othersOnly(list.value, viewer) : [];
+const listError = list && !list.ok ? list.error : '';
+const pickedId = String(Astro.url.searchParams.get('employee') || '').trim().toLowerCase();
+// Somebody past the list's limit is read on their own, so a door from their record always opens.
+let pickedAny: EmployeeForDoc | null = list && list.ok ? list.value.find((p) => p.id.toLowerCase() === pickedId) || null : null;
+if (!pickedAny && pickedId && list && list.ok) {
+  const one = await employeeForDocument(pickedId);
+  pickedAny = one.ok ? one.value : null;
+}
+const pickRefusal = gate.ok && pickedId && list && list.ok ? deskPersonRefusal(pickedAny, viewer) : null;
+const picked = pickRefusal ? null : pickedAny;
+const kindParam = String(Astro.url.searchParams.get('kind') || '');
+const kind = (DESK_LETTER_KINDS.find((k) => k.value === kindParam) || DESK_LETTER_KINDS[0]).value;
+const d = {
+  recipientName: picked ? picked.name : '',
+  roleTitle: picked ? picked.designation : '',
+  department: picked ? picked.department : '',
+  durationFrom: picked ? picked.joiningDate : '',
+  durationTo: picked ? picked.lastWorkingDay : '',
+  email: picked ? picked.email : '',
+  signatoryName: String((own && own.fullName) || user?.name || '').trim(),
+  signatoryTitle: String((own && own.designation) || '').trim(),
+  refNumber: deskLetterRef(today, crypto.getRandomValues(new Uint8Array(6))),
+  issueDate: today,
+};
+const personLine = (p: EmployeeForDoc) => p.name + (p.code ? ' (' + p.code + ')' : '') + (p.designation ? ', ' + p.designation : '') + (p.active ? '' : ', former');
+---
+<HrDeskFrame title="Write a letter" active="letters" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted"><a href="/portal/hr/letters">All letters and documents</a></p>
+
+  <p class="hd-sec">Who it is about</p>
+  <form method="GET" class="hd-card lw-pick">
+    <div class="lw-f">
+      <label for="lwPerson">Person</label>
+      <select class="hd-select" id="lwPerson" name="employee" required>
+        <option value="">Choose a person from the register</option>
+        {picked && !people.some((p) => p.id === picked.id) && <option value={picked.id} selected>{personLine(picked)}</option>}
+        {people.map((p) => <option value={p.id} selected={!!picked && p.id === picked.id}>{personLine(p)}</option>)}
+      </select>
+    </div>
+    <div class="lw-f">
+      <label for="lwKind">Letter</label>
+      <select class="hd-select" id="lwKind" name="kind">
+        {DESK_LETTER_KINDS.map((k) => <option value={k.value} selected={k.value === kind}>{k.label}</option>)}
+      </select>
+    </div>
+    <button class="hd-btn quiet" type="submit">Fill in from the record</button>
+    <p class="hd-meta" style="flex-basis:100%;margin:4px 0 0;">Your own record is not on this list. Somebody else on the people team writes your letters.</p>
+  </form>
+  {listError && <div class="hd-flash err" role="alert">{listError}</div>}
+  {list && list.ok && list.value.length >= DOCUMENT_PICKER_LIMIT && <p class="hd-meta">The list holds the first {DOCUMENT_PICKER_LIMIT} records, open ones first, then by name. Somebody past that is opened from their record on the register (People), which links here.</p>}
+  {pickRefusal && <div class="hd-flash err" role="alert">{pickRefusal}</div>}
+  {gate.ok && !picked && !pickRefusal && (
+    <div class="hd-card"><p class="hd-muted">Choose the person first. The letter opens with what their record says, and you write the rest.</p></div>
+  )}
+
+  {picked && (
+    <div id="lwBuilder" data-employee={picked.id}>
+      <div id="sendStatus" role="status" aria-live="polite" hidden></div>
+
+      <p class="hd-sec">The letter</p>
+      <div class="hd-card lw-grid">
+        <div class="lw-f lw-wide">
+          <label for="f_letterType">Type</label>
+          <select class="hd-select rfi" id="f_letterType">
+            {DESK_LETTER_KINDS.map((k) => <option value={k.value} selected={k.value === kind}>{k.label}</option>)}
+          </select>
+        </div>
+        <div class="lw-f lw-wide">
+          <label for="f_recipientName">Name, from the record</label>
+          <input class="hd-input rfi" id="f_recipientName" type="text" value={d.recipientName} readonly />
+        </div>
+        <div class="lw-f"><label for="f_roleTitle">Role title</label><input class="hd-input rfi" id="f_roleTitle" type="text" value={d.roleTitle} /></div>
+        <div class="lw-f"><label for="f_department">Department</label><input class="hd-input rfi" id="f_department" type="text" value={d.department} /></div>
+        <div class="lw-f"><label for="f_durationFrom">Engagement from</label><input class="hd-input rfi" id="f_durationFrom" type="date" value={d.durationFrom} /></div>
+        <div class="lw-f"><label for="f_durationTo">Engagement to</label><input class="hd-input rfi" id="f_durationTo" type="date" value={d.durationTo} /></div>
+        <div class="lw-f lw-wide" id="recoFieldsWrap">
+          <label for="f_addressee">Addressed to (name and organisation)</label>
+          <textarea class="hd-input rfi" id="f_addressee" rows="2" placeholder="Admissions committee, and the institution"></textarea>
+        </div>
+        <div class="lw-f lw-wide">
+          <label for="f_body">What to say</label>
+          <textarea class="hd-input rfi" id="f_body" rows="6" placeholder="Their contributions and character, with two or three concrete pieces of work."></textarea>
+        </div>
+      </div>
+
+      <p class="hd-sec">Signed by</p>
+      <div class="hd-card lw-grid">
+        <div class="lw-f"><label for="f_signatoryName">Name</label><input class="hd-input rfi" id="f_signatoryName" type="text" value={d.signatoryName} /></div>
+        <div class="lw-f"><label for="f_signatoryTitle">Title</label><input class="hd-input rfi" id="f_signatoryTitle" type="text" value={d.signatoryTitle} /></div>
+        <div class="lw-f"><label for="f_refNumber">Reference</label><input class="hd-input rfi" id="f_refNumber" type="text" value={d.refNumber} /></div>
+        <div class="lw-f"><label for="f_issueDate">Date of issue</label><input class="hd-input rfi" id="f_issueDate" type="date" value={d.issueDate} /></div>
+      </div>
+
+      <p class="hd-sec">Preview, exactly as it is printed and sent</p>
+      <article id="recoLetter" style="background:#ffffff;color:#1a1510;border-radius:12px;overflow:hidden;border:1px solid #e6dfd3;font-family:Georgia,'Times New Roman',serif;">
+        <div style="background:#ffffff;padding:26px 28px 20px;border-bottom:3px solid #1a1510;">
+          <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+            <td style="vertical-align:top;">
+              <p style="font-family:Georgia,serif;font-size:26px;font-weight:600;color:#1a1510;line-height:1;margin:0;">Edu<em style="color:#b4471c;font-weight:500;">Rank</em>AI</p>
+              <p style="font-size:11px;font-family:Arial,sans-serif;letter-spacing:0.04em;color:#b4471c;margin:6px 0 0;font-weight:700;">AI RESEARCH &amp; ENGINEERING</p>
+              <p style="font-size:11px;font-family:Arial,sans-serif;color:#6b6257;margin:10px 0 2px;line-height:1.5;">Guwahati, Assam, India</p>
+              <p style="font-size:11px;font-family:Arial,sans-serif;color:#6b6257;margin:0;line-height:1.5;">hr@edurankai.in &middot; edurankai.in</p>
+            </td>
+            <td align="right" style="vertical-align:top;text-align:right;">
+              <p style="font-size:11px;font-family:Arial,sans-serif;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#6b6257;margin:0;">Reference</p>
+              <p id="ol_ref" style="font-family:'Courier New',monospace;font-size:13px;color:#1a1510;margin:3px 0 0;font-weight:600;"></p>
+              <p id="ol_issueDate" style="font-size:11px;font-family:Arial,sans-serif;color:#6b6257;margin:5px 0 0;"></p>
+            </td>
+          </tr></table>
+        </div>
+        <div style="padding:26px 28px;">
+          <h2 id="ol_title" style="font-family:Georgia,serif;font-size:21px;font-weight:600;color:#1a1510;margin:0 0 16px;text-align:center;">Letter of Recommendation</h2>
+          <div id="ol_addresseeBlock" style="margin-bottom:14px;font-size:13.5px;color:#3d362e;line-height:1.6;"></div>
+          <p id="ol_subject" style="font-size:13.5px;color:#1a1510;font-weight:600;margin:0 0 12px;border-bottom:1px solid #e6dfd3;padding-bottom:8px;"></p>
+          <div id="ol_body" style="font-size:14px;line-height:1.8;color:#3d362e;margin-bottom:22px;"></div>
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;"><tr>
+            <td style="vertical-align:bottom;">
+              <p style="font-size:13.5px;color:#3d362e;margin:0 0 6px;">Sincerely,</p>
+              <p id="ol_sigName" style="font-family:Georgia,serif;font-style:italic;font-size:18px;color:#1a1510;margin:8px 0 4px;"></p>
+              <p id="ol_sigTitle" style="font-size:12px;font-family:Arial,sans-serif;color:#6b6257;margin:0;"></p>
+              <p style="font-size:12px;font-family:Arial,sans-serif;font-weight:600;color:#b4471c;margin:2px 0 0;">EduRankAI</p>
+            </td>
+          </tr></table>
+          <div style="margin-top:22px;padding-top:12px;border-top:1px solid #e6dfd3;font-size:11px;color:#6b6257;font-family:'Courier New',monospace;text-align:center;">EDURANKAI.IN &middot; BHARAT</div>
+        </div>
+      </article>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 4px;">
+        <button type="button" id="downloadBtn" class="hd-btn quiet">Save as PDF</button>
+        <button type="button" id="printBtn" class="hd-btn quiet">Print</button>
+      </div>
+
+      <p class="hd-sec">Email it</p>
+      <div class="hd-card">
+        <div class="lw-f">
+          <label for="f_recipientEmail">Send to</label>
+          <input class="hd-input" id="f_recipientEmail" type="email" value={d.email} autocomplete="off" />
+          <p class="hd-meta" style="margin-top:4px;">The address on their record. Change it only when they asked for the letter to go somewhere else. It is never sent to you.</p>
+        </div>
+        <div style="margin-top:10px;">
+          <RichMessageComposer
+            id="letter-note"
+            name="noteHtml"
+            label="Your message"
+            hint="Written above the letter. Leave it empty and a plain covering note is used instead."
+            tokens={LETTER_TOKENS}
+            value={'<p>Dear {{name}},</p><p>Please find your letter below. Do let us know if anything on it needs correcting.</p>'}
+          />
+        </div>
+        <button type="button" id="sendBtn" class="hd-btn" style="margin-top:10px;">Send by email</button>
+        <p class="hd-muted" style="margin-top:8px;">The letter above is the message. Nothing is attached, and the send is recorded with your name and the person it is about.</p>
+      </div>
+    </div>
+  )}
+
+  <script is:inline src="/era/era-pdf.js"></script>
+  <script is:inline>
+    (function () {
+      function $(id) { return document.getElementById(id); }
+      function val(id) { var el = $(id); return el ? (el.value || '') : ''; }
+      if (!$('recoLetter')) return;
+      function fmtDate(v) {
+        if (!v) return '';
+        var dt = new Date(v + 'T00:00:00');
+        if (isNaN(dt.getTime())) return v;
+        return dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+      }
+      function esc(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+      var TITLES = { recommendation: 'Letter of Recommendation', twmic: 'To Whom It May Concern', completion: 'Certificate of Completion' };
+      var TYPE_KEYS = { recommendation: 'recommendation:recommendation', twmic: 'recommendation:twmic', completion: 'recommendation:completion' };
+
+      function refresh() {
+        var type = TITLES[val('f_letterType')] ? val('f_letterType') : 'recommendation';
+        var name = val('f_recipientName');
+        var role = val('f_roleTitle') || 'their role';
+        var dept = val('f_department');
+        var from = fmtDate(val('f_durationFrom'));
+        var to = fmtDate(val('f_durationTo'));
+        var body = val('f_body').trim();
+        var addressee = val('f_addressee').trim();
+        var span = (from && to) ? { from: from, to: to } : null;
+
+        $('ol_title').textContent = TITLES[type];
+        $('recoFieldsWrap').style.display = type === 'recommendation' ? '' : 'none';
+        if (type === 'recommendation' && addressee) {
+          $('ol_addresseeBlock').innerHTML = '<p style="white-space:pre-line;margin:0;">' + esc(addressee) + '</p>';
+        } else if (type === 'twmic') {
+          $('ol_addresseeBlock').innerHTML = '<p style="font-weight:600;margin:0;">To Whom It May Concern,</p>';
+        } else {
+          $('ol_addresseeBlock').innerHTML = '';
+        }
+
+        var subject = type === 'recommendation'
+          ? 'Subject: Recommendation for ' + name + ', ' + role + (dept ? ', ' + dept : '')
+          : type === 'twmic' ? 'Subject: Engagement confirmation, ' + name
+          : 'Subject: Certificate of completion, ' + name;
+        $('ol_subject').textContent = subject;
+
+        var own = body ? '<p>' + esc(body).replace(/\n/g, '<br/>') + '</p>' : '';
+        var html = '';
+        if (type === 'completion') {
+          html = '<p>This is to certify that <b>' + esc(name) + '</b> has completed an engagement as <b>' + esc(role) + '</b>'
+            + (dept ? ' in the <b>' + esc(dept) + '</b> team' : '') + ' at <b>EduRankAI</b>.</p>';
+          if (span) html += '<p>The engagement ran from <b>' + span.from + '</b> to <b>' + span.to + '</b>.</p>';
+          html += own || '<p>During this period, ' + esc(name) + ' showed the commitment, capability and character EduRankAI looks for. We wish them well.</p>';
+          html += '<p>This certificate is issued at the request of the bearer for whatever purpose it may serve.</p>';
+        } else if (type === 'twmic') {
+          html = '<p>This letter confirms that <b>' + esc(name) + '</b> has been engaged with <b>EduRankAI</b> as <b>' + esc(role) + '</b>'
+            + (dept ? ' (' + esc(dept) + ')' : '') + '.</p>';
+          if (span) html += '<p>Their engagement ran from <b>' + span.from + '</b> to <b>' + span.to + '</b>.</p>';
+          html += own;
+          html += '<p>This letter is issued at the request of the bearer for verification.</p>';
+        } else {
+          html = '<p>It is my pleasure to recommend <b>' + esc(name) + '</b>, who served as <b>' + esc(role) + '</b>'
+            + (dept ? ' in our <b>' + esc(dept) + '</b> team' : '') + ' at EduRankAI'
+            + (span ? ' from <b>' + span.from + '</b> to <b>' + span.to + '</b>' : '') + '.</p>';
+          html += own || '<p><i>Write their contributions, character and outcomes in the box above.</i></p>';
+          html += '<p>I recommend them without reservation. They would be a strong addition to any team that values rigour and integrity.</p>';
+        }
+        $('ol_body').innerHTML = html;
+        $('ol_ref').textContent = val('f_refNumber');
+        $('ol_issueDate').textContent = fmtDate(val('f_issueDate'));
+        $('ol_sigName').textContent = val('f_signatoryName');
+        $('ol_sigTitle').textContent = val('f_signatoryTitle');
+      }
+
+      var inputs = document.querySelectorAll('.rfi');
+      for (var i = 0; i < inputs.length; i++) {
+        inputs[i].addEventListener('input', refresh);
+        inputs[i].addEventListener('change', refresh);
+      }
+      refresh();
+
+      function setStatus(tone, text, removed) {
+        var box = $('sendStatus');
+        if (!box) return;
+        box.className = 'hd-flash ' + (tone === 'err' ? 'err' : 'note');
+        box.textContent = text;
+        if (removed && removed.length) {
+          var ul = document.createElement('ul');
+          ul.style.cssText = 'margin:6px 0 0;padding-left:20px;';
+          for (var j = 0; j < removed.length; j++) {
+            var li = document.createElement('li');
+            li.textContent = (removed[j].name || '') + ': ' + (removed[j].reason || '');
+            ul.appendChild(li);
+          }
+          box.appendChild(ul);
+        }
+        box.hidden = false;
+        box.scrollIntoView({ block: 'nearest' });
+      }
+
+      $('downloadBtn').addEventListener('click', function () {
+        refresh();
+        if (typeof ERA === 'undefined' || !ERA.PDF || typeof ERA.PDF.print !== 'function') {
+          setStatus('err', 'The PDF helper did not load. Use Print instead, or reload and try again.');
+          return;
+        }
+        var nm = (val('f_recipientName') || 'Letter').replace(/[^a-zA-Z0-9_-]/g, '_');
+        try {
+          ERA.PDF.print($('recoLetter'), { title: 'EduRankAI-' + (val('f_letterType') || 'letter') + '-' + nm });
+        } catch (err) {
+          setStatus('err', 'The print view did not open: ' + ((err && err.message) || 'unknown error'));
+        }
+      });
+      $('printBtn').addEventListener('click', function () {
+        refresh();
+        setTimeout(function () { window.print(); }, 200);
+      });
+
+      var sendBtn = $('sendBtn');
+      sendBtn.addEventListener('click', function () {
+        refresh();
+        var email = val('f_recipientEmail').trim();
+        if (!email) { setStatus('err', 'Enter the address to send it to.'); $('f_recipientEmail').focus(); return; }
+        var noteEl = document.getElementById('letter-note-field') || document.querySelector('[name="noteHtml"]');
+        var builder = $('lwBuilder');
+        var payload = {
+          employeeId: builder ? builder.getAttribute('data-employee') : '',
+          typeKey: TYPE_KEYS[val('f_letterType')] || TYPE_KEYS.recommendation,
+          recipientEmail: email,
+          roleTitle: val('f_roleTitle'),
+          department: val('f_department'),
+          refNumber: val('f_refNumber'),
+          issueDate: val('f_issueDate'),
+          signatoryName: val('f_signatoryName'),
+          signatoryTitle: val('f_signatoryTitle'),
+          noteHtml: noteEl ? (noteEl.value || '') : '',
+          letterHtml: $('recoLetter').innerHTML
+        };
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Sending...';
+        setStatus('note', 'Sending the letter to ' + email + '...');
+        fetch('/api/portal/hr/letter-send', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          return res.json().then(function (j) { return { status: res.status, body: j }; }, function () { return { status: res.status, body: null }; });
+        }).then(function (r) {
+          var b = r.body || {};
+          var msg = b.message || ('The letter was NOT sent (the server answered ' + r.status + '). It is still on screen.');
+          var removed = b.removed || [];
+          if (b.ok) {
+            setStatus('note', removed.length ? msg + ' Some markup was removed before sending, so the emailed copy differs from the preview:' : msg, removed);
+          } else {
+            setStatus('err', msg, removed);
+          }
+        }).catch(function (e) {
+          setStatus('err', 'The letter was NOT sent: ' + ((e && e.message) || 'the request did not complete') + '. It is still on screen.');
+        }).then(function () {
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'Send by email';
+        });
+      });
+    })();
+  </script>
+
+  <style is:global>
+    .lw-pick{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;}
+    .lw-pick .lw-f{flex:1 1 240px;}
+    .lw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 14px;}
+    .lw-wide{grid-column:1 / -1;}
+    .lw-f label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a7f70;margin:0 0 5px;}
+    .lw-f .hd-input,.lw-f .hd-select{width:100%;}
+    .lw-f textarea.hd-input{min-height:72px;resize:vertical;}
+    .lw-f .hd-input[readonly]{background:#faf6ef;color:#5c5349;}
+    @media print {
+      body * { visibility: hidden; }
+      #recoLetter, #recoLetter * { visibility: visible; }
+      #recoLetter { position: absolute; left: 0; top: 0; width: 100%; border: 0 !important; border-radius: 0 !important; }
+    }
+  </style>
+</HrDeskFrame>

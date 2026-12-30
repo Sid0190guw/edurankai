@@ -1,0 +1,128 @@
+---
+// /portal/hr/warnings/<id> — ONE WARNING, ON THE HR DESK: the letter, what the person has done with
+// it, and the two things HR can still do. Decide an appeal, or withdraw it. It cannot be edited.
+//
+// The desk's version of /admin/hr/warnings/<id> (the owner, 2026-12-30), on the same library
+// (src/lib/hr/conduct-notices.ts), which refuses deciding an appeal on a notice you issued or one about
+// you, and withdrawing one about you. The desk adds: a notice about the viewer is not opened here at
+// all (they read it in their own workspace), and a form sent from another site is refused.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { OFFER_DOC_CSS } from '@/lib/hr/offer-letter-doc';
+import { APPEAL_OUTCOMES, getNotice, noticeHtml, noticeState, decideAppeal, withdrawNotice } from '@/lib/hr/conduct-notices';
+import { isOwnPerson } from '@/lib/hr/letters-desk-rule';
+
+const user = Astro.locals.user as any;
+// Lower-cased once, so the same id in either case is one page.
+const id = String(Astro.params.id || '').trim().toLowerCase();
+const here = '/portal/hr/warnings/' + id;
+const gate = await requireHrDesk(user, here);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const own = gate.ok ? gate.workspace : null;
+const viewer = { userId: user?.id ?? null, email: user?.email ?? null, employeeId: own ? own.employeeId : null };
+const by = { id: String(user?.id || ''), name: String((own && own.fullName) || user?.name || user?.email || 'People desk') };
+const when = (x: string) => (x ? new Date(x).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: here });
+} catch (e: any) {
+  console.error('[portal/hr/warnings/[id]] compose', why(e));
+}
+
+const got = gate.ok ? await getNotice(id) : null;
+const n = got && got.ok ? got.value : null;
+const aboutMe = !!n && isOwnPerson({ id: n.employeeId, userId: n.employeeUserId, emails: [n.employeeEmail] }, viewer);
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : aboutMe
+    ? { title: 'This warning is about you', reason: 'You read it, reply to it and appeal it in your own workspace, at Conduct. Somebody else on the people team handles it on the desk.' }
+    : null;
+
+let error = '';
+if (!refusal && n && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    error = 'That form came from another site, so nothing was changed.';
+  } else {
+    const fd = await Astro.request.formData();
+    const reason = String(fd.get('reason') || '');
+    const r = fd.get('action') === 'withdraw' ? await withdrawNotice(id, reason, by) : await decideAppeal(id, String(fd.get('outcome') || ''), reason, by);
+    if (r.ok) return Astro.redirect(here + '?msg=' + encodeURIComponent(r.message));
+    error = r.error;
+  }
+}
+const msg = String(Astro.url.searchParams.get('msg') || '').slice(0, 500);
+const steps = n ? [
+  { t: 'Issued by ' + n.issuedByName, at: when(n.createdAt) },
+  { t: 'Opened', at: when(n.readAt) }, { t: 'Acknowledged', at: when(n.acknowledgedAt) }, { t: 'Replied', at: when(n.repliedAt) },
+  { t: 'Appealed', at: when(n.appealedAt) }, { t: 'Appeal decided by ' + n.appealDecidedByName, at: when(n.appealDecidedAt) },
+  { t: 'Withdrawn by ' + n.withdrawnByName, at: when(n.withdrawnAt) },
+].filter((x) => x.at) : [];
+const outcome = n ? (APPEAL_OUTCOMES.find((o) => o.key === n!.appealOutcome)?.label || '') : '';
+const mine = !!n && n.issuedBy === by.id;
+---
+<HrDeskFrame title={n && !aboutMe ? n.ref : 'Warning'} active="letters" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <style is:global set:html={OFFER_DOC_CSS}></style>
+  <p class="hd-muted"><a href="/portal/hr/warnings">All warnings</a></p>
+  {msg && <div class="hd-flash note" role="status" style="margin-top:12px;">{msg}</div>}
+  {error && <div class="hd-flash err" role="alert" style="margin-top:12px;">{error}</div>}
+  {got && !got.ok && <div class="hd-flash err" style="margin-top:12px;">{got.error}</div>}
+  {got && got.ok && !n && <div class="hd-card" style="margin-top:12px;"><p class="hd-muted">That warning does not exist.</p></div>}
+  {n && (
+    <Fragment>
+      <p class="hd-sec">{noticeState(n).label}</p>
+      <div class="hd-card">
+        <ol class="wd-steps">{steps.map((x) => <li>{x.t}<span>{x.at}</span></li>)}</ol>
+        <button type="button" class="hd-btn quiet" onclick="window.print()">Print or save as PDF</button>
+        <p class="hd-meta" style="margin:10px 0 0;"><a href={'/portal/hr/people/' + n.employeeId}>Open {n.employeeName}&rsquo;s record</a></p>
+      </div>
+      {n.reply && <div class="hd-card"><p style="font-weight:600;margin:0 0 6px;">Their reply</p><p class="wd-pre">{n.reply}</p></div>}
+      {n.appeal && (
+        <div class="hd-card">
+          <p style="font-weight:600;margin:0 0 6px;">Their appeal</p>
+          <p class="wd-pre">{n.appeal}</p>
+          {outcome ? <p class="wd-pre"><strong>{outcome}.</strong> {n.appealReason}</p>
+            : mine ? <p class="hd-meta">You issued this warning, so somebody else on the people team decides the appeal.</p>
+            : (
+              <form method="POST" class="wd-form">
+                <input type="hidden" name="action" value="decide" />
+                <label for="o">Decision</label>
+                <select class="hd-select" id="o" name="outcome" required><option value="">Choose one</option>{APPEAL_OUTCOMES.map((o) => <option value={o.key}>{o.label}</option>)}</select>
+                <label for="r">Reason, shown to them</label>
+                <textarea class="hd-input" id="r" name="reason" rows="4" required minlength="15" maxlength="4000"></textarea>
+                <button type="submit" class="hd-btn">Record the decision</button>
+              </form>
+            )}
+        </div>
+      )}
+      {n.status === 'issued' && (
+        <details class="hd-card hd-warn">
+          <summary style="cursor:pointer;font-weight:600;">Withdraw this warning</summary>
+          <form method="POST" class="wd-form">
+            <input type="hidden" name="action" value="withdraw" />
+            <label for="wr">Reason, shown to them</label>
+            <textarea class="hd-input" id="wr" name="reason" rows="3" required minlength="10" maxlength="2000"></textarea>
+            <button type="submit" class="hd-btn quiet">Withdraw</button>
+          </form>
+        </details>
+      )}
+      {n.status === 'withdrawn' && <div class="hd-card"><p style="font-weight:600;margin:0 0 6px;">Why it was withdrawn</p><p class="wd-pre">{n.withdrawnReason}</p></div>}
+      <p class="hd-sec">The letter</p>
+      <div class="wd-paper"><Fragment set:html={noticeHtml(n)} /></div>
+    </Fragment>
+  )}
+  <style is:global>
+    .wd-steps{list-style:none;margin:0 0 12px;padding:0;}
+    .wd-steps li{padding:7px 0;border-bottom:1px solid #f1ebe0;font-size:13.5px;}
+    .wd-steps li span{display:block;font-size:12.5px;color:#5c5349;}
+    .wd-pre{white-space:pre-wrap;margin:0 0 10px;overflow-wrap:anywhere;font-size:13.5px;}
+    .wd-form label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a7f70;margin:10px 0 5px;}
+    .wd-form .hd-input,.wd-form .hd-select{width:100%;margin-bottom:8px;}
+    .wd-paper{overflow-x:auto;margin:10px 0;}
+  </style>
+</HrDeskFrame>

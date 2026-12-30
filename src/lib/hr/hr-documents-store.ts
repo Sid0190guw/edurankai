@@ -96,6 +96,12 @@ async function read<T>(what: string, fn: () => Promise<T>): Promise<Read<T>> {
 export interface EmployeeForDoc {
   id: string; name: string; code: string; designation: string; department: string; employmentType: string;
   joiningDate: string; lastWorkingDay: string; email: string; active: boolean;
+  /**
+   * The sign-in the record is linked to, and every address on it. Read so the HR desk can tell a
+   * person's own record from somebody else's (src/lib/hr/letters-desk-rule.ts isOwnPerson); the console
+   * does not use them.
+   */
+  userId: string; emails: string[];
 }
 
 const day = (v: any): string => {
@@ -104,25 +110,55 @@ const day = (v: any): string => {
   return String(v).slice(0, 10);
 };
 
+/** The most records the picker reads. A page that reaches it says so (the HR desk's pages do). */
+export const DOCUMENT_PICKER_LIMIT = 800;
+
 export async function employeesForDocuments(): Promise<Read<EmployeeForDoc[]>> {
   try {
     const r = rows(await db.execute(sql`
       SELECT e.id, e.full_name, e.employee_code, e.designation, e.employment_type, e.joining_date,
-             e.last_working_day, e.exit_date, e.work_email, e.personal_email, e.email, e.is_active, d.name AS dept_name
+             e.last_working_day, e.exit_date, e.work_email, e.personal_email, e.email, e.is_active, e.user_id, d.name AS dept_name
         FROM hr_employees e
         LEFT JOIN departments d ON d.id = e.department_id
        ORDER BY e.is_active DESC, e.full_name ASC
-       LIMIT 800`));
-    return {
-      ok: true, value: r.map((x) => ({
-        id: String(x.id), name: String(x.full_name || ''), code: String(x.employee_code || ''), designation: String(x.designation || ''),
-        department: String(x.dept_name || ''), employmentType: String(x.employment_type || ''), joiningDate: day(x.joining_date),
-        lastWorkingDay: day(x.last_working_day || x.exit_date), email: String(x.personal_email || x.email || x.work_email || ''), active: !!x.is_active,
-      })),
-    };
+       LIMIT ${DOCUMENT_PICKER_LIMIT}`));
+    return { ok: true, value: r.map(toEmployeeForDoc) };
   } catch (e: any) {
     console.error('[hr-documents] employee list failed:', why(e));
     return { ok: false, missing: false, error: 'The employee list could not be read, so nothing is pre-filled. You can still type the details in.' };
+  }
+}
+
+function toEmployeeForDoc(x: any): EmployeeForDoc {
+  return {
+    id: String(x.id), name: String(x.full_name || ''), code: String(x.employee_code || ''), designation: String(x.designation || ''),
+    department: String(x.dept_name || ''), employmentType: String(x.employment_type || ''), joiningDate: day(x.joining_date),
+    lastWorkingDay: day(x.last_working_day || x.exit_date), email: String(x.personal_email || x.email || x.work_email || ''), active: !!x.is_active,
+    userId: x.user_id ? String(x.user_id) : '',
+    emails: [x.email, x.work_email, x.personal_email].map((v) => String(v || '').trim()).filter(Boolean),
+  };
+}
+
+/**
+ * ONE RECORD, the same fields as the list, by its id. For the HR desk, which re-reads the person a
+ * letter or document is about at the moment it is sent rather than trusting the form. Null when
+ * there is no such record; an error when the read did not answer.
+ */
+export async function employeeForDocument(id: string): Promise<Read<EmployeeForDoc | null>> {
+  const want = String(id || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(want)) return { ok: true, value: null };
+  try {
+    const r = rows(await db.execute(sql`
+      SELECT e.id, e.full_name, e.employee_code, e.designation, e.employment_type, e.joining_date,
+             e.last_working_day, e.exit_date, e.work_email, e.personal_email, e.email, e.is_active, e.user_id, d.name AS dept_name
+        FROM hr_employees e
+        LEFT JOIN departments d ON d.id = e.department_id
+       WHERE e.id = ${want}::uuid
+       LIMIT 1`));
+    return { ok: true, value: r[0] ? toEmployeeForDoc(r[0]) : null };
+  } catch (e: any) {
+    console.error('[hr-documents] employee read failed:', why(e));
+    return { ok: false, missing: false, error: 'That person\u2019s record could not be read just now, so nothing was done. Reload in a minute.' };
   }
 }
 

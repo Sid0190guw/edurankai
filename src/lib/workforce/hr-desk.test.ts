@@ -5,6 +5,8 @@
 // real record can be in.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const world = vi.hoisted(() => ({
   queries: [] as { text: string; params: unknown[] }[],
@@ -230,11 +232,27 @@ describe('requireHrDesk', () => {
     world.own = { ok: true, workspace: { isIntern: false, isActive: true } };
     expect((await requireHrDesk(staff)).ok).toBe(true);
   });
-  it('refuses an internship whatever the role says', async () => {
+  it('refuses an internship whatever the role says, but for the HR lead', async () => {
     world.own = { ok: true, workspace: { isIntern: true, isActive: true } };
-    const g = await requireHrDesk({ ...staff, role: 'hr' });
-    expect(g.ok).toBe(false);
-    expect(g.title).toMatch(/internship/i);
+    for (const role of ['hr', 'hr_staff', 'super_admin']) {
+      const g = await requireHrDesk({ ...staff, role });
+      expect(g.ok, role).toBe(false);
+      expect(g.title, role).toMatch(/internship/i);
+      expect(g.reason, role).toMatch(/HR lead/);
+    }
+  });
+  it('admits the HR lead on an internship record (the owner, 2026-12-30), and they decide leave', async () => {
+    world.own = { ok: true, workspace: { isIntern: true, isActive: true } };
+    const g = await requireHrDesk({ ...staff, role: 'hr_lead' });
+    expect(g.ok).toBe(true);
+    expect(g.decidesLeave).toBe(true);
+    expect(g.workspace).toMatchObject({ isIntern: true });
+  });
+  it('still refuses the HR lead on a closed record, a failed lookup or an ambiguous one', async () => {
+    for (const code of ['inactive', 'lookup-failed', 'ambiguous-record']) {
+      world.own = { ok: false, code, title: 'T ' + code, reason: 'R', redirect: null };
+      expect((await requireHrDesk({ ...staff, role: 'hr_lead' })).ok, code).toBe(false);
+    }
   });
   it('refuses a closed record, a failed lookup and an ambiguous one', async () => {
     for (const code of ['inactive', 'lookup-failed', 'ambiguous-record']) {
@@ -243,6 +261,18 @@ describe('requireHrDesk', () => {
       expect(g.ok, code).toBe(false);
       expect(g.redirect, code).toBeNull();
     }
+  });
+});
+
+describe('the door and the gate ask the same lead exception', () => {
+  const src = (p: string) => readFileSync(resolve(__dirname, '../../..', p), 'utf8');
+  it('the gate refuses an internship unless the account is the HR lead, through the one function', () => {
+    expect(src('src/lib/workforce/hr-desk.ts')).toContain('if (own.workspace.isIntern && !internshipOpensDesk(user.role)) {');
+  });
+  it('the workspace door asks the same, so the card and the desk cannot disagree', () => {
+    const composer = src('src/lib/workforce/composer.ts');
+    expect(composer).toContain("&& (engagement !== 'internship' || internshipOpensDesk(user?.role))");
+    expect(composer).toContain("import { internshipOpensDesk } from '@/lib/workforce/desk-access-rule';");
   });
 });
 

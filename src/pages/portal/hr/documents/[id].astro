@@ -1,0 +1,163 @@
+---
+// /portal/hr/documents/<id> — ONE ISSUED DOCUMENT, ON THE HR DESK: the document as issued, print,
+// email, revoke, and the public verification link. The HTML shown is the stored copy, never a re-render.
+//
+// The desk's version of /admin/hr/documents/<id> (the owner, 2026-12-30), on the same store and the same
+// sender. The desk adds: a document about the viewer is not opened here (src/lib/hr/letters-desk.ts
+// documentIsViewers, which reads the record again), it is never emailed to the viewer's own address,
+// and a form from another site is refused.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { publicOrigin as configuredOrigin } from '@/lib/public-origin';
+import { hrDocType } from '@/lib/hr/hr-documents';
+import { esc } from '@/lib/hr/brand-doc';
+import { getDocument, revokeDocument, markEmailed } from '@/lib/hr/hr-documents-store';
+import { sendLetterEmail, recipientProblem } from '@/lib/hr/letter-mail';
+import { logAudit } from '@/lib/audit';
+import { addressedToViewer, TO_VIEWER } from '@/lib/hr/letters-desk-rule';
+import { documentIsViewers } from '@/lib/hr/letters-desk';
+
+const user = Astro.locals.user as any;
+// Lower-cased once, so the same id in either case is one page.
+const id = String(Astro.params.id || '').trim().toLowerCase();
+const here = '/portal/hr/documents/' + id;
+const gate = await requireHrDesk(user, here);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const origin = configuredOrigin();
+const own = gate.ok ? gate.workspace : null;
+const viewer = { userId: user?.id ?? null, email: user?.email ?? null, employeeId: own ? own.employeeId : null };
+const actorName = String((own && own.fullName) || user?.name || user?.email || 'HR');
+let ok = Astro.url.searchParams.get('issued') === '1' ? 'Issued. Print it, email it, or share the verification link below.' : '';
+let err = '';
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: here });
+} catch (e: any) {
+  console.error('[portal/hr/documents/[id]] compose', why(e));
+}
+
+let res = gate.ok ? await getDocument(id) : null;
+const owner = res && res.ok && res.value ? await documentIsViewers(res.value, viewer) : null;
+const refusal = !gate.ok
+  ? { title: gate.title, reason: gate.reason }
+  : owner && !owner.ok
+    ? { title: 'This document could not be checked', reason: owner.error }
+    : owner && owner.own
+      ? { title: 'This document is about you', reason: 'Somebody else on the people team handles your own documents on the desk.' }
+      : null;
+
+if (!refusal && res && res.ok && res.value && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    err = 'That form came from another site, so nothing was changed.';
+  } else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    const action = String(fd.get('action') || '');
+    const doc = res.value;
+    if (action === 'revoke') {
+      const r = await revokeDocument(doc.id, String(fd.get('reason') || ''), actorName);
+      if (r.ok) {
+        ok = 'Revoked. Its verification page now says it was revoked, with your reason.';
+        await logAudit({ userId: user?.id ? String(user.id) : null, action: 'hr.document.revoke', entity: 'hr_issued_document', entityId: doc.id, diff: { serial: doc.serial, surface: 'desk' } });
+      } else err = r.error;
+    } else if (action === 'email') {
+      const to = String(fd.get('to') || '').trim();
+      const problem = recipientProblem(to);
+      const def = hrDocType(doc.docType)!;
+      if (doc.status === 'revoked') err = 'A revoked document is not sent.';
+      else if (problem) err = problem;
+      else if (addressedToViewer(to, viewer)) err = TO_VIEWER;
+      else {
+        const note = String(fd.get('note') || '').trim().slice(0, 4000);
+        const noteHtml = note ? '<p>' + esc(note).replace(/\r?\n/g, '<br>') + '</p>' : '';
+        const f = doc.fields || {};
+        const sent = await sendLetterEmail({
+          typeKey: def.letterKey,
+          ctx: {
+            recipientName: doc.employeeName, recipientEmail: to, roleTitle: String(f.designation || ''), department: String(f.department || ''),
+            refNumber: doc.serial, issueDate: String(f.issueDate || ''), signatoryName: String(f.signatoryName || ''), signatoryTitle: String(f.signatoryTitle || ''),
+            letterUrl: origin + '/verify/document/' + doc.serial,
+          },
+          noteHtml, letterHtml: doc.html, actorUserId: user?.id ? String(user.id) : null,
+          surface: 'desk', employeeId: doc.employeeId || undefined,
+        });
+        if (sent.sent) {
+          ok = sent.message;
+          try { await markEmailed(doc.id, to); } catch { ok += ' (The email went out, but the "emailed" date could not be recorded.)'; }
+        } else err = sent.message;
+      }
+    }
+    res = await getDocument(id);
+  }
+}
+
+const doc = res && res.ok ? res.value : null;
+const def = doc ? hrDocType(doc.docType) : null;
+const verifyUrl = doc ? origin + '/verify/document/' + doc.serial : '';
+---
+<HrDeskFrame title={doc && !refusal ? doc.serial : 'HR document'} active="letters" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted"><a href="/portal/hr/documents?view=register">All issued documents</a></p>
+  {res && !res.ok && <div class="hd-flash err" style="margin-top:12px;">{res.error}</div>}
+  {res && res.ok && !doc && <div class="hd-card" style="margin-top:12px;"><p class="hd-muted">That document does not exist.</p></div>}
+  {doc && def && (
+    <Fragment>
+      <p class="hd-sec">{def.label}</p>
+      <div class="hd-card">
+        <p style="font-size:16px;font-weight:700;margin:0;">{doc.employeeName}</p>
+        <p class="hd-meta" style="margin:4px 0 0;">{doc.serial}, issued {doc.issuedAt.slice(0, 10)} by {doc.issuedByName || 'HR'}{doc.emailedAt ? ', emailed to ' + doc.emailedTo + ' on ' + doc.emailedAt.slice(0, 10) : ''}</p>
+        <div style="margin-top:8px;"><span class={doc.status === 'revoked' ? 'hd-pill red' : 'hd-pill'}>{doc.status === 'revoked' ? 'Revoked' : 'Valid'}</span></div>
+      </div>
+      {ok && <div class="hd-flash note" role="status">{ok}</div>}
+      {err && <div class="hd-flash err" role="alert">{err}</div>}
+      {doc.status === 'revoked' && <div class="hd-flash err">Revoked {doc.revokedAt ? doc.revokedAt.slice(0, 10) : ''}{doc.revokedByName ? ' by ' + doc.revokedByName : ''}: {doc.revokedReason}</div>}
+
+      <div class="hd-card">
+        <p style="font-weight:600;margin:0 0 6px;">Print or save as PDF</p>
+        <a class="hd-btn quiet" href={'/portal/hr/documents/print/' + doc.id} target="_blank" rel="noopener">Open the printable copy</a>
+        <p style="font-weight:600;margin:14px 0 6px;">Verification link</p>
+        <p class="hd-meta" style="margin:0 0 6px;">Anyone holding the document can confirm it here. It shows whether the document is valid or revoked.</p>
+        <input class="hd-input" style="width:100%;" readonly value={verifyUrl} aria-label="Verification link" />
+        <p class="hd-meta" style="margin:6px 0 0;"><a href={'/verify/document/' + doc.serial} target="_blank" rel="noopener">Open the verification page</a></p>
+      </div>
+
+      {doc.status === 'issued' && (
+        <form method="POST" class="hd-card dd-form">
+          <p style="font-weight:600;margin:0 0 6px;">Email it</p>
+          <input type="hidden" name="action" value="email" />
+          <label for="ddTo">To</label>
+          <input class="hd-input" id="ddTo" type="email" name="to" required value={doc.recipientEmail} />
+          <label for="ddNote">Covering note (optional)</label>
+          <textarea class="hd-input" id="ddNote" name="note" rows="3"></textarea>
+          <button class="hd-btn" type="submit">Send</button>
+          <p class="hd-meta" style="margin:8px 0 0;">The email carries the document and its verification link. No attachment. It is never sent to you.</p>
+        </form>
+      )}
+      {doc.status === 'issued' && (
+        <details class="hd-card hd-warn">
+          <summary style="cursor:pointer;font-weight:600;">Revoke this document</summary>
+          <form method="POST" class="dd-form">
+            <input type="hidden" name="action" value="revoke" />
+            <label for="ddReason">Reason (shown on the verification page)</label>
+            <textarea class="hd-input" id="ddReason" name="reason" rows="2" required minlength="5"></textarea>
+            <button class="hd-btn quiet" type="submit">Revoke this document</button>
+            <p class="hd-meta" style="margin:8px 0 0;">Use this when a document was issued in error. To correct it, revoke it and issue a new one.</p>
+          </form>
+        </details>
+      )}
+
+      <p class="hd-sec">The document, as issued</p>
+      <div class="dd-paper"><Fragment set:html={doc.html} /></div>
+    </Fragment>
+  )}
+  <style is:global>
+    .dd-form label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a7f70;margin:10px 0 5px;}
+    .dd-form .hd-input{width:100%;margin-bottom:8px;}
+    .dd-paper{overflow-x:auto;background:#f4efe6;padding:12px;border-radius:12px;color:#111;}
+  </style>
+</HrDeskFrame>

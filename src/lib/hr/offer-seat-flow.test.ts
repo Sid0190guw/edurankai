@@ -274,7 +274,7 @@ describe('a withdrawn or declined letter sent again is a new offer (H0)', () => 
     world.gateOn = true;
     const aRow = letterRow(A, { status: 'declined', declinedAt: new Date(PAST + 'T10:00:00Z') });
     const out = await runDesk(A, aRow, fdOf(fields('cand-a@example.org', { editNote: 'Candidate reconsidered' })), appOf(A, { status: 'rejected' }));
-    expect(out.errorMsg).toMatch(/^Not at the offer stage\./);
+    expect(out.errorMsg).toMatch(/^Not at the interview or offer stage\./);
     expect(world.gateReads).toBe(0);
     expect(letterWrites()).toEqual([]);
   });
@@ -443,10 +443,16 @@ describe('the rest of the review, end to end', () => {
     expect(world.gateReads).toBe(0);
   });
 
-  it('the HR desk door refuses the waitlist actions for a case it does not handle, before any rule is asked', async () => {
+  it('the HR desk door refuses the waitlist actions where it does not take them, before any rule is asked', async () => {
+    // At the interview stage the desk takes one action, extending the offer (the owner, 2026-12-30).
     for (const action of ['waitlist_add', 'waitlist_leave']) {
       const out = await runDesk(A, null, fdOf({ action, reason: 'a good reason' }), appOf(A, { status: 'interview' }));
-      expect(out.errorMsg).toMatch(/^Not at the offer stage\./);
+      expect(out.errorMsg).toMatch(/^This candidate is at the interview stage/);
+    }
+    // At a stage the desk does not handle at all, the case itself is refused.
+    for (const action of ['waitlist_add', 'waitlist_leave']) {
+      const out = await runDesk(A, null, fdOf({ action, reason: 'a good reason' }), appOf(A, { status: 'reviewing' }));
+      expect(out.errorMsg).toMatch(/^Not at the interview or offer stage\./);
     }
     const own = await runDesk(A, null, fdOf({ action: 'waitlist_add' }), appOf(A, { email: 'desk.person@example.org' }));
     expect(own.errorMsg).toMatch(/^This is your own application\./);

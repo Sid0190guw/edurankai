@@ -1,0 +1,303 @@
+---
+// /portal/hr/documents — EXPERIENCE LETTERS, RELIEVING LETTERS AND NO-OBJECTION CERTIFICATES, FROM THE
+// HR DESK.
+//
+// The desk's version of the issue and register views of /admin/hr/documents (the owner, 2026-12-30).
+// Each document has its own format (src/lib/hr/hr-documents.ts), a serial, a public verification page,
+// and a row on the register holding the exact HTML issued (src/lib/hr/hr-documents-store.ts): the same
+// functions the console calls, so a document is the same from either. Payslips are not on the desk.
+//
+// WHAT THE DESK ADDS (src/lib/hr/letters-desk-rule.ts): a document is issued for a person picked from
+// the register, never typed in, and the name and employee ID on it are the register's, read again when
+// it is issued; never the viewer's own record; a form from another site is refused. The register lists
+// every document, and one about the viewer without a link.
+import HrDeskFrame from '@/components/workforce/HrDeskFrame.astro';
+import { composeWorkspace } from '@/lib/workforce/composer';
+import { requireHrDesk } from '@/lib/workforce/hr-desk';
+import { crossSitePost } from '@/lib/workforce/form-origin';
+import { civilToday } from '@/lib/page-safety';
+import { publicOrigin as configuredOrigin } from '@/lib/public-origin';
+import {
+  HR_DOC_TYPES, HONORIFICS, NOC_PURPOSES, hrDocType, inputFromForm, documentProblems, renderHrDocument, storedFields, type HrDocType,
+} from '@/lib/hr/hr-documents';
+import { employeesForDocuments, employeeForDocument, issueDocument, listDocuments, DOCUMENT_PICKER_LIMIT, type EmployeeForDoc } from '@/lib/hr/hr-documents-store';
+import { listAdditionalRoles, additionalRoleLine } from '@/lib/hr/additional-roles';
+import { logAudit } from '@/lib/audit';
+import { deskPersonRefusal, othersOnly } from '@/lib/hr/letters-desk-rule';
+import { listedAsViewers } from '@/lib/hr/letters-desk';
+
+const PAGE = '/portal/hr/documents';
+const user = Astro.locals.user as any;
+const gate = await requireHrDesk(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+
+// Everything the handler and the markup read, declared before them. `const` is not hoisted.
+const why = (e: any) => String(e?.cause?.message || e?.message || 'unknown error');
+const url = Astro.url;
+const view: 'issue' | 'register' = url.searchParams.get('view') === 'register' ? 'register' : 'issue';
+const type: HrDocType = hrDocType(url.searchParams.get('type'))?.value || 'experience';
+const typeDef = hrDocType(type)!;
+const today = civilToday();
+const origin = configuredOrigin();
+const own = gate.ok ? gate.workspace : null;
+const viewer = { userId: user?.id ?? null, email: user?.email ?? null, employeeId: own ? own.employeeId : null };
+const refusal = !gate.ok ? { title: gate.title, reason: gate.reason } : null;
+const personLine = (p: EmployeeForDoc) => p.name + (p.code ? ' (' + p.code + ')' : '') + (p.active ? '' : ', former');
+const typeLabel = (v: string) => hrDocType(v)?.label || v;
+
+let composed: any = null;
+try {
+  composed = await composeWorkspace(user, { locals: Astro.locals, next: PAGE });
+} catch (e: any) {
+  console.error('[portal/hr/documents] compose', why(e));
+}
+
+let previewHtml = '';
+let problems: string[] = [];
+let error = '';
+let form: Record<string, string> = {
+  issue_date: today,
+  signatory_name: String((own && own.fullName) || user?.name || ''),
+  signatory_title: String((own && own.designation) || ''),
+  purpose: 'employment',
+};
+
+const register = gate.ok && view === 'issue' ? await employeesForDocuments() : null;
+const people: EmployeeForDoc[] = register && register.ok ? othersOnly(register.value, viewer) : [];
+const peopleError = register && !register.ok ? register.error : '';
+const pickedId = String(url.searchParams.get('employee') || '').trim().toLowerCase();
+// Somebody past the list's limit is read on their own, so a door from their record always opens.
+let pickedAny: EmployeeForDoc | null = register && register.ok ? register.value.find((e) => e.id.toLowerCase() === pickedId) || null : null;
+if (!pickedAny && pickedId && register && register.ok && view === 'issue') {
+  const one = await employeeForDocument(pickedId);
+  pickedAny = one.ok ? one.value : null;
+}
+const pickRefusal = gate.ok && view === 'issue' && pickedId && register && register.ok ? deskPersonRefusal(pickedAny, viewer) : null;
+const picked = pickRefusal ? null : pickedAny;
+if (picked) {
+  form = { ...form, employee_id: picked.id, employee_name: picked.name, employee_code: picked.code, designation: picked.designation,
+    department: picked.department, employment_type: picked.employmentType, joining_date: picked.joiningDate,
+    end_date: picked.lastWorkingDay, recipient_email: picked.email };
+  // Additional roles become suggested lines on an experience letter, as in the console.
+  const extra = await listAdditionalRoles({ employeeId: picked.id });
+  if (extra.ok && extra.value.length) form.responsibilities = extra.value.map((r) => additionalRoleLine(r)).join('\n');
+}
+
+if (gate.ok && view === 'issue' && Astro.request.method === 'POST') {
+  if (crossSitePost(Astro.request)) {
+    error = 'That form came from another site, so nothing was issued.';
+  } else {
+    let fd: FormData;
+    try { fd = await Astro.request.formData(); } catch { fd = new FormData(); }
+    form = {};
+    for (const [k, v] of fd.entries()) if (typeof v === 'string') form[k] = v;
+    // THE PERSON IS THE REGISTER'S. Read again by id, refused if it is the viewer's own, and the name and
+    // employee ID on the document are the record's, whatever the form says.
+    const read = await employeeForDocument(String(fd.get('employee_id') || ''));
+    const person = read.ok ? read.value : null;
+    const onPerson = !read.ok ? read.error : deskPersonRefusal(person ? { id: person.id, userId: person.userId, emails: person.emails } : null, viewer);
+    if (onPerson || !person) {
+      error = onPerson || 'Choose the person from the register. Nothing was done.';
+      form.employee_id = '';
+    } else {
+      form.employee_id = person.id;
+      form.employee_name = person.name;
+      form.employee_code = person.code;
+      const get = (n: string) => String(form[n] ?? '');
+      const input = inputFromForm(get);
+      problems = documentProblems(type, input);
+      if (!problems.length && get('action') === 'issue') {
+        const r = await issueDocument({
+          type, employeeId: person.id, employeeName: input.employeeName, employeeCode: input.employeeCode || '',
+          recipientEmail: get('recipient_email').trim(), fields: storedFields(input),
+          render: (serial) => renderHrDocument(type, { ...input, serial, verifyUrl: origin + '/verify/document/' + serial }),
+          issuedBy: { id: user?.id ? String(user.id) : null, name: String((own && own.fullName) || user?.name || user?.email || 'HR') },
+        });
+        if (r.ok) {
+          await logAudit({ userId: user?.id ? String(user.id) : null, action: 'hr.document.issue', entity: 'hr_issued_document', entityId: r.id, diff: { serial: r.serial, type, surface: 'desk', employeeId: person.id } });
+          return Astro.redirect(PAGE + '/' + r.id + '?issued=1');
+        }
+        error = r.error;
+      }
+      if (!problems.length) {
+        const sample = 'ERA-' + typeDef.prefix + '-' + today.slice(0, 4) + '-PREVIEW';
+        previewHtml = renderHrDocument(type, { ...input, serial: sample, verifyUrl: origin + '/verify/document/' + sample });
+      }
+    }
+  }
+}
+
+const q = String(url.searchParams.get('q') || '').trim();
+const listed = gate.ok && view === 'register' ? await listDocuments({ q, type: url.searchParams.get('type') || '' }) : null;
+const registerRows = listed && listed.ok ? listed.value : [];
+const v = (k: string) => form[k] || '';
+const isNoc = type === 'noc';
+const isRel = type === 'relieving';
+const isExp = type === 'experience';
+const endLabel = isRel ? 'Last working day' : 'Last working day (empty if still employed)';
+const issuing = gate.ok && view === 'issue' && !!(picked || form.employee_id);
+---
+<HrDeskFrame title="HR documents" active="letters" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
+  <p class="hd-muted"><a href="/portal/hr/letters">All letters and documents</a></p>
+  <p class="hd-muted" style="margin-top:8px;">
+    Experience letters, no-objection certificates and relieving letters, each in its own format, numbered, recorded
+    and verifiable online.
+  </p>
+
+  <div class="hd-tabs" style="padding:12px 0 0;margin:0;" role="navigation" aria-label="HR documents">
+    <a class="hd-tab" href={PAGE + '?view=issue'} aria-current={view === 'issue' ? 'page' : undefined}>Issue a document</a>
+    <a class="hd-tab" href={PAGE + '?view=register'} aria-current={view === 'register' ? 'page' : undefined}>Issued documents</a>
+  </div>
+
+  {view === 'issue' && (
+    <Fragment>
+      <p class="hd-sec">Which document</p>
+      <div class="hd-grid">
+        {HR_DOC_TYPES.map((t) => (
+          <a class="hd-tile" href={PAGE + '?view=issue&type=' + t.value + (pickedId ? '&employee=' + pickedId : '')} aria-current={t.value === type ? 'true' : undefined} style={t.value === type ? 'border-color:#1a1510;' : ''}>
+            <p style="margin:0;font-weight:600;">{t.label}</p>
+            <p class="hd-meta" style="margin:4px 0 0;">{t.forWhom}</p>
+          </a>
+        ))}
+      </div>
+
+      <p class="hd-sec">Who it is for</p>
+      <form method="GET" class="hd-card dc-pick">
+        <input type="hidden" name="view" value="issue" />
+        <input type="hidden" name="type" value={type} />
+        <div class="dc-f">
+          <label for="dcPerson">Person</label>
+          <select class="hd-select" id="dcPerson" name="employee" required>
+            <option value="">Choose a person from the register</option>
+            {picked && !people.some((e) => e.id === picked.id) && <option value={picked.id} selected>{personLine(picked)}</option>}
+            {people.map((e) => <option value={e.id} selected={!!picked && e.id === picked.id}>{personLine(e)}</option>)}
+          </select>
+        </div>
+        <button type="submit" class="hd-btn quiet">Fill in from the record</button>
+        <p class="hd-meta" style="flex-basis:100%;margin:4px 0 0;">Your own record is not on this list. Somebody else on the people team issues your documents.</p>
+      </form>
+      {peopleError && <div class="hd-flash err">{peopleError}</div>}
+  {register && register.ok && register.value.length >= DOCUMENT_PICKER_LIMIT && <p class="hd-meta">The list holds the first {DOCUMENT_PICKER_LIMIT} records, open ones first, then by name. Somebody past that is opened from their record on the register (People), which links here.</p>}
+      {pickRefusal && <div class="hd-flash err" role="alert">{pickRefusal}</div>}
+      {error && <div class="hd-flash err" role="alert">{error}</div>}
+      {problems.length > 0 && <div class="hd-flash err" role="alert"><strong>Not issued yet.</strong><ul>{problems.map((p) => <li>{p}</li>)}</ul></div>}
+      {!issuing && !pickRefusal && <div class="hd-card"><p class="hd-muted">Choose the person first. The document opens with what their record says.</p></div>}
+
+      {issuing && (
+        <form method="POST" class="dc-form">
+          <input type="hidden" name="employee_id" value={v('employee_id')} />
+          <div class="hd-card dc-grid">
+            <p class="dc-legend">The person</p>
+            <div class="dc-f">
+              <label for="dcHon">Honorific</label>
+              <select class="hd-select" id="dcHon" name="honorific">{HONORIFICS.map((h) => <option value={h} selected={h === v('honorific')}>{h || 'None'}</option>)}</select>
+            </div>
+            <div class="dc-f"><label for="dcName">Full name, from the record</label><input class="hd-input" id="dcName" name="employee_name" readonly value={v('employee_name')} /></div>
+            <div class="dc-f"><label for="dcCode">Employee ID, from the record</label><input class="hd-input" id="dcCode" name="employee_code" readonly value={v('employee_code')} /></div>
+            <div class="dc-f"><label for="dcDesig">Designation</label><input class="hd-input" id="dcDesig" name="designation" required maxlength="200" value={v('designation')} /></div>
+            <div class="dc-f"><label for="dcDept">Department or team</label><input class="hd-input" id="dcDept" name="department" maxlength="200" value={v('department')} /></div>
+            <div class="dc-f"><label for="dcType">Employment type</label><input class="hd-input" id="dcType" name="employment_type" maxlength="60" value={v('employment_type')} placeholder="Full-time, Intern, Contract" /></div>
+            <div class="dc-f"><label for="dcJoin">Date of joining</label><input class="hd-input" id="dcJoin" type="date" name="joining_date" required value={v('joining_date')} /></div>
+            <div class="dc-f"><label for="dcEnd">{endLabel}</label><input class="hd-input" id="dcEnd" type="date" name="end_date" value={v('end_date')} required={isRel} /></div>
+            {isRel && <div class="dc-f"><label for="dcResign">Resignation dated</label><input class="hd-input" id="dcResign" type="date" name="resignation_date" value={v('resignation_date')} /></div>}
+            <div class="dc-f dc-wide"><label for="dcEmail">Email it to (optional, used on the next screen)</label><input class="hd-input" id="dcEmail" type="email" name="recipient_email" maxlength="200" value={v('recipient_email')} /></div>
+          </div>
+
+          {isExp && (
+            <div class="hd-card dc-grid">
+              <p class="dc-legend">Experience letter</p>
+              <div class="dc-f dc-wide"><label for="dcResp">Responsibilities, one per line</label><textarea class="hd-input" id="dcResp" name="responsibilities" rows="5">{v('responsibilities')}</textarea></div>
+              <div class="dc-f dc-wide"><label for="dcRem">Remarks on performance and conduct (printed only if you write something)</label><textarea class="hd-input" id="dcRem" name="remarks" rows="3">{v('remarks')}</textarea></div>
+              <div class="dc-f dc-wide"><label for="dcReq">Issued for the purpose of (optional)</label><input class="hd-input" id="dcReq" name="request_purpose" maxlength="300" value={v('request_purpose')} placeholder="a job application" /></div>
+            </div>
+          )}
+
+          {isNoc && (
+            <div class="hd-card dc-grid">
+              <p class="dc-legend">No-objection certificate</p>
+              <div class="dc-f dc-wide"><label for="dcAddr">Addressed to</label><input class="hd-input" id="dcAddr" name="addressee" maxlength="300" value={v('addressee')} placeholder="To whom it may concern" /></div>
+              <div class="dc-f">
+                <label for="dcPurpose">Purpose</label>
+                <select class="hd-select" id="dcPurpose" name="purpose">{NOC_PURPOSES.map((p) => <option value={p.value} selected={p.value === v('purpose')}>{p.label}</option>)}</select>
+              </div>
+              <div class="dc-f"><label for="dcPurposeText">If "Other", the purpose in a few words</label><input class="hd-input" id="dcPurposeText" name="purpose_text" maxlength="300" value={v('purpose_text')} /></div>
+              <div class="dc-f dc-wide"><label for="dcDetail">Details printed with the particulars (optional)</label><input class="hd-input" id="dcDetail" name="purpose_detail" maxlength="500" value={v('purpose_detail')} placeholder="New employer, university, country or travel dates" /></div>
+              <div class="dc-f"><label for="dcValid">Valid until (optional)</label><input class="hd-input" id="dcValid" type="date" name="valid_until" value={v('valid_until')} /></div>
+              <div class="dc-f dc-wide"><label for="dcCond">Further conditions, one per line (optional)</label><textarea class="hd-input" id="dcCond" name="conditions" rows="3">{v('conditions')}</textarea></div>
+              <label class="dc-check dc-wide"><input type="checkbox" name="dues_cleared" value="yes" checked={v('dues_cleared') === 'yes'} /> I confirm no dues, liabilities or company assets are pending from this person (printed only when ticked)</label>
+            </div>
+          )}
+
+          {isRel && (
+            <div class="hd-card">
+              <p class="dc-legend">Relieving letter</p>
+              <label class="dc-check"><input type="checkbox" name="dues_cleared" value="yes" checked={v('dues_cleared') === 'yes'} /> Full and final settlement is complete and nothing is outstanding (printed only when ticked)</label>
+            </div>
+          )}
+
+          <div class="hd-card dc-grid">
+            <p class="dc-legend">Issue</p>
+            <div class="dc-f"><label for="dcIssue">Date of issue</label><input class="hd-input" id="dcIssue" type="date" name="issue_date" required value={v('issue_date')} /></div>
+            <div class="dc-f"><label for="dcSigner">Signatory</label><input class="hd-input" id="dcSigner" name="signatory_name" required maxlength="200" value={v('signatory_name')} /></div>
+            <div class="dc-f dc-wide"><label for="dcSignerTitle">Signatory's title</label><input class="hd-input" id="dcSignerTitle" name="signatory_title" required maxlength="200" value={v('signatory_title')} /></div>
+            <div class="dc-wide" style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="submit" name="action" value="preview" class="hd-btn quiet">Preview</button>
+              <button type="submit" name="action" value="issue" class="hd-btn">Issue {typeDef.label.toLowerCase()}</button>
+            </div>
+            <p class="hd-meta dc-wide" style="margin:0;">Issuing gives it a number, records it and publishes its verification page. Nothing is emailed until you choose to on the next screen.</p>
+          </div>
+        </form>
+      )}
+
+      {previewHtml && (
+        <Fragment>
+          <p class="hd-sec">Preview, exactly as it will be printed, emailed and verified</p>
+          <div class="dc-paper"><Fragment set:html={previewHtml} /></div>
+        </Fragment>
+      )}
+    </Fragment>
+  )}
+
+  {view === 'register' && (
+    <Fragment>
+      <form method="GET" class="hd-form" style="margin-top:14px;">
+        <input type="hidden" name="view" value="register" />
+        <input class="hd-input" type="search" name="q" value={q} placeholder="Name, employee ID or document number" aria-label="Search issued documents" />
+        <select class="hd-select" name="type" aria-label="Type"><option value="">All types</option>{HR_DOC_TYPES.map((t) => <option value={t.value} selected={url.searchParams.get('type') === t.value}>{t.label}</option>)}</select>
+        <button class="hd-btn quiet" type="submit">Search</button>
+      </form>
+      {listed && !listed.ok && <div class="hd-flash err" style="margin-top:12px;">{listed.error}</div>}
+      {listed && listed.ok && registerRows.length === 0 && <div class="hd-card" style="margin-top:12px;"><p class="hd-muted">{q ? 'Nothing matches that search.' : 'No document has been issued yet.'}</p></div>}
+      {registerRows.length > 0 && (
+        <div class="hd-card" style="margin-top:12px;">
+          {registerRows.map((d) => (
+            <div class="hd-row">
+              <div style="min-width:0;">
+                {listedAsViewers(d, viewer)
+                  ? <span style="font-weight:600;">{d.serial}</span>
+                  : <a href={PAGE + '/' + d.id}>{d.serial}</a>}
+                <p class="hd-meta" style="margin:2px 0 0;">{typeLabel(d.docType)} &middot; {d.employeeName}{d.employeeCode ? ' (' + d.employeeCode + ')' : ''} &middot; issued {d.issuedAt.slice(0, 10)}{d.emailedAt ? ', emailed ' + d.emailedAt.slice(0, 10) : ''}</p>
+                {listedAsViewers(d, viewer) && <p class="hd-meta" style="margin:2px 0 0;">About you. Somebody else on the people team handles it.</p>}
+              </div>
+              <span class={d.status === 'revoked' ? 'hd-pill red' : 'hd-pill'}>{d.status === 'revoked' ? 'Revoked' : 'Valid'}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Fragment>
+  )}
+
+  <style is:global>
+    .dc-pick{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;}
+    .dc-pick .dc-f{flex:1 1 260px;}
+    .dc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 14px;}
+    .dc-wide,.dc-legend{grid-column:1 / -1;}
+    .dc-legend{font-weight:600;margin:0;font-size:14px;}
+    .dc-f label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a7f70;margin:0 0 5px;}
+    .dc-f .hd-input,.dc-f .hd-select{width:100%;}
+    .dc-f textarea.hd-input{resize:vertical;}
+    .dc-f .hd-input[readonly]{background:#faf6ef;color:#5c5349;}
+    .dc-check{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.45;}
+    .dc-paper{overflow-x:auto;background:#fff;border:1px solid #ece4d6;border-radius:12px;padding:8px;}
+  </style>
+</HrDeskFrame>
