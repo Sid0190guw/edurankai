@@ -239,7 +239,18 @@ Last updated: 2026-12-30.
   refused for its data is stored as its plain text, with a sentence saying so. Any other failure still stops
   the poll where it is. The poll now logs the database's own reason and reports its SQLSTATE, which the
   scheduled run prints. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail no longer stops on one
-  message"). Whether the next scheduled run succeeds is checked in the next session if it has not run yet.
+  message"). The first scheduled run after the deploy still failed, and its log named the database's code,
+  42702, an ambiguous column, which neither of those two causes raises: the next bullet.
+- Inbound mail, the lookup Postgres refused (this pull request). The lookup that finds an arriving message's
+  recipients through the mail platform's tables selected a bare `id` from three joined tables that each have
+  one. Postgres refuses that statement before it reads a row, so once those tables existed every arriving
+  message failed at its first address, on both doors, and the poll held its place on the first one. It is not
+  a schema error, so #96's fallback to the company-address mapping never ran. Every column the lookup selects
+  now names its table. Run against a real Postgres (PGlite) with the repository's own mail DDL: 42702 on the
+  code as merged, and with the fix the company mapping, a configured mailbox, an alias, an alias target and an
+  address row each reach the right people, and the message is stored once and threaded. See
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail: the lookup Postgres refused"). Whether the live poll now
+  moves on is read from the next scheduled run.
 - HR letters on the HR desk (#97, merged and checked live; the owner's report of 2026-12-30). People who work in HR from
   the portal could not extend an offer, or issue a completion certificate, a letter of recommendation or a
   warning, and the HR leads, whose records are internships, could not open the desk at all.
@@ -253,7 +264,7 @@ Last updated: 2026-12-30.
   from the register, never the viewer's own record, never emailed to the viewer's own address. The framed
   completion certificate stays on the completion review. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("HR letters
   on the HR desk").
-- Sign-ins switched off for absence (this pull request; the owner's report of 2026-12-30). Each morning, after the
+- Sign-ins switched off for absence (#98, merged and checked live; the owner's report of 2026-12-30). Each morning, after the
   attendance sweep and from the same assessment, `src/lib/hr/absence-switch.ts` warns a person by email at two
   working days in a row with nothing recorded, and at three, after that warning, switches their sign-in off and
   ends their sessions. It emails them and their reporting manager, and notifies the manager and the HR leads in
@@ -264,11 +275,11 @@ Last updated: 2026-12-30.
   turns it on there, and no day before that counts. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Sign-ins switched
   off after three unrecorded working days").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
-  - inbound mail (#96);
+  - inbound mail (#96, and the lookup it left refusing every message, this pull request);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
     leads too (#97);
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
-    person's lead or above (this pull request);
+    person's lead or above (#98);
   - a log of the mail people send from the company's addresses.
 
 ## How to resume

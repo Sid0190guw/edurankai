@@ -381,8 +381,12 @@ From the inbound mail fix (2026-12-30).
 - When a receiving mail domain IS verified in `mp_domains` and the other mail-platform tables are only partly
   there, an arriving message is still refused, and on the IMAP door that stops the poll: configured routing may
   send an address somewhere the company-address mapping would not, so it is not guessed. The scheduled run then
-  prints `sqlstate=42P01` (a table missing) or `42703` (a column missing). Pressing **Create module tables** on
-  `/admin/setup` creates the missing ones.
+  prints the diagnostic with no database code (the refusal is the lookup's own), and the server log says the
+  mail-platform schema is only partly installed. Pressing **Create module tables** on `/admin/setup` creates the
+  missing ones.
+- Only the inbound path (the recipient lookup and the delivery) has been run against a real Postgres, in the
+  lookup fix after #96. The other mail statements are still checked against stand-in databases, which accept a
+  statement Postgres would refuse, so a defect of that kind elsewhere in the mail code shows only when it runs.
 - The poll takes 100 messages a run and the scheduled runs come every few hours, so mail held since the poll
   stopped arrives over several runs. "Check now" on `/admin/mail/settings` runs one at once.
 - A message stored as its plain text keeps no HTML in the product; the original is in the company mailbox the
