@@ -327,6 +327,22 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From the HR letters on the HR desk (2026-12-30).
+
+- A letter written on `/portal/hr/letters/write` is composed in the browser, as on the console, and the endpoint
+  sends the markup it is given. It checks the letter type, the person (read again by id; never the sender's own)
+  and the address (never the sender's own), and the email uses the register's name, but it does not check the
+  words inside the letter. The audit line names the sender, the desk and the record.
+- "Your own record" is told by the record, its linked sign-in and its three address columns. A person with a
+  second account under an address on none of them, linked to no record, is not recognised as the same person.
+  The offer desk has the same limit.
+- The HR lead opens the HR desk on an internship record (the owner's decision). Everywhere else an internship is
+  refused as before: the admin console, the team-lead screens and the mailbox rule do not change.
+- At the interview stage the desk only extends the offer. Putting a candidate on a role's waitlist, or writing a
+  letter, waits for the offer stage; the seats panel there only informs.
+- When the warnings or HR documents tables are missing, the page says to press Create module tables on
+  `/admin/setup`, which HR desk accounts cannot open: the owner presses it.
+
 From the inbound mail fix (2026-12-30).
 
 - When a receiving mail domain IS verified in `mp_domains` and the other mail-platform tables are only partly

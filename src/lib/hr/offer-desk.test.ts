@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const world = vi.hoisted(() => ({
+  wheres: [] as any[],
   selects: [] as any[],
   selectThrows: null as any,
   ran: [] as any[],
@@ -14,7 +15,7 @@ const world = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => {
   const chain = () => {
     const c: any = {
-      from() { return c; }, where() { return c; }, limit() { return c; }, orderBy() { return c; }, leftJoin() { return c; },
+      from() { return c; }, where(w: any) { world.wheres.push(w); return c; }, limit() { return c; }, orderBy() { return c; }, leftJoin() { return c; },
       then(res: any, rej: any) {
         if (world.selectThrows) return Promise.reject(world.selectThrows).then(res, rej);
         return Promise.resolve(world.selects.shift() ?? []).then(res, rej);
@@ -32,6 +33,7 @@ vi.mock('@/lib/workforce/hr-desk', () => ({
   requireHrDesk: vi.fn(async () => world.gate),
 }));
 
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { runDeskOfferAction, readDeskOfferCases, deskMayReadOffer, DESK_OFFER_LIST_LIMIT } from '@/lib/hr/offer-desk';
 
 const ROOT = resolve(__dirname, '../../..');
@@ -48,7 +50,7 @@ const desk = (fields: Record<string, string>, o: any = {}) => runDeskOfferAction
 });
 
 beforeEach(() => {
-  world.selects = []; world.selectThrows = null; world.ran = []; world.gate = { ok: true };
+  world.selects = []; world.selectThrows = null; world.ran = []; world.gate = { ok: true }; world.wheres = [];
 });
 
 describe('the desk\'s one door to the handler', () => {
@@ -58,6 +60,14 @@ describe('the desk\'s one door to the handler', () => {
     expect(world.ran).toHaveLength(1);
     expect(world.ran[0].surface).toBe('desk');
     expect(world.ran[0].surfacePath).toBe('/portal/hr/offers/[id]');
+  });
+
+  it('runs the shared handler to extend the offer for somebody else at the interview stage, confirmed', async () => {
+    const out = await desk({ action: 'extend_offer', ack: '1' }, { app: app({ status: 'interview' }), existingOffer: null });
+    expect(out.successMsg).toBe('ran');
+    expect(world.ran).toHaveLength(1);
+    expect(world.ran[0].surface).toBe('desk');
+    expect(world.ran[0].fd.get('action')).toBe('extend_offer');
   });
 
   it('takes the candidate\'s own address in any case, and an empty email box', async () => {
@@ -72,7 +82,11 @@ describe('the desk\'s one door to the handler', () => {
     ['an application before the offer stage', { action: 'generate', candidateEmail: 'candidate@example.org' }, { app: app({ status: 'interview' }), existingOffer: null }],
     ['the actor\'s own application', { action: 'withdraw' }, { app: app({ applicantUserId: ME.id }) }],
     ['the actor\'s own letter, by address', { action: 'withdraw' }, { existingOffer: letter({ candidateEmail: 'DESK.PERSON@example.org' }) }],
-    ['extending an offer', { action: 'extend_offer' }, {}],
+    ['extending an offer at the offer stage', { action: 'extend_offer', ack: '1' }, {}],
+    ['extending an offer without the tick', { action: 'extend_offer' }, { app: app({ status: 'interview' }), existingOffer: null }],
+    ['extending the viewer\'s own offer', { action: 'extend_offer', ack: '1' }, { app: app({ status: 'interview', applicantUserId: ME.id }), existingOffer: null }],
+    ['extending an offer from before the interview stage', { action: 'extend_offer', ack: '1' }, { app: app({ status: 'reviewing' }), existingOffer: null }],
+    ['extending without offers.edit', { action: 'extend_offer', ack: '1' }, { app: app({ status: 'interview' }), existingOffer: null, mayIssueOffer: false }],
     ['a letter written to another address', { action: 'generate', candidateEmail: 'desk.person@example.org' }, {}],
     ['a letter emailed to another address', { action: 'email_offer', recipientEmail: 'someone.else@example.org' }, {}],
   ];
@@ -115,6 +129,17 @@ describe('the list', () => {
     expect(out.capped).toBe(true);
   });
 
+  it('reads the interview stage when asked, the offer stage otherwise, and never any other stage', async () => {
+    const dialect = new PgDialect();
+    const statusOf = () => dialect.sqlToQuery(world.wheres.pop()).params;
+    await readDeskOfferCases(ME);
+    expect(statusOf()).toEqual(['offer']);
+    await readDeskOfferCases(ME, 'interview');
+    expect(statusOf()).toEqual(['interview']);
+    await readDeskOfferCases(ME, 'hired' as any);
+    expect(statusOf()).toEqual(['offer']);
+  });
+
   it('a list that could not be read is empty because it is unknown, and says so', async () => {
     world.selectThrows = Object.assign(new Error('select ...'), { cause: { message: 'canceling statement due to statement timeout' } });
     const out = await readDeskOfferCases(ME);
@@ -141,6 +166,9 @@ describe('reading a letter from the desk', () => {
   });
   it('is refused off the offer stage, on their own, for a missing application, and on a failed read', async () => {
     world.selects.push([app({ status: 'hired' })]);
+    expect(await deskMayReadOffer(staff, letter())).toBe(false);
+    // The interview stage is on the desk to extend the offer; a letter from an earlier round is not read there.
+    world.selects.push([app({ status: 'interview' })]);
     expect(await deskMayReadOffer(staff, letter())).toBe(false);
     world.selects.push([app({ email: ME.email })]);
     expect(await deskMayReadOffer(staff, letter())).toBe(false);
@@ -203,9 +231,14 @@ describe('the pages', () => {
     for (const key of read) if (key !== 'templateType') expect(posted.has(key), key).toBe(true);
   });
 
-  it('the desk offers every action but extending an offer', () => {
+  it('the desk offers every action the console does, extending the offer only at the interview stage', () => {
     expect([...actions(admin)].sort()).toEqual(['email_offer', 'extend_offer', 'generate', 'withdraw']);
-    expect([...actions(detail)].sort()).toEqual(['email_offer', 'generate', 'withdraw']);
+    expect([...actions(detail)].sort()).toEqual(['email_offer', 'extend_offer', 'generate', 'withdraw']);
+    // The extend form is drawn only for the interview stage, and the letter forms only past it.
+    expect(detail).toContain('const atInterview = !refusal && !!loaded && isExtendStage(loaded.app);');
+    expect(detail).toContain('const m = !refusal && loaded && !atInterview');
+    expect(detail.indexOf('{atInterview && loaded && (')).toBeLessThan(detail.indexOf('value="extend_offer"'));
+    expect(detail).toMatch(/name="ack" value="1" required/);
     // Both pages render the same seats panel, and every action it posts is one the desk takes.
     expect([...actions(seatPanel)].sort()).toEqual(['waitlist_add', 'waitlist_leave']);
     expect(admin).toContain('<OfferSeatPanel panel={seatPanel} deskHref={seatDeskHref} />');

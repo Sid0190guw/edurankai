@@ -66,6 +66,7 @@ import {
 // query and no answer. See step 8b for why the answers are resolved here rather than in the nav.
 import { ELEVATED_SECTION_PAIRS, mayOpenConsole } from '@/lib/workforce/elevation';
 import { workbenchDoor } from '@/lib/workforce/position-access';
+import { internshipOpensDesk } from '@/lib/workforce/desk-access-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared at the top, above
 // everything that uses it: `const` is not hoisted, and a handler reaching a later declaration has
@@ -618,7 +619,11 @@ async function compose(
     // which passed the internship test, so somebody who had left HR was still sent from /portal to a
     // desk that then refused them ("your record is closed"). The desk's own gate refuses exactly
     // these two states (inactive, and a lookup that did not answer), so the door now does too.
-    runsHrDesk: holdsCapability(user, 'employee.manage') && engagement !== 'internship'
+    //
+    // THE HR LEAD ON AN INTERNSHIP RECORD is the one internship the desk admits (internshipOpensDesk,
+    // the owner's decision of 2026-12-30), asked here with the same function so the door still agrees.
+    runsHrDesk: holdsCapability(user, 'employee.manage')
+      && (engagement !== 'internship' || internshipOpensDesk(user?.role))
       && (reason === 'ok' || reason === 'no-employee-record'),
     // THE HR WORKBENCH: opened by the POSITION once onboarding is complete, not by a role. Decided from
     // facts already on hand (the record's own department and onboarding status, and the capability), so

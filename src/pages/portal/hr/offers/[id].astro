@@ -7,11 +7,17 @@
 // desk's rows say they came from the desk.
 //
 // THE GATE, in this order, every request:
-//   requireHrDesk()       employee.manage, and not an internship or closed record of the viewer's own;
+//   requireHrDesk()       employee.manage, and not an internship (but for the HR lead) or a closed
+//                         record of the viewer's own;
 //   offers.edit           through can(); hr_staff holds it since the owner's decision of 2026-12-26;
-//   deskCaseRefusal()     the application is at the offer stage and is not the viewer's own;
-//   runDeskOfferAction()  asks all of that again on a POST, then refuses extending an offer and any
-//                         address other than the candidate's own, BEFORE the shared handler runs.
+//   deskCaseRefusal()     the application is at the interview or offer stage and is not the viewer's own;
+//   runDeskOfferAction()  asks all of that again on a POST, then takes only extending the offer at the
+//                         interview stage, never a second extension at the offer stage, and no address
+//                         other than the candidate's own, BEFORE the shared handler runs.
+//
+// AT THE INTERVIEW STAGE the page shows the candidate and one form: extend the offer, confirmed with a
+// tick (the owner, 2026-12-30). Nothing else from the application is shown there. Once it is extended
+// the page reads the case again and shows the letter form, as for anybody at the offer stage.
 //
 // WHAT IS SHOWN is what writing the letter needs: the candidate's name, address, phone and city, the
 // role and its terms, and the pay line, which offerCompensationFor() keeps unpaid for every internship
@@ -27,7 +33,7 @@ import { composeWorkspace } from '@/lib/workforce/composer';
 import { requireHrDesk } from '@/lib/workforce/hr-desk';
 import { loadOfferCase, offerFormModel, type OfferCase } from '@/lib/hr/offer-actions';
 import { runDeskOfferAction } from '@/lib/hr/offer-desk';
-import { deskCaseRefusal, deskLetterAddress } from '@/lib/hr/offer-desk-rule';
+import { deskCaseRefusal, deskLetterAddress, isExtendStage } from '@/lib/hr/offer-desk-rule';
 // The seats of the role and this candidate's place on its waitlist (Recruitment C2), shared with the console.
 import OfferSeatPanel from '@/components/recruitment/OfferSeatPanel.astro';
 import { readOfferSeatPanel, type OfferSeatPanel as SeatPanelModel } from '@/lib/recruitment/offer-seat-panel';
@@ -89,12 +95,25 @@ if (!refusal && loaded && Astro.request.method === 'POST') {
   successMsg = out.successMsg;
   letterSendRemoved = out.letterSendRemoved;
   existingOffer = out.offer;
+  // AN EXTENDED OFFER MOVES THE APPLICATION, so the case is read again: the page then shows the letter
+  // form for the stage the candidate is now at, not the interview form for the stage they have left.
+  if (String(fd.get('action') || '') === 'extend_offer' && !errorMsg) {
+    try {
+      const again = await loadOfferCase(id);
+      if (again) { loaded = again; existingOffer = again.existingOffer; }
+    } catch (e: any) {
+      console.error('[portal/hr/offers/[id]] reload after extend', why(e));
+      successMsg += ' Reload the page to write the letter.';
+    }
+  }
 }
+// The interview stage: the page shows the one form the desk takes there.
+const atInterview = !refusal && !!loaded && isExtendStage(loaded.app);
 
 // The letter is signed by the person issuing it unless they write somebody else in: their name, and
 // the title on their own employee record when they have one. Never a title nobody holds.
 const own = gate.ok ? gate.workspace : null;
-const m = !refusal && loaded
+const m = !refusal && loaded && !atInterview
   ? offerFormModel({
       applicationId: id, app: loaded.app, payRole: loaded.payRole, currentOffer: existingOffer,
       signatory: {
@@ -115,13 +134,14 @@ const pillTone = !m ? 'hd-pill'
   : 'hd-pill';
 const EMPLOYMENT_TYPES = ['Internship', 'Apprenticeship', 'Full-Time', 'Contract', 'Part-Time'];
 // Read after any POST, so the panel shows what is stored now. Only for a case the desk may act on.
-const seatPanel: SeatPanelModel | null = m && loaded
-  ? await readOfferSeatPanel({ app: loaded.app, applicationId: id, offer: existingOffer, mayAct: can(user, 'offers.edit'), todayIso: civilToday() })
+const seatPanel: SeatPanelModel | null = (m || atInterview) && loaded
+  // At the interview stage the panel only informs: the desk takes one action there, extending the offer.
+  ? await readOfferSeatPanel({ app: loaded.app, applicationId: id, offer: existingOffer, mayAct: can(user, 'offers.edit') && !atInterview, todayIso: civilToday() })
   : null;
 const seatDeskHref = loaded && loaded.app.roleId && can(user, 'roles.edit') ? '/portal/hr/postings/' + String(loaded.app.roleId) : '';
 ---
 <HrDeskFrame title="Offer letter" active="offers" decidesLeave={gate.ok ? gate.decidesLeave : false} composed={composed} refusal={refusal}>
-  <p class="hd-muted"><a href="/portal/hr/offers">All candidates at the offer stage</a></p>
+  <p class="hd-muted"><a href="/portal/hr/offers">All candidates at the interview and offer stages</a></p>
 
   {errorMsg && <div class="hd-flash err" role="alert" style="margin-top:12px;">{errorMsg}</div>}
   {successMsg && <div class="hd-flash note" role="status" style="margin-top:12px;">{successMsg}</div>}
@@ -129,6 +149,32 @@ const seatDeskHref = loaded && loaded.app.roleId && can(user, 'roles.edit') ? '/
     <div class="hd-flash note" role="status">
       Some markup was removed from the covering message before sending, so the emailed copy is not
       byte-identical to what you wrote: {letterSendRemoved.map((x) => x.name).join(', ')}.
+    </div>
+  )}
+
+  {atInterview && loaded && (
+    <div class="hd-offer">
+      {seatPanel && <OfferSeatPanel panel={seatPanel} deskHref={seatDeskHref} />}
+      <div class="hd-card">
+        <p style="font-size:17px;font-weight:700;margin:0;">{(String(loaded.app.firstName || '') + ' ' + String(loaded.app.lastName || '')).trim() || 'Unnamed candidate'}</p>
+        <p class="hd-meta" style="margin:4px 0 0;">{loaded.app.roleTitleSnapshot || 'Role not recorded'}{loaded.app.departmentSnapshot ? ', ' + loaded.app.departmentSnapshot : ''}</p>
+        <div style="margin-top:10px;"><span class="hd-pill">Application: interview</span></div>
+      </div>
+      <form method="POST" class="hd-card">
+        <input type="hidden" name="action" value="extend_offer" />
+        <p style="font-weight:600;margin:0 0 6px;">Extend the offer</p>
+        <p class="hd-muted">
+          This records that the candidate is being offered the role and moves their application to the offer stage.
+          They are told at once, on their application and by notification, that a formal letter follows. The letter
+          is written on this page once the offer stage is recorded. When the role has no free seat, the offer is
+          refused and the page says so.
+        </p>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:13px;line-height:1.45;">
+          <input type="checkbox" name="ack" value="1" required style="margin-top:3px;" />
+          <span>I confirm the decision to offer this candidate the role has been made, and that they are told now.</span>
+        </label>
+        <button class="hd-btn" type="submit" style="margin-top:10px;">Extend the offer</button>
+      </form>
     </div>
   )}
 

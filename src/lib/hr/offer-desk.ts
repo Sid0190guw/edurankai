@@ -1,8 +1,9 @@
 // OFFER LETTERS ON THE HR DESK: the list, the one door to the shared handler, and who may read a letter.
 //
 // The rules are in offer-desk-rule.ts (pure); the handler is offer-actions.ts, the same one the admin
-// console runs. This file only reads the candidates at the offer stage and puts the desk's refusals in
-// front of that handler. Approved by the owner on 2026-12-26.
+// console runs. This file only reads the candidates at the desk's two stages (interview, to extend the
+// offer, and offer, for the letter) and puts the desk's refusals in front of that handler. Approved by
+// the owner on 2026-12-26; extending the offer added on 2026-12-30.
 import { db } from '@/lib/db';
 import { applications, offerLetters } from '@/lib/db/schema';
 import { desc, eq } from 'drizzle-orm';
@@ -13,7 +14,9 @@ import { civilToday } from '@/lib/page-safety';
 import {
   NOT_ALLOWED_OFFER, runOfferAction, type OfferActionInput, type OfferActionResult,
 } from '@/lib/hr/offer-actions';
-import { deskCaseRefusal, deskPostRefusal, isOwnOffer, type DeskOfferActor } from '@/lib/hr/offer-desk-rule';
+import {
+  DESK_EXTEND_STAGE, DESK_OFFER_STAGE, deskCaseRefusal, deskPostRefusal, isOfferStage, isOwnOffer, type DeskOfferActor,
+} from '@/lib/hr/offer-desk-rule';
 
 const why = (e: any): string => String(e?.cause?.message || e?.message || 'unknown error');
 
@@ -43,14 +46,20 @@ export interface DeskOfferList {
   error: string | null;
 }
 
+/** The two stages the desk lists: the interview stage, to extend the offer, and the offer stage. */
+export type DeskOfferStage = typeof DESK_OFFER_STAGE | typeof DESK_EXTEND_STAGE;
+
 /**
- * Everybody at the offer stage, newest first, with where their letter stands.
+ * Everybody at one of the desk's two stages (the offer stage unless told otherwise), newest first,
+ * with where their letter stands.
  *
  * The columns are what the list shows and no more: no address, no pay, nothing from the application
  * itself. One application can carry more than one letter row (the column is not unique); the newest
  * is shown.
  */
-export async function readDeskOfferCases(actor: DeskOfferActor): Promise<DeskOfferList> {
+export async function readDeskOfferCases(actor: DeskOfferActor, stage: DeskOfferStage = DESK_OFFER_STAGE): Promise<DeskOfferList> {
+  // Only the two stages the desk shows; anything else reads the offer stage, never the pool.
+  const status: DeskOfferStage = stage === DESK_EXTEND_STAGE ? DESK_EXTEND_STAGE : DESK_OFFER_STAGE;
   let raw: any[];
   try {
     raw = await db.select({
@@ -74,7 +83,7 @@ export async function readDeskOfferCases(actor: DeskOfferActor): Promise<DeskOff
     })
       .from(applications)
       .leftJoin(offerLetters, eq(offerLetters.applicationId, applications.id))
-      .where(eq(applications.status, 'offer'))
+      .where(eq(applications.status, status))
       .orderBy(desc(applications.updatedAt), desc(offerLetters.createdAt))
       .limit(DESK_OFFER_LIST_LIMIT + 1);
   } catch (e: any) {
@@ -160,6 +169,9 @@ export async function deskMayReadOffer(
     }).from(applications).where(eq(applications.id, String(offer.applicationId))).limit(1);
     const app = (Array.isArray(rows) ? rows : [])[0];
     if (!app) return false;
+    // A letter is read from the desk only at the offer stage: the interview stage is on the desk to
+    // extend the offer, and a letter left from an earlier round is not part of that.
+    if (!isOfferStage(app)) return false;
     return deskCaseRefusal({ app, offer, actor: { id: user.id, email: user.email } }) === null;
   } catch (e: any) {
     console.error('[offer-desk] letter read check failed -', why(e));

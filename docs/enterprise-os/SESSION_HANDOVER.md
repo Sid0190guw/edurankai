@@ -228,7 +228,7 @@ Last updated: 2026-12-30.
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The
   requirement registry"). Merged as #95 and checked live; the registry is not live until the owner runs its
   schema.
-- Inbound mail (this pull request). The scheduled IMAP poll had failed on every run since 2026-12-25, with
+- Inbound mail (#96, merged and deployed). The scheduled IMAP poll had failed on every run since 2026-12-25, with
   "an inbound message could not be stored", so no mail reached anybody's inbox in the product. The poll holds
   its place until a message is stored, so one message that cannot be stored stops every message after it.
   Two causes are closed. (1) The address lookup refused every message whenever the mail-platform tables were
@@ -239,11 +239,24 @@ Last updated: 2026-12-30.
   refused for its data is stored as its plain text, with a sentence saying so. Any other failure still stops
   the poll where it is. The poll now logs the database's own reason and reports its SQLSTATE, which the
   scheduled run prints. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail no longer stops on one
-  message").
+  message"). Whether the next scheduled run succeeds is checked in the next session if it has not run yet.
+- HR letters on the HR desk (this pull request; the owner's report of 2026-12-30). People who work in HR from
+  the portal could not extend an offer, or issue a completion certificate, a letter of recommendation or a
+  warning, and the HR leads, whose records are internships, could not open the desk at all.
+  (1) The HR desk opens on an internship record when the account is the HR lead (`hr_lead`, which only the
+  owner sets, by hand), in the desk gate and the workspace door alike; `hr_staff` on an internship is still
+  refused. (2) The desk extends an offer from the interview stage, confirmed with a tick, through the console's
+  own handler; the letter follows at the offer stage as before. (3) A Letters tab: letters of recommendation, to
+  whom it may concern and completion letters (`/portal/hr/letters/write`, sent through `/api/portal/hr/letter-send`),
+  warnings and their appeals (`/portal/hr/warnings`), and experience, relieving and no-objection letters
+  (`/portal/hr/documents`), each on the console's own library. On the desk every one is about a person picked
+  from the register, never the viewer's own record, never emailed to the viewer's own address. The framed
+  completion certificate stays on the completion review. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("HR letters
+  on the HR desk").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
-  - inbound mail (this pull request);
+  - inbound mail (#96);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
-    leads too;
+    leads too (this pull request);
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
     person's lead or above;
   - a log of the mail people send from the company's addresses.

@@ -30,7 +30,9 @@
 //   2. IT REFUSES AN INTERNSHIP AND A CLOSED RECORD. canOpenAdmin() refuses an internship record whatever
 //      the role says, because the escalation this codebase already suffered began with a role value
 //      being wrong. The same second signal applies here. A closed employee record refuses too: somebody
-//      who has left HR keeps no HR desk because an account still carries a role.
+//      who has left HR keeps no HR desk because an account still carries a role. One exception, the
+//      owner's of 2026-12-30: the HR lead's account opens the desk on an internship record, because
+//      `hr_lead` is set only by the owner, by hand (internshipOpensDesk in desk-access-rule.ts).
 //
 //   3. IT READS WORK FACTS ONLY, BY NAME. Every SELECT lists its columns. Never gender, date of birth,
 //      identity numbers, bank details, salary, address, emergency contacts, leave REASONS, attendance
@@ -45,6 +47,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { holdsCapability, decidesEveryRequest } from '@/lib/auth/capability';
 import { requireEmployee, type Workspace, type WorkspaceUser } from '@/lib/auth/workspace-access';
 import { idEq, isUuid } from '@/lib/workforce/scale';
+import { internshipOpensDesk } from '@/lib/workforce/desk-access-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared first: `const` is not
 // hoisted, and a handler reaching a later declaration has taken pages down here before.
@@ -190,8 +193,9 @@ const refuse = (title: string, reason: string, redirect: string | null = null): 
 /**
  * MAY THIS PERSON OPEN THE HR DESK? Call it first in every /portal/hr page, above any read or POST.
  *
- * Signed in, holding employee.manage in the compiled matrix (super_admin, hr, hr_staff), and — when
- * they have an employee record — that record is open, unambiguous and not an internship. A person with
+ * Signed in, holding employee.manage in the compiled matrix (super_admin, hr, hr_staff, hr_lead), and
+ * — when they have an employee record — that record is open, unambiguous and not an internship, unless
+ * the account is the HR lead (internshipOpensDesk). A person with
  * no employee record at all (an HR account or a founder) is admitted on the capability alone, which is
  * what requireHr() has always done.
  *
@@ -216,9 +220,9 @@ export async function requireHrDesk(user: (WorkspaceUser & { role?: string | nul
       'The desk checks your own employee record before it opens. That check did not answer. Nothing has changed; reload in a moment.');
   }
   if (own.ok) {
-    if (own.workspace.isIntern) {
+    if (own.workspace.isIntern && !internshipOpensDesk(user.role)) {
       return refuse('The HR desk is not open to internships',
-        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, whatever role the account carries. If your internship has ended and you now hold a new role, HR records the move on the promotions register with the employment type you now have (Full-time, Part-time or Contract) and a title that no longer says intern; the desk opens on your next visit after it is applied. If your record is wrong in some other way, ask HR to correct it.');
+        'Your employee record is an internship. HR records, attendance and leave across the company are not opened to an internship engagement, unless the owner has made your account the HR lead. If you lead the HR team, ask the owner to set your account to HR lead on the users page. If your internship has ended and you now hold a new role, HR records the move on the promotions register with the employment type you now have (Full-time, Part-time or Contract) and a title that no longer says intern; the desk opens on your next visit after it is applied. If your record is wrong in some other way, ask HR to correct it.');
     }
     return { ok: true, workspace: own.workspace, decidesLeave: decidesEveryRequest(user, 'leave.approve'), title: null, reason: null, redirect: null };
   }

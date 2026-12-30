@@ -50,6 +50,23 @@ export const REASON_MAX = 500;
 const norm = (v: unknown): string => String(v ?? '').trim().toLowerCase();
 
 /**
+ * DOES THE HR DESK OPEN ON AN INTERNSHIP RECORD? Only for the HR lead.
+ *
+ * The desk refuses an internship whatever role the account carries (src/lib/workforce/hr-desk.ts),
+ * because the escalation this codebase once suffered began with a role handed out automatically. The
+ * owner made one exception on 2026-12-30: people here come up through internships and some of them
+ * lead the HR team, and a lead needs the whole desk. `hr_lead` is the one desk role nothing in the
+ * code gives. The owner sets it by hand on /admin/users, one account at a time, and the lead's own
+ * power gives only `hr_staff` (above). So an internship record whose account is the HR lead is the
+ * owner's decision, not a value that went wrong. `hr_staff` is given automatically, at onboarding and
+ * by a lead, and each time only to a record that is not an internship, so on an internship record it
+ * stays refused.
+ */
+export function internshipOpensDesk(role: unknown): boolean {
+  return norm(role) === LEAD_ROLE;
+}
+
+/**
  * Is this record's own department one a lead may give the desk in? Compared as trimmed lower-case
  * text, because departments.id is a slug in one schema and a UUID in the other: a UUID, or an empty
  * department, is not one of the two, and the refusal says to set the department first.

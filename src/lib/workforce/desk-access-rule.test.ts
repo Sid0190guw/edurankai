@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LEAD_ROLE, ACCESS_SURFACE, LEAD_GRANT_DEPARTMENTS, REASON_MIN, REASON_MAX, cleanReason, inLeadGrantScope,
-  decideLeadGrant, leadGrantSentence, decideLeadTakeBack, leadTakeBackSentence, holderSourceLabel,
+  decideLeadGrant, leadGrantSentence, decideLeadTakeBack, leadTakeBackSentence, holderSourceLabel, internshipOpensDesk,
   type LeadGrantFacts, type LeadGrantDecision, type LeadTakeBackDecision,
 } from './desk-access-rule';
 import { DESK_ROLE, PERSON_ROLE } from './desk-role-rule';
@@ -61,6 +61,22 @@ describe('what the power is', () => {
   it('is described in the registry as a sensitive grant', () => {
     expect(BUILTIN_PERMISSIONS['hr_desk.grant'].sensitive).toBe(true);
     expect(BUILTIN_PERMISSIONS['hr_desk.grant'].group).toBe('Access');
+  });
+});
+
+describe('the HR lead on an internship record (the owner, 2026-12-30)', () => {
+  it('opens the desk for the HR lead role only, read case-blind', () => {
+    expect(internshipOpensDesk('hr_lead')).toBe(true);
+    expect(internshipOpensDesk(' HR_LEAD ')).toBe(true);
+    for (const r of ['hr_staff', 'hr', 'super_admin', 'editor', 'applicant', 'ops_coordinator', 'hr_lead_x', '', null, undefined]) {
+      expect(internshipOpensDesk(r), String(r)).toBe(false);
+    }
+  });
+
+  it('is a role nothing in the code gives: the lead\'s own power gives only the desk role, never to an internship', () => {
+    expect(LEAD_ROLE).toBe('hr_lead');
+    expect(DESK_ROLE).not.toBe(LEAD_ROLE);
+    expect(decideLeadGrant(qualifying({ isIntern: true }))).not.toBe('grant');
   });
 });
 
