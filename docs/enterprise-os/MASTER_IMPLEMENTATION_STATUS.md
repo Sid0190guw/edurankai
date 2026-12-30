@@ -74,13 +74,16 @@ Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
 ## Directive XXIII: employee journey, people care, organisational needs
 
 Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2026-12-27, from the
-repository only): of 55 sections, 45 partly built and 10 not started; none is finished. Parts exist across
+repository only): of 55 sections, 43 partly built, 10 not started and 2 tested but not yet deployed; none is
+finished. Parts exist across
 the person event log (`hr_events`), the onboarding journey, leave, the helpdesk, the skill matrix,
-development plans, separation and settlement. The HR partner register (J1, in this pull request) records each
-person's primary, secondary and escalation HR partner, by department, team or person, as information only; its
-table needs **Create module tables** on `/admin/setup`, and the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-("The HR partner register"). Requisitions,
-procurement requests, helpdesk tickets and development plans each keep their own register, with no shared
-registry of organisational requirements. Two access defects found by the audit are held in the owner's
+development plans, separation and settlement. The HR partner register (J1, #94) records each person's primary,
+secondary and escalation HR partner, by department, team or person, as information only. The requirement registry
+(N1, in this pull request) is the one register of organisational requirements: 22 categories, about a person, a
+position, a team, a project, a department or the whole organisation, routed from the organisation graph, through
+fourteen states to a recorded outcome, and seen only by the people named on it. Requisitions, procurement requests,
+helpdesk tickets and development plans keep their own registers and link to it. Both need **Create module tables**
+on `/admin/setup`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The HR partner register", "The
+requirement registry"). Two access defects found by the audit are held in the owner's
 private audit register and are fixed, with the owner's approval, before the slices that depend on them
-(L2 and E4). After J1 comes the requirement registry (N1). Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".
+(L2 and E4). After N1 the three lists follow their own dependencies. Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".

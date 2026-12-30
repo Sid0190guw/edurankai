@@ -160,6 +160,9 @@ describe('every reader that hands the rule a hired role also asks for the conver
     'src/lib/workforce/desk-access.ts',
     'src/lib/workforce/org-desk.ts',
     'src/pages/admin/hr/portals.astro',
+    // Who may be named an HR partner (J1), and who may be made accountable for a requirement (N1).
+    'src/lib/hr/partner-register.ts',
+    'src/lib/needs/requirement-register.ts',
   ];
   for (const rel of READERS) {
     it(rel, () => {

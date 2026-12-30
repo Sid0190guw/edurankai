@@ -114,8 +114,34 @@ follow-ups and the exit case manager read the register to know whom to notify. R
 tickets or onboarding steps to their partner waits for the same decision, because a ticket's assignee can
 read and work it.
 
-Slice J1 is built on this decision (this pull request). The register writes only its own table: no
+Slice J1 is built on this decision (#94). The register writes only its own table: no
 organisation-graph edge, no ticket and no onboarding step, and nothing that decides what anybody may open
 reads it. A partner must hold the HR desk already, so naming one gives them nothing they did not have.
 If the owner decides otherwise, `db/hr-partner-register-rollback.sql` removes the table.
 [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII", has the detail.
+
+## AD-8. A requirement is seen only by the people named on it (proposed; the owner confirms)
+
+Directive XXIII asks for one register of the organisation's requirements, routed by their nature, and says that
+confidential HR support information is not shown to people not entitled to it (XXIII-47). A requirement can
+carry exactly that: a person's professional difficulty, a skill they lack, a team's shortage, a security gap.
+So the registry (`org_requirements`, XXIII slice N1) has no standing permission over every requirement. Each one
+is seen, and acted on, only by the people named on it: whoever raised it, the person it is about, the person
+accountable for it, whoever carries it out, and the people its route named from the organisation graph. Every read
+of a requirement's row, the list, its page, and the reads before and inside a write, asks for exactly those rows in
+its WHERE clause, and each write checks the person again against a fresh read of the row, under a lock. Somebody
+not named on one is told what they would be told if it did not exist, so the registry does not say which
+requirements exist, and nothing about the people on it is looked up for them. A requirement is handed or assigned
+only to somebody the person can already see in the organisation graph, or somebody named on it.
+
+Of the people named on it, only the people its route named decide it (approve, reject or defer it). The person
+accountable answers for it and moves it on, but can hand it to anybody they can see, so a decision by whoever holds
+it would let them choose who approves it. Once it is approved, its details stand: a change goes back to the people
+who decide it. Being named on a route gives that requirement and nothing else, and nothing that decides what
+anybody may open reads the registry (AD-1). The tables themselves are closed to the database's API roles
+(row security on, their privileges taken away), so the application is the only way in. The founder's view of
+every requirement, aggregate where it concerns people, is slice N5.
+
+Slice N1 is built on this decision (this pull request). It grants no capability and changes no existing
+permission. If the owner decides that some office sees every requirement, that is a capability of its own in
+the authorisation layer, and the readers gain one condition.

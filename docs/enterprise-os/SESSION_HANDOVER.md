@@ -192,7 +192,7 @@ Last updated: 2026-12-28.
   counts only the older table, which is the owner's decision 16. What it leaves is in
   [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
   ("The six decisions in the registry"). Merged as #93 and checked live; nothing calls it there yet.
-- The HR partner register, XXIII slice J1 (this pull request): `hr_partner_assignments`
+- The HR partner register, XXIII slice J1: `hr_partner_assignments`
   (`src/lib/hr/partner-schema.ts`), its pure rules (`src/lib/hr/partner-rule.ts`) and its store
   (`src/lib/hr/partner-register.ts`). The HR desk names a primary, a secondary and an escalation HR partner
   for a department, a team or one person on `/portal/hr/partners`, ends or withdraws one with a reason, and
@@ -203,7 +203,30 @@ Last updated: 2026-12-28.
   owner presses **Create module tables** (the `hr-partner-register` module) or pastes
   `db/hr-partner-register.sql`, the page says it is not set up and the portal shows no card. What it leaves
   is in [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-  ("The HR partner register").
+  ("The HR partner register"). Merged as #94 and checked live; the register is not live until the owner runs its
+  schema.
+- The requirement registry, XXIII slice N1 (this pull request): `org_requirements`, `org_requirement_events` and
+  `org_requirement_links` (`src/lib/needs/requirement-schema.ts`), its pure rules (`src/lib/needs/requirement-rule.ts`),
+  its route (`src/lib/needs/requirement-route.ts`) and its store (`src/lib/needs/requirement-register.ts`). Anybody
+  with an open employee record raises a requirement of one of the 22 categories on
+  `/portal/employee/requirements`, about a person, a position, a team, a project, a department or the whole
+  organisation. It is routed from the organisation graph to the kinds of authority its category names, has a
+  person accountable and a next review date while it is active, moves through the fourteen states with every
+  change in its history, and closes only with a recorded outcome. The work starts only from approved, and only
+  the people its route names decide it; its details stand once it is approved. Decisions go to the decision
+  registry, which is switched off until B3. Seen only by the people named on it (AD-8), with that condition in
+  the query of every read of its row, and handed or assigned only to somebody the person can already see in the
+  organisation graph (for a handover, never an internship). Its graph reads run inside `graphReadsChecked()`, a
+  new, additive export of `src/lib/org-graph.ts`, so a failed read saves nothing instead of storing "nobody is
+  recorded". Its tables have row security on, and neither they nor the sequence that numbers them give the API
+  roles any privilege. No switch: until the owner presses **Create module tables** (the `requirement-registry`
+  module) or pastes `db/requirement-registry.sql`, the page says it is not set up. Two reviews before the
+  merge. The first found 22 defects and 21 are fixed here; the sentence carried in the page address (`?msg=`)
+  is left as on the other portal pages. The second, of the change with those fixes, found 29 distinct defects
+  (35 findings) and 27 are fixed here; it left the same `?msg=` sentence and the link check (a link checks
+  that the record exists, not that the person linking may see it). Both are in
+  [REMAINING_WORK.md](REMAINING_WORK.md) ("Known limits"). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The
+  requirement registry").
 
 ## How to resume
 
@@ -214,8 +237,8 @@ Last updated: 2026-12-28.
    journey, people care, organisational needs) are saved in this folder and traced section by section in
    [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
    and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is done
-   (#93; AD-6: the owner confirms the decision and runs its schema). XXIII's HR partner register (J1) is built
-   (AD-7; the owner runs its schema). Next N1, then the plan's own order, which places Recruitment C3 (stored
+   (#93; AD-6: the owner confirms the decision and runs its schema). XXIII's HR partner register (J1, #94) and
+   requirement registry (N1) are built (AD-7, AD-8; the owner runs their schemas). Next the plan's own order, which places Recruitment C3 (stored
    acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates

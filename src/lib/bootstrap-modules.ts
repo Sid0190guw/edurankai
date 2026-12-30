@@ -151,6 +151,13 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // page and the portal's HR partner card. Also db/hr-partner-register.sql for a hand run, and
   // db/hr-partner-register-rollback.sql to undo it.
   { name: 'hr-partner-register', run: async () => (await import('@/lib/hr/partner-schema')).ensureHrPartnerSchema() },
+  // THE REQUIREMENT REGISTRY (Directive XXIII, slice N1): org_requirements, org_requirement_events and
+  // org_requirement_links with their indexes, no REFERENCES, CREATE TABLE/INDEX IF NOT EXISTS, then one DO
+  // block that switches row security on for the three and takes every privilege on them from the anon and
+  // authenticated roles (so the setup button sends this module as one all-or-nothing batch). Read and
+  // written by /portal/employee/requirements. Also db/requirement-registry.sql for a hand run, and
+  // db/requirement-registry-rollback.sql to undo it.
+  { name: 'requirement-registry', run: async () => (await import('@/lib/needs/requirement-schema')).ensureRequirementSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses

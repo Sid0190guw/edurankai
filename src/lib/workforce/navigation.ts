@@ -292,6 +292,21 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
     audience: (v) => v.ctx.hasEmployeeRecord,
     gate: 'requireEmployee, then own rows only — listRequests() is narrowed by requester_user_id in the WHERE clause and refuses outright rather than widening if that id is unusable. The decision queue is workflow.pendingForApprover(), and every decision is re-checked by mayAct() inside the engine against the POSTED instance id.',
   },
+  {
+    key: 'requirements',
+    label: 'Requirements',
+    href: '/portal/employee/requirements',
+    icon: 'checklist',
+    group: 'work',
+    // DRAWER ONLY, as Purchases: raising a requirement of the organisation is occasional, and a ranked
+    // entry would push an existing tab out of the four-slot bar.
+    bar: null,
+    // EXACTLY the page's own gate: requirements/index.astro runs requireEmployee and renders a named
+    // denial without one. Not gated on a capability: raising one is open to anybody who works here, and
+    // what each person sees is narrowed to the requirements they are named on.
+    audience: (v) => v.ctx.hasEmployeeRecord,
+    gate: 'requireEmployee, then readMyRequirements(), which reads only the requirements this person raised, is accountable for, carries out, is the subject of, or is named on the route of. Every write is re-checked by mayTake() in src/lib/needs/requirement-rule.ts against the row read under a lock.',
+  },
 
   // ---------------------------------------------------------------- communicate
   {

@@ -881,6 +881,12 @@ export interface ProjectAuthority {
   maySee: boolean;
   /** May change it: run it, or keep the register. */
   mayEdit: boolean;
+  /**
+   * The membership and department read failed, so isMember and headsDepartment are false only because
+   * they could not be read. Access still fails closed; a caller that must tell "may not see it" from
+   * "could not be checked" (the requirement registry) reads this.
+   */
+  readFailed?: boolean;
 }
 
 export async function projectAuthority(
@@ -907,6 +913,7 @@ export async function projectAuthority(
 
   let isMember = false;
   let headsDepartment = false;
+  let readFailed = false;
   try {
     await ensureProjectSchema();
     const r = rows(await db.execute(sql`
@@ -927,6 +934,7 @@ export async function projectAuthority(
   } catch (e: any) {
     logFail('projectAuthority', e);
     // Fail closed on both. A failure here must never be the reason somebody can edit something.
+    readFailed = true;
   }
 
   return {
@@ -936,6 +944,7 @@ export async function projectAuthority(
     headsDepartment,
     maySee: scope.seesAll || runsProject || isMember || headsDepartment,
     mayEdit: scope.registrar || runsProject,
+    readFailed,
   };
 }
 
