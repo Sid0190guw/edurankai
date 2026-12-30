@@ -240,7 +240,7 @@ Last updated: 2026-12-30.
   the poll where it is. The poll now logs the database's own reason and reports its SQLSTATE, which the
   scheduled run prints. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Inbound mail no longer stops on one
   message"). Whether the next scheduled run succeeds is checked in the next session if it has not run yet.
-- HR letters on the HR desk (this pull request; the owner's report of 2026-12-30). People who work in HR from
+- HR letters on the HR desk (#97, merged and checked live; the owner's report of 2026-12-30). People who work in HR from
   the portal could not extend an offer, or issue a completion certificate, a letter of recommendation or a
   warning, and the HR leads, whose records are internships, could not open the desk at all.
   (1) The HR desk opens on an internship record when the account is the HR lead (`hr_lead`, which only the
@@ -253,12 +253,22 @@ Last updated: 2026-12-30.
   from the register, never the viewer's own record, never emailed to the viewer's own address. The framed
   completion certificate stays on the completion review. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("HR letters
   on the HR desk").
+- Sign-ins switched off for absence (this pull request; the owner's report of 2026-12-30). Each morning, after the
+  attendance sweep and from the same assessment, `src/lib/hr/absence-switch.ts` warns a person by email at two
+  working days in a row with nothing recorded, and at three, after that warning, switches their sign-in off and
+  ends their sessions. It emails them and their reporting manager, and notifies the manager and the HR leads in
+  the portal. The employee record is not touched. Somebody above them in the reporting line, their department
+  head, the HR lead or the owner switches it back on, with a reason, from `/portal/manager/sign-ins`. It covers
+  interns, apprentices and scheduled weeks; core hours, officers and the owner's account are left out. It ships
+  off: the owner presses Create module tables, reads the preview on `/admin/hr/attendance/absence-switch` and
+  turns it on there, and no day before that counts. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Sign-ins switched
+  off after three unrecorded working days").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
-    leads too (this pull request);
+    leads too (#97);
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
-    person's lead or above;
+    person's lead or above (this pull request);
   - a log of the mail people send from the company's addresses.
 
 ## How to resume

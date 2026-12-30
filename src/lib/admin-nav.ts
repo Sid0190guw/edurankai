@@ -472,6 +472,10 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       // an overtime claim and an attendance correction are routed per row from the Organization Graph.
       { id: 'hr-holidays', label: 'Holiday calendar', href: '/admin/hr/holidays', icon: 'calendar', section: 'attendance' },
       { id: 'hr-attendance-reports', label: 'Attendance reports', href: '/admin/hr/attendance/reports', icon: 'chart', section: 'attendance' },
+      // THE ABSENCE SWITCH (the owner, 2026-12-30). Under /admin/hr/attendance, so middleware's longest-prefix
+      // match gates it on `attendance`; the page asks again (the attendance section at edit level, or the
+      // owner), and only the owner turns it on or off.
+      { id: 'hr-absence-switch', label: 'Absence switch', href: '/admin/hr/attendance/absence-switch', icon: 'calendar', section: 'attendance' },
       // The clock-out review surface. Registered here because the sidebar renders from this catalogue.
       { id: 'hr-reports', label: 'Daily clock-out reports', href: '/admin/hr/reports', icon: 'document', section: 'attendance' },
       { id: 'hr-payroll', label: 'Payroll', href: '/admin/hr/payroll', icon: 'document', section: 'payroll' },

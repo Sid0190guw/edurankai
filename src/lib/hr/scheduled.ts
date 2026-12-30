@@ -18,11 +18,17 @@
 // that quietly suspended people at 3am would destroy that distinction, and the first anyone would
 // know is a person unable to sign in with no conversation having happened. The sweep therefore
 // raises a flag and notifies; suspending remains a human act on a human screen.
+//
+// THE ABSENCE SWITCH IS A SEPARATE RULE (the owner, 2026-12-30): src/lib/hr/absence-switch.ts switches a
+// sign-in off after three working days in a row with nothing recorded, after a warning, once the owner has
+// turned it on at /admin/hr/attendance/absence-switch. /api/cron/hr-sweep runs it after this sweep, over
+// the same assessment. Nothing in this file switches anything off.
 
 import {
   DEFAULT_LAPSE_DAYS,
   WARN_AT_DAYS,
   assessAll,
+  type AssessAllResult,
   type LapseAssessment,
 } from '@/lib/attendance-lapse';
 
@@ -82,7 +88,8 @@ export function lapseNoticesFor(
         summary:
           `No record of presence for ${a.days} consecutive working days, against a threshold of ${threshold}. `
           + 'This is a prompt for a conversation, not a finding: an unrecorded holiday, a clock-in that did not '
-          + 'save and somebody genuinely absent look identical from here. Access has NOT been changed.',
+          + 'save and somebody genuinely absent look identical from here. Access has NOT been changed by this flag; '
+          + 'if the owner has turned on the absence switch, the sign-in may already be off after three working days.',
       });
       continue;
     }
@@ -123,10 +130,12 @@ export interface SweepReport {
  */
 export async function runAttendanceLapseSweep(
   threshold: number = DEFAULT_LAPSE_DAYS,
+  // The assessment the caller already made, so the sweep and the absence switch read the same days.
+  pre?: AssessAllResult,
 ): Promise<SweepReport> {
   const report: SweepReport = { ok: true, assessed: 0, warned: 0, lapsed: 0, raised: 0, alreadyRaised: 0, failed: 0, errors: [] };
 
-  const { rows, error } = await assessAll(threshold);
+  const { rows, error } = pre ?? await assessAll(threshold);
   if (error) {
     // A FAILED ASSESSMENT IS NOT AN EMPTY ONE. Returning zeros here would tell the ops view that
     // nobody is absent, which is the calm-zero-over-a-failed-read mistake this codebase keeps
@@ -166,7 +175,7 @@ export async function runAttendanceLapseSweep(
         breachType: BREACH_TYPE,
         description: n.summary + ' ' + marker,
         actionTaken: n.kind === 'lapsed'
-          ? 'Flagged for review. Access is unchanged — suspending a profile is a human decision taken on the attendance screen, never by this sweep.'
+          ? 'Flagged for review. This flag changes no access. A sign-in switched off by the absence switch is switched back on from Sign-ins switched off in the portal (/portal/manager/sign-ins).'
           : 'Warning raised. Speak to them before it becomes a pattern.',
         flaggedByName: 'Attendance monitor (scheduled sweep)',
       });
