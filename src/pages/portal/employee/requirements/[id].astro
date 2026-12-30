@@ -1,0 +1,684 @@
+---
+// /portal/employee/requirements/<id> — ONE REQUIREMENT, FOR THE PEOPLE NAMED ON IT (Directive XXIII
+// slice N1: XXIII-19, 20, 21, 47).
+//
+// WHAT IT SHOWS. Everything XXIII-19 asks a requirement to carry: what it is about and where it came
+// from, what is wrong now and what would be right, the evidence, the urgency, the expected impact,
+// the recommended action and the alternatives, the resources and approvals it needs, the estimates,
+// who is accountable and when it is next looked at, the route it was given, the records linked to it,
+// and every change made to it, with who made it, in which capacity and why.
+//
+// WHAT IT OFFERS. Only what this person may do to it now (mayTake in the rule file); a form for
+// anything else is not drawn. That is a convenience: the store asks the same question again from a
+// fresh, locked read of the row at every write, so a hand-made POST is refused exactly as the page
+// would refuse it. Only the people its route named decide it; a decision that is not offered to somebody
+// who might expect it says why.
+//
+// NOBODY ELSE SEES IT. The store reads the row only for somebody named on it (the condition is in the
+// query, not after it), so a person not named on it is told what they would be told if it did not exist,
+// and nothing about it is read for them, let alone shown.
+//
+// WHO IT CAN BE HANDED OR ASSIGNED TO. The people this person can already see in the organisation chart,
+// and the people named on it (the HR desk: anybody), as readPeopleOptions reads them; the store checks the
+// one chosen against the same condition. Only those who can be made accountable are offered for a
+// handover: an internship is not, and somebody whose internship could not be checked is counted, not named.
+//
+// A LINKED RECORD IS SHOWN BY ITS KIND AND ITS ID ONLY. The people named on a requirement may not be
+// allowed to read a support ticket or a development plan, so nothing from inside one is shown here.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import RequirementStyles from '@/components/needs/RequirementStyles.astro';
+import { requireEmployee } from '@/lib/auth/workspace-access';
+import { civilToday } from '@/lib/page-safety';
+import {
+  readRequirement, readPeopleOptions, moveRequirement, handOverRequirement, setReviewDate, updateRequirement,
+  addRequirementNote, linkRecord, unlinkRecord, rerouteRequirement, historyLine, PAGE, NOT_SET_UP, NOT_FOUND, HISTORY_LIMIT, LINK_LIMIT,
+  type WriteResult, type HistoryRow,
+} from '@/lib/needs/requirement-register';
+import {
+  mayTake, canMove, isMoveAction, targetOf, stateLabel, categoryLabel, needKindLabel, levelLabel, urgencyLabel, legLabel,
+  outcomeLabel, linkLabel, actionLabel, isOverdue, isActiveState, isBeforeApproval, dayWords, addDays, outcomeFits,
+  routeHasApprover, detailsFrozen, NO_APPROVER,
+  URGENCIES, OUTCOME_KINDS, LINK_KINDS, TITLE_MAX, TEXT_MAX, SHORT_MAX, APPROVALS_MAX, REASON_MAX,
+  REVIEW_AHEAD_DAYS, DURATION_MAX_DAYS,
+} from '@/lib/needs/requirement-rule';
+
+const id = String(Astro.params.id || '');
+const here = PAGE + '/' + encodeURIComponent(id);
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent(here));
+
+// -------------------------------------------------------------------------------------------------
+// CONSTANTS FIRST. `const` is not hoisted: one declared under the POST handler that reads it throws on
+// that handler's first line.
+// -------------------------------------------------------------------------------------------------
+/** Every field any form on this page sends. Anything else in a POST is ignored. */
+const FORM_FIELDS = [
+  'op', 'panel', 'version', 'action', 'note', 'reviewOn', 'assigneeId', 'outcomeKind', 'toEmployeeId', 'reason', 'kind',
+  'linkId', 'linkRowId', 'title', 'situation', 'desiredOutcome', 'evidence', 'expectedImpact', 'recommendedAction',
+  'alternatives', 'requiredResources', 'requiredApprovals', 'urgency', 'durationDays', 'cost', 'currency',
+];
+const DECISIONS = ['approve', 'reject', 'defer'] as const;
+const STEPS = ['propose', 'verify', 'review', 'start', 'partial', 'fulfil', 'outcome_review'];
+/** The details a change to them is shown for, in the history. */
+const FIELD_WORDS = [
+  { key: 'title', label: 'Title' },
+  { key: 'situation', label: 'The situation' },
+  { key: 'desiredOutcome', label: 'What would be right' },
+  { key: 'evidence', label: 'Evidence' },
+  { key: 'expectedImpact', label: 'Expected impact' },
+  { key: 'recommendedAction', label: 'Recommended action' },
+  { key: 'alternatives', label: 'Alternatives' },
+  { key: 'requiredResources', label: 'Resources it needs' },
+  { key: 'requiredApprovals', label: 'Approvals it needs' },
+  { key: 'urgency', label: 'Urgency' },
+  { key: 'durationDays', label: 'Estimated duration, in days' },
+  { key: 'cost', label: 'Estimated cost' },
+];
+const today = civilToday();
+const reviewLatest = addDays(today, REVIEW_AHEAD_DAYS);
+
+/** What the flash says after a change that stood. */
+function doneWords(op: string, action: string, r: WriteResult): string {
+  let s = 'Saved.';
+  if (op === 'move') s = isMoveAction(action) ? 'It is now ' + stateLabel(targetOf(action)).toLowerCase() + '.' : 'Saved.';
+  else if (op === 'handover') s = 'Handed over. The person it went to is now accountable for it.';
+  else if (op === 'review_date') s = 'The next review date is changed.';
+  else if (op === 'update') s = 'The details are saved. What changed is kept in the history.';
+  else if (op === 'note') s = 'Your note is added to the history.';
+  else if (op === 'link') s = 'The record is linked.';
+  else if (op === 'unlink') s = 'The record is unlinked. The link stays in the history, marked removed.';
+  else if (op === 'reroute') s = 'The route was found again from the organisation chart as it is now.';
+  if (op === 'move' && r.registry) s += ' ' + r.registry;
+  if (op === 'move' && r.registryNoted === false) s += ' That answer could not be added to its history.';
+  if (r.audited === false) s += ' It is saved, but its line in the audit trail could not be written.';
+  return s;
+}
+/** The refusal as the store wrote it, saying once that nothing was saved. */
+function refusalWords(e: string): string {
+  return /nothing (was|changed)|was not (saved|linked)/i.test(e) ? e : e + ' Nothing was saved.';
+}
+
+const gate = await requireEmployee(user, here);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+const ws = gate.ok ? gate.workspace : null;
+
+// -------------------------------------------------------------------------------------------------
+// WRITES. One POST, one store function, each of which runs the employee gate and the may-take rule
+// itself. A change that stood redirects with its sentence; a refusal re-draws the page with it and
+// keeps what was typed in the form it came from.
+// -------------------------------------------------------------------------------------------------
+let sent: { [k: string]: string } = {};
+let sentPanel = '';
+let error = '';
+// Set by a change that stood. Read by the `if` below, outside the handler: astro check reports a value
+// read only inside a frontmatter `return` as never read.
+let redirectTo = '';
+if (Astro.request.method === 'POST' && ws) {
+  const fd = await Astro.request.formData();
+  const input: { [k: string]: string } = {};
+  for (const k of FORM_FIELDS) {
+    const v = fd.get(k);
+    input[k] = typeof v === 'string' ? v : '';
+  }
+  const op = input.op;
+  let r: WriteResult | null = null;
+  if (op === 'move') r = await moveRequirement({ user, id, input, today });
+  else if (op === 'handover') r = await handOverRequirement({ user, id, input });
+  else if (op === 'review_date') r = await setReviewDate({ user, id, input, today });
+  else if (op === 'update') r = await updateRequirement({ user, id, input });
+  else if (op === 'note') r = await addRequirementNote({ user, id, input });
+  else if (op === 'link') r = await linkRecord({ user, id, input });
+  else if (op === 'unlink') r = await unlinkRecord({ user, id, input });
+  else if (op === 'reroute') r = await rerouteRequirement({ user, id, input });
+  if (r && r.ok) redirectTo = here + '?msg=' + encodeURIComponent(doneWords(op, input.action, r));
+  else {
+    error = r ? (r.error || 'That could not be saved.') : 'That is not something this page does.';
+    sent = input;
+    sentPanel = input.panel;
+  }
+}
+if (redirectTo) return Astro.redirect(redirectTo);
+
+// -------------------------------------------------------------------------------------------------
+// READS
+// -------------------------------------------------------------------------------------------------
+const msg = Astro.url.searchParams.get('msg') || '';
+const got = ws ? await readRequirement(id, { userId: String(user.id), employeeId: ws.employeeId, isIntern: ws.isIntern }) : null;
+const view = got && got.state === 'ok' ? got : null;
+const req = view ? view.req : null;
+const facts = view ? view.facts : null;
+
+const can = (a: string): boolean => !!req && !!facts && mayTake(a, req.status, facts).ok;
+const decisionMoves = DECISIONS.filter((a) => can(a));
+const stepMoves = STEPS.filter((a) => can(a));
+const hasDecisions = decisionMoves.length > 0;
+const hasSteps = stepMoves.length > 0;
+const canDefer = decisionMoves.indexOf('defer') >= 0;
+const canAssign = can('assign');
+const canClose = can('close');
+const canReopen = can('reopen');
+const canHandover = can('handover');
+const canReview = can('review_date');
+const canUpdate = can('update');
+const canNote = can('note');
+const canLink = can('link');
+const canUnlink = can('unlink');
+const canReroute = can('reroute');
+
+const people = ws && req && (canAssign || canHandover)
+  ? await readPeopleOptions(user, { employeeId: ws.employeeId, fullName: ws.fullName, isIntern: ws.isIntern, scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null }, req)
+  : null;
+const peopleList = people && people.ok ? people.people : [];
+const accountableList = people && people.ok ? people.accountable : [];
+const accountableUnchecked = people && people.ok ? people.accountableUnchecked : 0;
+const uncheckedWords = accountableUnchecked === 0 ? ''
+  : 'Whether ' + (accountableUnchecked === 1 ? 'one more person' : accountableUnchecked + ' more people') + ' can be made accountable for it could not be checked just now, so they are not offered until it can be.';
+const peopleError = people && !people.ok ? (people.error || 'The list of people could not be read just now.') : '';
+const peopleUnread = people ? people.unread : [];
+const peopleLimited = !!people && people.ok && people.limited;
+// Not the person accountable now, and not the person it is about: nobody is made accountable for a requirement about themself.
+const subjectId = req && req.level === 'individual' ? String(req.unitId || '').trim().toLowerCase() : '';
+const handoverList = req ? accountableList.filter((p) => p.id !== req.accountableEmployeeId && p.id !== subjectId) : [];
+const outcomeChoices = req ? OUTCOME_KINDS.filter((k) => outcomeFits(k, req.status)) : [];
+// Before it is approved, its route names nobody who could approve it: nobody but the raiser or the person it is about.
+const noApprover = !!req && isBeforeApproval(req.status) && !routeHasApprover(req.route, req.raisedByEmployeeId, subjectId);
+// The raiser on its route takes its other decisions, never its approval: somebody else on its route does.
+const ownApproval = !!req && !!facts && !noApprover && facts.isRaiser && facts.onRoute && canMove(req.status, 'approved') && !can('approve');
+const takeOver = !!facts && !facts.accountableCanAct && facts.onRoute && canHandover;
+// What the warning about a person accountable who can no longer act says next: only what is true of this route.
+const routeNamesOther = !!req && req.route.some((l) => !!l.employeeId && l.employeeId !== req.accountableEmployeeId);
+const stuckWords = takeOver
+  ? 'Its route names you, so you can hand it to someone who can, below.'
+  : routeNamesOther
+    ? 'The people its route names can hand it to someone who can. Anybody named on it can also find its route again, below, from the organisation chart as it is now.'
+    : 'Its route names nobody who can take it over. Anybody named on it can find its route again, below, from the organisation chart as it is now, so that somebody it names can.';
+// Why no decision is offered, before it is approved, to the person accountable or a person on its route: it is
+// about them, they are an internship, or they are accountable without being on its route. The reason of a
+// decision other than approval when one is possible, since approval adds its own (the raiser never approves).
+const decideBlocked = (() => {
+  if (!req || !facts || decisionMoves.length || !isBeforeApproval(req.status) || !(facts.isAccountable || facts.onRoute)) return '';
+  const possible = DECISIONS.filter((a) => canMove(req.status, targetOf(a)));
+  if (!possible.length) return '';
+  const r = mayTake(possible.find((a) => a !== 'approve') || possible[0], req.status, facts);
+  return r.ok ? '' : r.reason;
+})();
+// Why the details can no longer be changed, for the people who could change them before it was approved.
+const frozenWords = !!req && !!facts && (facts.isAccountable || facts.isRaiser) && isActiveState(req.status) && !isBeforeApproval(req.status)
+  ? detailsFrozen(req.status) : '';
+// The person accountable is not on its route: it was handed to them, or nobody on the route could be made accountable when it was raised.
+const accountableOffRoute = !!req && !!req.accountableEmployeeId && !req.route.some((l) => l.employeeId === req.accountableEmployeeId);
+const reopenNeedsDate = !!req && !req.nextReviewOn;
+
+/** What the form called `panel` sent, when the page is re-drawn after a refusal from that form. */
+const sentVal = (panel: string, k: string): string => (sentPanel === panel && Object.prototype.hasOwnProperty.call(sent, k) ? sent[k] : '');
+/** A field of the details form: what was sent, after a refusal from it; else what it holds now. */
+const upd = (k: string, now: string | number | null): string => (sentPanel === 'update' ? sentVal('update', k) : (now === null || now === undefined ? '' : String(now)));
+const unlinkReason = (linkRowId: string): string => (sentPanel === 'unlink' && sent.linkRowId === linkRowId ? sent.reason || '' : '');
+
+function costWords(cost: string | null, currency: string | null): string {
+  if (cost === null || cost === '') return '';
+  const n = Number(cost);
+  return (Number.isFinite(n) ? n.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : cost) + (currency ? ' ' + currency : '');
+}
+function originWords(origin: string): string {
+  if (origin === 'employee') return 'as an employee';
+  if (origin === 'hr') return 'for HR';
+  if (origin === 'reporting_lead') return 'as their reporting lead';
+  if (origin === 'manager') return 'as a manager';
+  if (origin === 'senior_authority') return 'as a senior authority';
+  if (origin === 'engine') return 'from a recommendation engine';
+  return '';
+}
+function asWords(actedAs: string | null): string {
+  if (actedAs === 'raiser') return 'as the person who raised it';
+  if (actedAs === 'accountable') return 'as the person accountable';
+  if (actedAs === 'route') return 'as a person on its route';
+  if (actedAs === 'assignee') return 'as the person carrying it out';
+  if (actedAs === 'subject') return 'as the person it is about';
+  return '';
+}
+function atWords(at: string | null): string {
+  if (!at || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) return at || '';
+  return dayWords(at.slice(0, 10)) + ', ' + at.slice(11) + ' IST';
+}
+function shown(v: unknown, key: string): string {
+  if (v === null || v === undefined || v === '') return 'nothing';
+  return key === 'urgency' ? urgencyLabel(String(v)) : String(v);
+}
+/** An update's changes, field by field, before and after. */
+function changeList(h: HistoryRow): { label: string; from: string; to: string }[] {
+  if (h.action !== 'update' || !h.changes) return [];
+  const out: { label: string; from: string; to: string }[] = [];
+  for (const f of FIELD_WORDS) {
+    const c: any = (h.changes as any)[f.key];
+    if (c && typeof c === 'object') out.push({ label: f.label, from: shown(c.from, f.key), to: shown(c.to, f.key) });
+  }
+  return out;
+}
+
+const unitWords = req ? (req.level === 'enterprise' ? 'The whole organisation' : levelLabel(req.level) + ': ' + (req.unitName || req.unitId)) : '';
+const raisedWords = req
+  ? 'By ' + (req.raisedByName || 'someone') + (originWords(req.origin) ? ', ' + originWords(req.origin) : '') + (req.createdOn ? ', on ' + dayWords(req.createdOn) : '')
+  : '';
+const overdue = !!req && isOverdue(req, today);
+const reviewWords = !req ? ''
+  : req.nextReviewOn ? dayWords(req.nextReviewOn) + (overdue ? ': overdue' : '')
+  : isActiveState(req.status) ? 'Not set' : 'None, now that it is ' + stateLabel(req.status).toLowerCase();
+const chipClass = !req ? 'rq-chip'
+  : overdue || req.status === 'rejected' ? 'rq-chip rq-chip-no'
+  : req.status === 'approved' || req.status === 'fulfilled' ? 'rq-chip rq-chip-ok'
+  : req.status === 'deferred' ? 'rq-chip rq-chip-halt'
+  : req.status === 'closed' ? 'rq-chip' : 'rq-chip rq-chip-wait';
+const chipWords = !req ? '' : overdue ? stateLabel(req.status) + ', review overdue' : stateLabel(req.status);
+const youWords = (() => {
+  if (!facts) return '';
+  const out: string[] = [];
+  if (facts.isRaiser) out.push('the person who raised it');
+  if (facts.isSubject) out.push('the person it is about');
+  if (facts.isAccountable) out.push('the person accountable for it');
+  if (facts.isAssignee) out.push('the person carrying it out');
+  if (facts.onRoute) out.push('a person on its route');
+  if (out.length === 1) return out[0];
+  return out.slice(0, -1).join(', ') + ' and ' + out[out.length - 1];
+})();
+const detailRows = req ? [
+  { label: 'What the situation is now', text: req.situation },
+  { label: 'What would be right instead', text: req.desiredOutcome },
+  { label: 'Evidence', text: req.evidence || '' },
+  { label: 'Expected impact', text: req.expectedImpact || '' },
+  { label: 'Recommended action', text: req.recommendedAction || '' },
+  { label: 'Alternatives considered', text: req.alternatives || '' },
+  { label: 'Resources it needs', text: req.requiredResources || '' },
+  { label: 'Approvals it needs', text: req.requiredApprovals || '' },
+  { label: 'Estimated duration', text: req.durationDays === null ? '' : (req.durationDays === 1 ? '1 day' : req.durationDays + ' days') },
+  { label: 'Estimated cost', text: costWords(req.cost, req.currency) },
+  { label: 'Confidence', text: req.confidence ? Math.round(Number(req.confidence) * 100) + ' per cent' : '' },
+  { label: 'Uncertainty', text: req.uncertainty || '' },
+].filter((d) => d.text) : [];
+const routeRows = req ? req.route.map((l) => ({
+  label: legLabel(l.leg),
+  who: l.employeeId ? (l.name || 'Someone named in the organisation chart') : ('Nobody: ' + (l.why || 'nobody was found.')),
+})) : [];
+const closeNote = !req ? ''
+  : req.status !== 'outcome_review' ? 'Fulfilled and partly fulfilled are offered once its outcome has been reviewed.' : '';
+---
+<EmployeeShell title="Requirement" documentTitle={req ? req.ref + ' · Requirement' : 'Requirement'} person={ws ? ws.fullName : ''} back={PAGE} backLabel="Requirements" width={720} bottomPad={48} bare>
+  <RequirementStyles />
+  <main class="wrap">
+    {msg && <p class="rq-flash" role="status">{msg}</p>}
+    {error && <p class="rq-error" role="alert">{refusalWords(error)}</p>}
+
+    {!gate.ok && (
+      <section class="rq-card">
+        <h2>{gate.title || 'Not available'}</h2>
+        <p class="rq-empty">{gate.reason || 'Your employee record is not available.'}</p>
+      </section>
+    )}
+    {got && got.state === 'not-installed' && <div class="rq-warn"><strong>Not set up yet.</strong> {NOT_SET_UP}</div>}
+    {got && got.state === 'failed' && <div class="rq-warn">This requirement could not be read just now. Try again in a moment.</div>}
+    {got && got.state === 'not-found' && (
+      <section class="rq-card">
+        <h2>Not shown</h2>
+        <p class="rq-empty">{NOT_FOUND} A requirement is seen only by the people named on it. <a href={PAGE}>Your requirements</a></p>
+      </section>
+    )}
+
+    {req && facts && view && (
+      <Fragment>
+        <section class="rq-card">
+          <p class="rq-ref">{req.ref} · {categoryLabel(req.category)}</p>
+          <p class="rq-title">{req.title}</p>
+          <span class={chipClass}>{chipWords}</span>
+          <dl class="rq-dl">
+            <dt>About</dt><dd>{unitWords}</dd>
+            <dt>Kind</dt><dd>{needKindLabel(req.category)}</dd>
+            <dt>Raised</dt><dd>{raisedWords}</dd>
+            <dt>Urgency</dt><dd>{urgencyLabel(req.urgency)}</dd>
+            <dt>Accountable</dt><dd>{req.accountableName || 'Nobody'}</dd>
+            {req.assigneeName && (<Fragment><dt>Carrying it out</dt><dd>{req.assigneeName}</dd></Fragment>)}
+            <dt>Next review</dt><dd>{reviewWords}</dd>
+          </dl>
+          <p class="rq-note">You are named on it as {youWords}.</p>
+        </section>
+
+        {view.accountableWhy && (
+          <div class="rq-warn">
+            {(req.accountableName || 'The person accountable') + ' can no longer act on it. ' + view.accountableWhy + ' '}
+            {stuckWords}
+          </div>
+        )}
+        {facts.accountableUnread && !facts.isAccountable && (
+          <div class="rq-warn">{'Whether ' + (req.accountableName || 'the person accountable') + ' can still act on it could not be checked just now, so nothing that depends on it is offered until it can be. Reload the page in a moment.'}</div>
+        )}
+        {decideBlocked && <div class="rq-warn">{decideBlocked}</div>}
+        {noApprover && <div class="rq-warn">{NO_APPROVER}</div>}
+        {ownApproval && <div class="rq-warn">You raised this, so somebody else on its route approves it.</div>}
+
+        {req.status === 'closed' && req.outcome && (
+          <section class="rq-card">
+            <h2>How it ended: {outcomeLabel(req.outcomeKind || '')}</h2>
+            <p class="rq-text rq-pre">{req.outcome}</p>
+          </section>
+        )}
+
+        <section class="rq-card">
+          <h2>What it says</h2>
+          <dl class="rq-dl">
+            {detailRows.map((d) => (<Fragment><dt>{d.label}</dt><dd class="rq-pre">{d.text}</dd></Fragment>))}
+          </dl>
+          {frozenWords && <p class="rq-note">{frozenWords}</p>}
+        </section>
+
+        {hasDecisions && (
+          <section class="rq-card" id="decide">
+            <h2>Decide</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="move" />
+              <input type="hidden" name="panel" value="decide" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <label for="rq-d-note">Why</label>
+              <textarea id="rq-d-note" name="note" required maxlength={REASON_MAX} placeholder="The reason, in a sentence or two">{sentVal('decide', 'note')}</textarea>
+              {canDefer && (
+                <Fragment>
+                  <label for="rq-d-review">To defer: look at it again on</label>
+                  <input id="rq-d-review" name="reviewOn" type="date" min={today} max={reviewLatest} value={sentVal('decide', 'reviewOn')} />
+                </Fragment>
+              )}
+              <div class="rq-acts">
+                {decisionMoves.map((a) => (
+                  <button class={a === 'approve' ? 'rq-btn rq-btn-ok' : a === 'reject' ? 'rq-btn rq-btn-no' : 'rq-btn rq-btn-thin'} type="submit" name="action" value={a}>{actionLabel(a)}</button>
+                ))}
+              </div>
+              <p class="rq-note">A decision is kept in the history with its reason, and sent to the decision registry, whose answer is kept in the history too.</p>
+            </form>
+          </section>
+        )}
+
+        {hasSteps && (
+          <section class="rq-card">
+            <h2>Move it on</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="move" />
+              <input type="hidden" name="panel" value="step" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <label for="rq-s-note">A note, if you want one</label>
+              <textarea id="rq-s-note" name="note" maxlength={REASON_MAX}>{sentVal('step', 'note')}</textarea>
+              <label for="rq-s-review">Next review on, if it changes</label>
+              <input id="rq-s-review" name="reviewOn" type="date" min={today} max={reviewLatest} value={sentVal('step', 'reviewOn')} />
+              <div class="rq-acts">
+                {stepMoves.map((a) => <button class="rq-btn rq-btn-thin" type="submit" name="action" value={a}>{actionLabel(a)}</button>)}
+              </div>
+            </form>
+          </section>
+        )}
+
+        {canAssign && (
+          <section class="rq-card">
+            <h2>Assign it</h2>
+            {peopleError && <p class="rq-warn">{peopleError} It cannot be assigned from here until it can.</p>}
+            {peopleUnread.map((u) => <p class="rq-warn">{u}</p>)}
+            {!peopleError && (
+              <form method="POST" class="rq-form">
+                <input type="hidden" name="op" value="move" />
+                <input type="hidden" name="panel" value="assign" />
+                <input type="hidden" name="action" value="assign" />
+                <input type="hidden" name="version" value={String(req.version)} />
+                <label for="rq-a-who">Who carries it out</label>
+                <select id="rq-a-who" name="assigneeId" required>
+                  <option value="">Choose one</option>
+                  {peopleList.map((p) => <option value={p.id} selected={sentVal('assign', 'assigneeId') === p.id}>{p.name}{p.detail ? ', ' + p.detail : ''}</option>)}
+                </select>
+                {peopleLimited && <p class="rq-note">Only the first people in the list are offered.</p>}
+                <label for="rq-a-note">A note, if you want one</label>
+                <textarea id="rq-a-note" name="note" maxlength={REASON_MAX}>{sentVal('assign', 'note')}</textarea>
+                <label for="rq-a-review">Next review on, if it changes</label>
+                <input id="rq-a-review" name="reviewOn" type="date" min={today} max={reviewLatest} value={sentVal('assign', 'reviewOn')} />
+                <button class="rq-btn" type="submit">Assign</button>
+              </form>
+            )}
+          </section>
+        )}
+
+        {canClose && (
+          <section class="rq-card">
+            <h2>Close it</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="move" />
+              <input type="hidden" name="panel" value="close" />
+              <input type="hidden" name="action" value="close" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <label for="rq-c-kind">How it ended</label>
+              <select id="rq-c-kind" name="outcomeKind" required>
+                <option value="">Choose one</option>
+                {outcomeChoices.map((k) => <option value={k} selected={sentVal('close', 'outcomeKind') === k}>{outcomeLabel(k)}</option>)}
+              </select>
+              <label for="rq-c-note">The outcome</label>
+              <textarea id="rq-c-note" name="note" required maxlength={REASON_MAX} placeholder="What happened, in a sentence or two">{sentVal('close', 'note')}</textarea>
+              <button class="rq-btn" type="submit">Close it</button>
+              {closeNote && <p class="rq-note">{closeNote}</p>}
+              <p class="rq-note">A requirement closes only with a recorded outcome, and it can be reopened later.</p>
+            </form>
+          </section>
+        )}
+
+        {canReopen && (
+          <section class="rq-card">
+            <h2>Reopen it</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="move" />
+              <input type="hidden" name="panel" value="reopen" />
+              <input type="hidden" name="action" value="reopen" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <label for="rq-r-note">Why it is reopened</label>
+              <textarea id="rq-r-note" name="note" required maxlength={REASON_MAX}>{sentVal('reopen', 'note')}</textarea>
+              <label for="rq-r-review">Look at it again on</label>
+              <input id="rq-r-review" name="reviewOn" type="date" min={today} max={reviewLatest} required={reopenNeedsDate} value={sentVal('reopen', 'reviewOn')} />
+              <button class="rq-btn rq-btn-thin" type="submit">Reopen</button>
+            </form>
+          </section>
+        )}
+
+        <section class="rq-card">
+          <h2>Its route</h2>
+          {routeRows.length === 0 && <p class="rq-empty">No route is recorded on it.</p>}
+          <ul class="rq-list">
+            {routeRows.map((l) => <li><strong>{l.label}:</strong> {l.who}</li>)}
+          </ul>
+          {req.routeNote && <p class="rq-note">{req.routeNote}</p>}
+          {accountableOffRoute && <p class="rq-note">{(req.accountableName || 'The person accountable') + ' is accountable for it without being on its route. The history says how it came to them.'}</p>}
+          <p class="rq-note">Found from the organisation chart when it was raised: who answers for what it is about, and the desks its kind goes to.</p>
+          {canReroute && (
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="reroute" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <button class="rq-btn rq-btn-thin" type="submit">Find the route again</button>
+              <p class="rq-note">From the organisation chart as it is now, when somebody has moved or what it is about has moved to another department. Who is accountable does not change.</p>
+            </form>
+          )}
+        </section>
+
+        {canHandover && (
+          <section class="rq-card">
+            <h2>Hand it to someone else</h2>
+            {peopleError && <p class="rq-warn">{peopleError} It cannot be handed over from here until it can.</p>}
+            {peopleUnread.map((u) => <p class="rq-warn">{u}</p>)}
+            {uncheckedWords && <p class="rq-warn">{uncheckedWords}</p>}
+            {!peopleError && (
+              <form method="POST" class="rq-form">
+                <input type="hidden" name="op" value="handover" />
+                <input type="hidden" name="panel" value="handover" />
+                <input type="hidden" name="version" value={String(req.version)} />
+                <label for="rq-h-who">Who becomes accountable</label>
+                <select id="rq-h-who" name="toEmployeeId" required>
+                  <option value="">Choose one</option>
+                  {handoverList.map((p) => <option value={p.id} selected={sentVal('handover', 'toEmployeeId') === p.id}>{p.name}{p.detail ? ', ' + p.detail : ''}</option>)}
+                </select>
+                <label for="rq-h-why">Why</label>
+                <textarea id="rq-h-why" name="reason" required maxlength={REASON_MAX}>{sentVal('handover', 'reason')}</textarea>
+                <button class="rq-btn rq-btn-thin" type="submit">Hand it over</button>
+                <p class="rq-note">The people you can see in the organisation chart, and the people named on it, with an open record and a working sign-in. An internship is not made accountable for a requirement of the organisation, and nobody is made accountable for one about themself.</p>
+              </form>
+            )}
+          </section>
+        )}
+
+        {canReview && (
+          <section class="rq-card">
+            <h2>Next review</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="review_date" />
+              <input type="hidden" name="panel" value="review_date" />
+              <input type="hidden" name="version" value={String(req.version)} />
+              <label for="rq-v-day">Look at it again on</label>
+              <input id="rq-v-day" name="reviewOn" type="date" required min={today} max={reviewLatest} value={sentVal('review_date', 'reviewOn') || req.nextReviewOn || ''} />
+              <label for="rq-v-note">Why it moves</label>
+              <input id="rq-v-note" name="note" maxlength={REASON_MAX} value={sentVal('review_date', 'note')} />
+              <button class="rq-btn rq-btn-thin" type="submit">Save the date</button>
+            </form>
+          </section>
+        )}
+
+        {canUpdate && (
+          <section class="rq-card">
+            <details class="rq-top" open={sentPanel === 'update'}>
+              <summary>Change the details</summary>
+              <form method="POST" class="rq-form">
+                <input type="hidden" name="op" value="update" />
+                <input type="hidden" name="panel" value="update" />
+                <input type="hidden" name="version" value={String(req.version)} />
+                <label for="rq-u-title">Title</label>
+                <input id="rq-u-title" name="title" required maxlength={TITLE_MAX} value={upd('title', req.title)} />
+                <label for="rq-u-situation">What the situation is now</label>
+                <textarea id="rq-u-situation" name="situation" required maxlength={TEXT_MAX}>{upd('situation', req.situation)}</textarea>
+                <label for="rq-u-desired">What would be right instead</label>
+                <textarea id="rq-u-desired" name="desiredOutcome" required maxlength={TEXT_MAX}>{upd('desiredOutcome', req.desiredOutcome)}</textarea>
+                <label for="rq-u-urgency">How urgent</label>
+                <select id="rq-u-urgency" name="urgency" required>
+                  {URGENCIES.map((u) => <option value={u} selected={upd('urgency', req.urgency) === u}>{urgencyLabel(u)}</option>)}
+                </select>
+                <label for="rq-u-evidence">Evidence</label>
+                <textarea id="rq-u-evidence" name="evidence" maxlength={TEXT_MAX}>{upd('evidence', req.evidence)}</textarea>
+                <label for="rq-u-impact">Expected impact</label>
+                <textarea id="rq-u-impact" name="expectedImpact" maxlength={SHORT_MAX}>{upd('expectedImpact', req.expectedImpact)}</textarea>
+                <label for="rq-u-action">Recommended action</label>
+                <textarea id="rq-u-action" name="recommendedAction" maxlength={SHORT_MAX}>{upd('recommendedAction', req.recommendedAction)}</textarea>
+                <label for="rq-u-alternatives">Alternatives considered</label>
+                <textarea id="rq-u-alternatives" name="alternatives" maxlength={SHORT_MAX}>{upd('alternatives', req.alternatives)}</textarea>
+                <label for="rq-u-resources">Resources it needs</label>
+                <textarea id="rq-u-resources" name="requiredResources" maxlength={SHORT_MAX}>{upd('requiredResources', req.requiredResources)}</textarea>
+                <label for="rq-u-approvals">Approvals it needs</label>
+                <input id="rq-u-approvals" name="requiredApprovals" maxlength={APPROVALS_MAX} value={upd('requiredApprovals', req.requiredApprovals)} />
+                <div class="rq-row2">
+                  <div>
+                    <label for="rq-u-duration">Estimated duration, in days</label>
+                    <input id="rq-u-duration" name="durationDays" type="number" min="1" max={DURATION_MAX_DAYS} step="1" inputmode="numeric" value={upd('durationDays', req.durationDays)} />
+                  </div>
+                  <div>
+                    <label for="rq-u-cost">Estimated cost</label>
+                    <input id="rq-u-cost" name="cost" inputmode="decimal" value={upd('cost', req.cost)} />
+                  </div>
+                </div>
+                <label for="rq-u-currency">Currency</label>
+                <input id="rq-u-currency" name="currency" maxlength="3" autocapitalize="characters" value={upd('currency', req.currency || 'INR')} />
+                <button class="rq-btn" type="submit">Save the details</button>
+                <p class="rq-note">What changed is kept in the history, before and after.</p>
+              </form>
+            </details>
+          </section>
+        )}
+
+        {canNote && (
+          <section class="rq-card">
+            <h2>Add a note</h2>
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="note" />
+              <input type="hidden" name="panel" value="note" />
+              <label for="rq-n-text">Your note</label>
+              <textarea id="rq-n-text" name="note" required maxlength={REASON_MAX}>{sentVal('note', 'note')}</textarea>
+              <button class="rq-btn rq-btn-thin" type="submit">Add the note</button>
+              <p class="rq-note">Everybody named on it can read it.</p>
+            </form>
+          </section>
+        )}
+
+        <section class="rq-card">
+          <h2>Linked records</h2>
+          {view.linksFailed && <p class="rq-warn">{view.linksProblem}</p>}
+          {!view.linksFailed && view.links.length === 0 && <p class="rq-empty">None yet.</p>}
+          <ul class="rq-list">
+            {view.links.map((l) => (
+              <li>
+                <strong>{linkLabel(l.kind)}</strong> <span class="rq-ref">{l.linkId}</span>
+                <span class="rq-meta">
+                  {l.status === 'active'
+                    ? 'Linked by ' + (l.linkedByName || 'someone') + (l.linkedOn ? ' on ' + dayWords(l.linkedOn) : '') + '.'
+                    : 'Unlinked by ' + (l.removedByName || 'someone') + (l.removedReason ? ': ' + l.removedReason : '.')}
+                </span>
+                {canUnlink && l.status === 'active' && (
+                  <form method="POST" class="rq-form">
+                    <input type="hidden" name="op" value="unlink" />
+                    <input type="hidden" name="panel" value="unlink" />
+                    <input type="hidden" name="linkRowId" value={l.id} />
+                    <label for={'rq-x-' + l.id}>Why unlink it</label>
+                    <input id={'rq-x-' + l.id} name="reason" required maxlength={REASON_MAX} value={unlinkReason(l.id)} />
+                    <button class="rq-btn rq-btn-thin" type="submit">Unlink</button>
+                  </form>
+                )}
+              </li>
+            ))}
+          </ul>
+          {view.linksLimited && <p class="rq-note">Only the latest {LINK_LIMIT} links are shown.</p>}
+          {canLink && (
+            <form method="POST" class="rq-form">
+              <input type="hidden" name="op" value="link" />
+              <input type="hidden" name="panel" value="link" />
+              <div class="rq-row2">
+                <div>
+                  <label for="rq-l-kind">Kind of record</label>
+                  <select id="rq-l-kind" name="kind" required>
+                    <option value="">Choose one</option>
+                    {LINK_KINDS.map((k) => <option value={k} selected={sentVal('link', 'kind') === k}>{linkLabel(k)}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label for="rq-l-id">Its id</label>
+                  <input id="rq-l-id" name="linkId" required maxlength="64" autocomplete="off" value={sentVal('link', 'linkId')} />
+                </div>
+              </div>
+              <button class="rq-btn rq-btn-thin" type="submit">Link it</button>
+              <p class="rq-note">
+                A hiring requisition, a purchase request, a support ticket or a development plan that holds
+                the same need, so the need is recorded once. A record links to one requirement at a time,
+                and only its kind and its id are shown here.
+              </p>
+            </form>
+          )}
+        </section>
+
+        <section class="rq-card">
+          <h2>History</h2>
+          {view.historyFailed && <p class="rq-warn">{view.historyProblem}</p>}
+          {!view.historyFailed && view.history.length === 0 && <p class="rq-empty">Nothing is recorded yet.</p>}
+          <ol class="rq-hist">
+            {view.history.map((h) => (
+              <li>
+                <span>{historyLine(h)}</span>
+                <span class="rq-meta">{atWords(h.at)}{asWords(h.actedAs) ? ', ' + asWords(h.actedAs) : ''}</span>
+                {h.note && h.action !== 'registry' && <span class="rq-quote rq-pre">{h.note}</span>}
+                {changeList(h).length !== 0 && (
+                  <details>
+                    <summary>What changed</summary>
+                    <ul class="rq-list">
+                      {changeList(h).map((c) => <li><strong>{c.label}</strong>: was <span class="rq-pre">{c.from}</span>; now <span class="rq-pre">{c.to}</span></li>)}
+                    </ul>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ol>
+          {view.historyLimited && <p class="rq-note">Only the latest {HISTORY_LIMIT} entries are shown.</p>}
+        </section>
+      </Fragment>
+    )}
+  </main>
+</EmployeeShell>

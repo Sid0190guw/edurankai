@@ -1,0 +1,366 @@
+---
+// /portal/employee/requirements — THE REQUIREMENT REGISTRY, FOR ONE PERSON (Directive XXIII slice N1:
+// XXIII-16, 17, 19, 20, 21).
+//
+// TWO THINGS:
+//   1. raising a requirement: what kind it is, what it is about, what is wrong now and what would be
+//      right, how urgent it is, and the estimates that help somebody decide;
+//   2. every requirement this person is named on, in the order they owe something: the ones waiting
+//      on them (accountable for, or carrying out), the ones routed to them, the ones they raised, the
+//      ones about them, and the settled ones last.
+//
+// WHO SEES WHAT. A requirement is shown to the people named on it and nobody else. The list is read
+// with that condition in its WHERE clause (readMyRequirements), never filtered afterwards. The form
+// offers what this person may name, read the way the store checks it: themself and the people who
+// report to them directly (the HR desk: everybody with an open record); the teams they are placed in,
+// the positions they hold and the positions in a team they are placed in, and the teams and positions in
+// a department they head (the HR desk: all of them); the projects the
+// projects module lets them see; the departments; the whole organisation. The store checks each again,
+// so a hand-made POST is refused exactly as the form would refuse it. A list that could not be read is
+// said to be missing, never shown short in silence.
+//
+// NOTHING HERE ROUTES ANYTHING. The route is found by the store from the organisation graph when the
+// requirement is raised; this page only says which kinds of authority each category goes to.
+import EmployeeShell from '@/components/workforce/EmployeeShell.astro';
+import RequirementStyles from '@/components/needs/RequirementStyles.astro';
+import { requireEmployee } from '@/lib/auth/workspace-access';
+import { civilToday } from '@/lib/page-safety';
+import { readMyRequirements, readRaiseOptions, raiseRequirement, PAGE, NOT_SET_UP, LIST_LIMIT } from '@/lib/needs/requirement-register';
+import {
+  CATEGORY_DEFS, URGENCIES, urgencyLabel, originLabel, stateLabel, categoryLabel, levelLabel, legLabel, outcomeLabel,
+  isOverdue, isActiveState, dayWords, addDays, refLabel, reviewDaysFor, ENTERPRISE_ID,
+  TITLE_MAX, TEXT_MAX, SHORT_MAX, APPROVALS_MAX, REVIEW_AHEAD_DAYS, DURATION_MAX_DAYS,
+} from '@/lib/needs/requirement-rule';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent(PAGE));
+
+// -------------------------------------------------------------------------------------------------
+// CONSTANTS FIRST. `const` is not hoisted: one declared under the POST handler that reads it throws on
+// that handler's first line.
+// -------------------------------------------------------------------------------------------------
+const RAISE_FIELDS = [
+  'category', 'unit', 'origin', 'title', 'situation', 'desiredOutcome', 'urgency', 'evidence', 'expectedImpact',
+  'recommendedAction', 'alternatives', 'requiredResources', 'requiredApprovals', 'durationDays', 'cost', 'currency', 'reviewOn',
+];
+/** The fields under "More detail": the box opens by itself when one of them was filled in. */
+const OPTIONAL_FIELDS = ['evidence', 'expectedImpact', 'recommendedAction', 'alternatives', 'requiredResources', 'requiredApprovals', 'durationDays', 'cost', 'reviewOn'];
+const ENTERPRISE_VALUE = 'enterprise' + ':' + ENTERPRISE_ID;
+// XXIII-17: individual needs are told from organisational requirements, on the form as in the rule file.
+const ORG_CATEGORIES = CATEGORY_DEFS.filter((c) => !c.individualNeed);
+const PERSON_CATEGORIES = CATEGORY_DEFS.filter((c) => c.individualNeed);
+const today = civilToday();
+const reviewLatest = addDays(today, REVIEW_AHEAD_DAYS);
+
+function routeWords(legs: readonly string[]): string {
+  return 'Goes to: ' + legs.map((l) => legLabel(l)).join(', then ') + '.';
+}
+
+const gate = await requireEmployee(user, PAGE);
+if (!gate.ok && gate.redirect) return Astro.redirect(gate.redirect);
+const ws = gate.ok ? gate.workspace : null;
+
+// -------------------------------------------------------------------------------------------------
+// THE ONE WRITE: raising a requirement. Refused, the page shows why and keeps what was typed.
+// -------------------------------------------------------------------------------------------------
+let sent: { [k: string]: string } = {};
+let error = '';
+// Set by a raise that stood. Read by the `if` below, outside the handler: astro check reports a value
+// read only inside a frontmatter `return` as never read.
+let redirectTo = '';
+if (Astro.request.method === 'POST' && ws) {
+  const fd = await Astro.request.formData();
+  const input: { [k: string]: string } = {};
+  for (const k of RAISE_FIELDS) {
+    const v = fd.get(k);
+    input[k] = typeof v === 'string' ? v : '';
+  }
+  const r = await raiseRequirement({ user, input, today });
+  if (r.ok && r.id) {
+    const words = 'Raised as ' + refLabel(r.refNo) + '. Only the people named on it can see it.'
+      + (r.audited === false ? ' It is saved, but its line in the audit trail could not be written.' : '');
+    redirectTo = PAGE + '/' + r.id + '?msg=' + encodeURIComponent(words);
+  } else {
+    error = r.error || 'The requirement could not be saved.';
+    sent = input;
+  }
+}
+if (redirectTo) return Astro.redirect(redirectTo);
+
+// -------------------------------------------------------------------------------------------------
+// READS
+// -------------------------------------------------------------------------------------------------
+const msg = Astro.url.searchParams.get('msg') || '';
+const val = (k: string): string => (Object.prototype.hasOwnProperty.call(sent, k) ? sent[k] : '');
+// A link may choose what it is about, or the kind, beforehand: ?unit=individual:<id>&category=training.
+const preUnit = val('unit') || String(Astro.url.searchParams.get('unit') || '').trim();
+const preCategory = val('category') || String(Astro.url.searchParams.get('category') || '').trim();
+
+const list = ws ? await readMyRequirements(ws.employeeId, String(user.id)) : null;
+const installed = !!list && list.state !== 'not-installed';
+const opts = ws && installed
+  ? await readRaiseOptions(user, { employeeId: ws.employeeId, fullName: ws.fullName, isIntern: ws.isIntern, scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null })
+  : null;
+const rows = list && list.state === 'ok' ? list.rows : [];
+const limited = list && list.state === 'ok' ? list.limited : false;
+type Row = (typeof rows)[number];
+
+// Each requirement is listed once, under the first heading it belongs to.
+const waiting = rows.filter((r) => isActiveState(r.status) && (r.mine.accountable || r.mine.assigned));
+const routed = rows.filter((r) => isActiveState(r.status) && !r.mine.accountable && !r.mine.assigned && r.mine.routed);
+const raised = rows.filter((r) => isActiveState(r.status) && !r.mine.accountable && !r.mine.assigned && !r.mine.routed && r.mine.raised);
+const about = rows.filter((r) => isActiveState(r.status) && !r.mine.accountable && !r.mine.assigned && !r.mine.routed && !r.mine.raised && r.mine.about);
+const settled = rows.filter((r) => !isActiveState(r.status));
+// Overdue among the ones that wait on this person and the ones routed to them: a requirement past its
+// review date is looked at by whoever decides it, as much as by whoever is accountable for it.
+const overdue = [...waiting, ...routed].filter((r) => isOverdue(r, today)).length;
+const overdueWords = overdue === 0 ? ''
+  : overdue === 1 ? 'One requirement waiting on you or routed to you is past its review date.'
+  : overdue + ' requirements waiting on you or routed to you are past their review date.';
+const sections = [
+  { key: 'waiting', title: 'Waiting on you', rows: waiting, note: 'You are accountable for these, or carrying them out. Each has a day by which somebody looks at it again.' },
+  { key: 'routed', title: 'Routed to you', rows: routed, note: 'Their route names you, so you can decide on them when they come up for review.' },
+  { key: 'raised', title: 'Raised by you', rows: raised, note: '' },
+  { key: 'about', title: 'About you', rows: about, note: 'Somebody raised these about you. You can read them and add a note.' },
+  { key: 'settled', title: 'Settled', rows: settled, note: 'Rejected or closed. Each kept with its reason or its outcome.' },
+].filter((s) => s.rows.length > 0);
+
+const hasOptional = OPTIONAL_FIELDS.some((k) => val(k) !== '');
+const formOpen = !!error || !!preUnit || !!preCategory || (list !== null && list.state === 'ok' && rows.length === 0);
+
+function unitWords(r: Row): string {
+  if (r.level === 'enterprise') return 'The whole organisation';
+  return r.unitName || levelLabel(r.level);
+}
+function chipClass(r: Row): string {
+  if (isOverdue(r, today) || r.status === 'rejected') return 'rq-chip rq-chip-no';
+  if (r.status === 'approved' || r.status === 'fulfilled') return 'rq-chip rq-chip-ok';
+  if (r.status === 'deferred') return 'rq-chip rq-chip-halt';
+  if (r.status === 'closed') return 'rq-chip';
+  return 'rq-chip rq-chip-wait';
+}
+function chipWords(r: Row): string {
+  return isOverdue(r, today) ? 'Review overdue' : stateLabel(r.status);
+}
+function whenWords(r: Row): string {
+  if (r.status === 'closed') return 'Closed: ' + outcomeLabel(r.outcomeKind || '').toLowerCase() + '.';
+  if (r.status === 'rejected') return 'Rejected. It waits to be closed or reopened.';
+  if (!r.nextReviewOn) return 'No review date.';
+  return (isOverdue(r, today) ? 'Was due for review on ' : 'Next review ') + dayWords(r.nextReviewOn) + '.';
+}
+/** How this person is named on it, as a sentence: "You are accountable, you raised it." */
+function sayWho(r: Row): string {
+  const out: string[] = [];
+  if (r.mine.accountable) out.push('you are accountable');
+  if (r.mine.assigned) out.push('you are carrying it out');
+  if (r.mine.routed && !r.mine.accountable) out.push('its route names you');
+  if (r.mine.raised) out.push('you raised it');
+  if (r.mine.about) out.push('it is about you');
+  if (!out.length) return '';
+  const line = out.join(', ');
+  return ' ' + line.charAt(0).toUpperCase() + line.slice(1) + '.';
+}
+/** The refusal as the store wrote it, saying once that nothing was saved. */
+function refusalWords(e: string): string {
+  return /nothing was (saved|recorded|changed|linked)/i.test(e) ? e : e + ' Nothing was saved.';
+}
+---
+<EmployeeShell title="Requirements" documentTitle="Requirements" person={ws ? ws.fullName : ''} width={680} bottomPad={48} bare>
+  <RequirementStyles />
+  <main class="wrap">
+    {msg && <p class="rq-flash" role="status">{msg}</p>}
+    {error && <p class="rq-error" role="alert">{refusalWords(error)}</p>}
+
+    {!gate.ok && (
+      <section class="rq-card">
+        <h2>{gate.title || 'Not available'}</h2>
+        <p class="rq-empty">{gate.reason || 'Your employee record is not available.'}</p>
+      </section>
+    )}
+
+    {ws && list && list.state === 'not-installed' && (
+      <div class="rq-warn"><strong>Not set up yet.</strong> {NOT_SET_UP}</div>
+    )}
+    {ws && list && list.state === 'failed' && (
+      <div class="rq-warn">
+        Your requirements could not be read just now, so none are listed here. That does not mean there are
+        none. Try again in a moment.
+      </div>
+    )}
+
+    {ws && opts && (
+      <section class="rq-card" id="raise">
+        <details class="rq-top" open={formOpen}>
+          <summary>Raise a requirement</summary>
+          <p class="rq-note">
+            A requirement is a need of the organisation or of somebody in it: more people, a skill, a
+            resource, money, a safeguard. Only the people named on it can see it: you, the person it is
+            about, the person accountable for it, whoever carries it out, and the people its route names.
+          </p>
+          {opts.unread.map((u) => <p class="rq-warn">{u}</p>)}
+          <form method="POST" class="rq-form">
+            <label for="rq-category">What kind of requirement</label>
+            <select id="rq-category" name="category" required>
+              <option value="">Choose one</option>
+              <optgroup label="Organisational requirements">
+                {ORG_CATEGORIES.map((c) => <option value={c.key} selected={preCategory === c.key}>{c.label}</option>)}
+              </optgroup>
+              <optgroup label="Individual needs">
+                {PERSON_CATEGORIES.map((c) => <option value={c.key} selected={preCategory === c.key}>{c.label}</option>)}
+              </optgroup>
+            </select>
+            <details>
+              <summary>What each kind means, and who it goes to</summary>
+              <p class="rq-note">
+                <strong>Organisational requirements</strong> are about what the organisation needs to do
+                its work: people, positions, resources, money, systems, ways of working and safeguards.
+              </p>
+              <ul class="rq-list">
+                {ORG_CATEGORIES.map((c) => <li><strong>{c.label}.</strong> {c.hint} {routeWords(c.legs)}</li>)}
+              </ul>
+              <p class="rq-note">
+                <strong>Individual needs</strong> are about a person's own growth and support: a skill,
+                training, a mentor, recognition, or help with a professional difficulty.
+              </p>
+              <ul class="rq-list">
+                {PERSON_CATEGORIES.map((c) => <li><strong>{c.label}.</strong> {c.hint} {routeWords(c.legs)}</li>)}
+              </ul>
+              <p class="rq-note">
+                The unit authority is whoever answers for what it is about: a person's reporting manager,
+                the head of the department a team or a position sits in, or a project's manager. The
+                people are found from the organisation chart when you raise it, never from a job title.
+              </p>
+            </details>
+
+            <label for="rq-unit">What it is about</label>
+            <select id="rq-unit" name="unit" required>
+              <option value="">Choose one</option>
+              <optgroup label={opts.hrDesk ? 'People' : 'You and the people who report to you directly'}>
+                {opts.people.map((p) => (
+                  <option value={'individual:' + p.id} selected={preUnit === 'individual:' + p.id}>{p.name}{p.detail ? ', ' + p.detail : ''}</option>
+                ))}
+              </optgroup>
+              {opts.positions.length > 0 && (
+                <optgroup label="Positions">
+                  {opts.positions.map((p) => <option value={'position:' + p.id} selected={preUnit === 'position:' + p.id}>{p.name}</option>)}
+                </optgroup>
+              )}
+              {opts.teams.length > 0 && (
+                <optgroup label="Teams">
+                  {opts.teams.map((t) => <option value={'team:' + t.id} selected={preUnit === 'team:' + t.id}>{t.name}</option>)}
+                </optgroup>
+              )}
+              {opts.projects.length > 0 && (
+                <optgroup label="Projects">
+                  {opts.projects.map((p) => <option value={'project:' + p.id} selected={preUnit === 'project:' + p.id}>{p.name}{p.detail ? ' (' + p.detail + ')' : ''}</option>)}
+                </optgroup>
+              )}
+              {opts.departments.length > 0 && (
+                <optgroup label="Departments">
+                  {opts.departments.map((d) => <option value={'department:' + d.id} selected={preUnit === 'department:' + d.id}>{d.name}</option>)}
+                </optgroup>
+              )}
+              <optgroup label="Everyone">
+                <option value={ENTERPRISE_VALUE} selected={preUnit === ENTERPRISE_VALUE}>The whole organisation</option>
+              </optgroup>
+            </select>
+            <p class="rq-note">
+              {opts.hrDesk
+                ? 'As the HR desk, you can raise one about anybody with an open record, and about any team or position.'
+                : 'About a person: yourself, or someone who reports to you directly. Teams and positions: the ones you are placed in, and the ones in a department you head. Projects: the ones you can see on the projects page.'}
+              {' '}Domains, subdomains, businesses and legal entities are not units of the organisation
+              yet; they are added once the owner names them.
+            </p>
+
+            <label for="rq-origin">You are raising it as</label>
+            <select id="rq-origin" name="origin">
+              {opts.origins.map((o) => <option value={o} selected={val('origin') === o}>{originLabel(o) + (o === 'reporting_lead' ? ' (about one person who reports to you directly)' : '')}</option>)}
+            </select>
+
+            <label for="rq-title">Title</label>
+            <input id="rq-title" name="title" required maxlength={TITLE_MAX} value={val('title')} placeholder="In a few words" />
+
+            <label for="rq-situation">What the situation is now</label>
+            <textarea id="rq-situation" name="situation" required maxlength={TEXT_MAX}>{val('situation')}</textarea>
+
+            <label for="rq-desired">What would be right instead</label>
+            <textarea id="rq-desired" name="desiredOutcome" required maxlength={TEXT_MAX}>{val('desiredOutcome')}</textarea>
+
+            <label for="rq-urgency">How urgent</label>
+            <select id="rq-urgency" name="urgency" required>
+              <option value="">Choose one</option>
+              {URGENCIES.map((u) => <option value={u} selected={val('urgency') === u}>{urgencyLabel(u)}: first review in {reviewDaysFor(u)} days</option>)}
+            </select>
+
+            <details open={hasOptional}>
+              <summary>More detail, if you have it</summary>
+              <label for="rq-evidence">Evidence</label>
+              <textarea id="rq-evidence" name="evidence" maxlength={TEXT_MAX} placeholder="What shows it: figures, incidents, a link to a shared document">{val('evidence')}</textarea>
+              <label for="rq-impact">Expected impact</label>
+              <textarea id="rq-impact" name="expectedImpact" maxlength={SHORT_MAX}>{val('expectedImpact')}</textarea>
+              <label for="rq-action">Recommended action</label>
+              <textarea id="rq-action" name="recommendedAction" maxlength={SHORT_MAX}>{val('recommendedAction')}</textarea>
+              <label for="rq-alternatives">Alternatives considered</label>
+              <textarea id="rq-alternatives" name="alternatives" maxlength={SHORT_MAX}>{val('alternatives')}</textarea>
+              <label for="rq-resources">Resources it needs</label>
+              <textarea id="rq-resources" name="requiredResources" maxlength={SHORT_MAX}>{val('requiredResources')}</textarea>
+              <label for="rq-approvals">Approvals it needs</label>
+              <input id="rq-approvals" name="requiredApprovals" maxlength={APPROVALS_MAX} value={val('requiredApprovals')} />
+              <div class="rq-row2">
+                <div>
+                  <label for="rq-duration">Estimated duration, in days</label>
+                  <input id="rq-duration" name="durationDays" type="number" min="1" max={DURATION_MAX_DAYS} step="1" inputmode="numeric" value={val('durationDays')} />
+                </div>
+                <div>
+                  <label for="rq-review">First review on</label>
+                  <input id="rq-review" name="reviewOn" type="date" min={today} max={reviewLatest} value={val('reviewOn')} />
+                </div>
+              </div>
+              <div class="rq-row2">
+                <div>
+                  <label for="rq-cost">Estimated cost</label>
+                  <input id="rq-cost" name="cost" inputmode="decimal" value={val('cost')} placeholder="0.00" />
+                </div>
+                <div>
+                  <label for="rq-currency">Currency</label>
+                  <input id="rq-currency" name="currency" maxlength="3" autocapitalize="characters" value={val('currency') || 'INR'} />
+                </div>
+              </div>
+              <p class="rq-note">With no date, the first review is set by how urgent it is.</p>
+            </details>
+
+            <button class="rq-btn" type="submit">Raise it</button>
+          </form>
+        </details>
+      </section>
+    )}
+
+    {ws && list && list.state === 'ok' && rows.length === 0 && (
+      <section class="rq-card">
+        <h2>Your requirements</h2>
+        <p class="rq-empty">You are not named on any requirement yet. Those you raise, and those routed to you, appear here.</p>
+      </section>
+    )}
+
+    {overdueWords && <div class="rq-warn">{overdueWords}</div>}
+
+    {sections.map((s) => (
+      <section class="rq-card" id={'rq-' + s.key}>
+        <h2>{s.title} · {s.rows.length}</h2>
+        {s.note && <p class="rq-note" style="margin:0 0 4px;">{s.note}</p>}
+        {s.rows.map((r) => (
+          <a class="rq-item" href={PAGE + '/' + r.id}>
+            <span class="rq-item-top">
+              <span class="rq-item-title">{r.title}</span>
+              <span class={chipClass(r)}>{chipWords(r)}</span>
+            </span>
+            <span class="rq-meta">{r.ref} · {categoryLabel(r.category)} · {unitWords(r)} · {urgencyLabel(r.urgency)}</span>
+            <span class="rq-meta">{whenWords(r)}{sayWho(r)}</span>
+          </a>
+        ))}
+      </section>
+    ))}
+
+    {limited && <p class="rq-note">Only the first {LIST_LIMIT} are listed.</p>}
+  </main>
+</EmployeeShell>

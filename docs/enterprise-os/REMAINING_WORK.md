@@ -77,10 +77,10 @@ In the order it will be done. Each item names what proves it finished.
    integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. The
    decision registry's spine (B1, AD-6) is done (#92) and switched off. B2, which records the six
    decisions the AI boundary reserves for a person in it, is done (#93); nothing calls those guards yet.
-   XXIII's HR partner register (J1) is built in this pull request and needs Create module tables. Next N1,
-   then the three lists in their own orders. Items 2 to 4 and 6 above fall inside them
-   and are taken where the plan puts them. Each slice's owner decisions are listed at the end of its
-   part of the plan.
+   XXIII's HR partner register (J1) is done (#94), and the requirement registry (N1) is built in this pull
+   request; both need Create module tables. Next the three lists in their own orders. Items 2 to 4 and 6
+   above fall inside them and are taken where the plan puts them. Each slice's owner decisions are listed
+   at the end of its part of the plan.
 
 ## Waiting on the owner
 
@@ -122,6 +122,30 @@ In the order it will be done. Each item names what proves it finished.
   `hr_partner_assignments`, and three indexes; no existing table changes. To check it afterwards, counts
   only: `SELECT status, COUNT(*) FROM hr_partner_assignments GROUP BY status;` The undo is
   `db/hr-partner-register-rollback.sql`, which does nothing until its `confirm` line is changed.
+- For the requirement registry (N1): pressing **Create module tables** (the `requirement-registry` module), or
+  pasting `db/requirement-registry.sql` into the Supabase SQL editor. It creates three empty tables,
+  `org_requirements`, `org_requirement_events` and `org_requirement_links`, and their indexes, then switches row
+  security on for those three and takes every privilege on them away from the `anon` and `authenticated` roles;
+  no existing table changes. Either way it is all or nothing: if a table is missing when the last statement runs,
+  it stops with a sentence naming it and nothing is kept. To check it afterwards, counts only:
+  `SELECT status, COUNT(*) FROM org_requirements GROUP BY status;`
+  The undo is `db/requirement-registry-rollback.sql`, which does nothing until its `confirm` line is changed.
+- Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
+  9). Nothing in the application records an approval owner, so each is one line pasted into the Supabase SQL
+  editor:
+  `INSERT INTO org_relationships (type, subject_employee_id, scope_type, scope_id, note) SELECT 'approval_owner',
+  e.id, 'approval_domain', 'requirements.learning', 'Answers for learning requirements' FROM hr_employees e WHERE
+  e.id = 'PASTE-THE-EMPLOYEE-ID'::uuid AND e.is_active = TRUE;` The id is the last part of the person's record
+  address on the HR desk (`/portal/hr/people/<id>`). Change `requirements.learning` to `requirements.recognition`,
+  `requirements.security`, `requirements.compliance` or `requirements.executive` for the others. To see who is
+  recorded, names only: `SELECT r.scope_id, e.full_name FROM org_relationships r JOIN hr_employees e ON e.id =
+  r.subject_employee_id WHERE r.type = 'approval_owner' AND r.scope_id LIKE 'requirements.%' AND r.status =
+  'active' AND r.effective_to IS NULL ORDER BY 1;` A requirement raised before an owner is recorded keeps its
+  route until somebody on it presses Find the route again. Only the people a route names decide a requirement,
+  so one of these kinds whose route names nobody else waits, and its page says so, until its owner is recorded.
+- What the organisation's domains and subdomains are (XXIII owner decision 10), with its businesses and legal
+  entities (XXI owner decision 10).
+- Confirming AD-8 (a requirement is seen only by the people named on it).
 - Confirming AD-7 (an HR partner assignment is information, not access) and XXIII owner decision 1
   (whether it ever routes a person's HR tickets and onboarding steps to their partner).
 - Confirming AD-6 (the registry is built on `hgov_decision_log`). B1 and B2 are built on it and change
@@ -302,6 +326,56 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the requirement registry (N1). None of them affects anything live until the owner creates its tables.
+
+- Nobody is told when a requirement is routed to them, assigned to them or comes due for review: they see it on
+  `/portal/employee/requirements`, where the ones past their review date are counted first.
+- A requirement whose route found nobody is seen only by the person who raised it and the person it is about,
+  until the owners are recorded and somebody on it presses Find the route again. The founder's view of every
+  requirement is N5.
+- When the person accountable can no longer act, anybody named on it can find the route again, and the people
+  its route names can hand it on; if the graph still names nobody, it stays with the person accountable until
+  somebody is recorded, and nobody else sees it until N5.
+- Only the people its route named decide a requirement. One whose route names nobody but its raiser or the
+  person it is about cannot be approved by anybody until the people it goes to are recorded and its route is
+  found again; its page says so. Handing it to somebody does not give them the decision. Until owner decision 9,
+  that is every learning, recognition, security, compliance or executive requirement with no other authority on
+  its route.
+- A requirement about the person who raised it, whose route found nobody else, has them accountable, and
+  nobody can decide it (nobody decides one about themself) until its route is found again and names somebody.
+- Once a requirement is approved, its details are not changed: a change goes back through a deferral or a
+  reopening to the people who decide it. A typing slip found after the approval is corrected in a note.
+- Among people, the raise form offers the raiser and the people who report to them directly (the HR desk:
+  everybody). The store also accepts anybody else the graph makes them responsible for (a direct responsibility
+  edge, further down their line, in a department they head, or one hop of a delegation), but the form does not
+  list them: such a requirement is raised about their team or department, or by their own reporting lead.
+- The route is found when the requirement is raised and when somebody finds it again; a change in the
+  organisation graph does not move it by itself.
+- A decision is sent to the decision registry as taken by the person themself, not through a workflow
+  instance, because a requirement is routed to people; the registry's routed form needs an instance id.
+- The sentence shown after a change travels in the page address (`?msg=`), as on 21 other portal pages (the
+  ones that read `searchParams.get('msg')`; 70 pages across the site), so a link can make the page show a
+  sentence it did not write. It changes nothing saved, and the page shows it as text, never as markup.
+- Linking checks that the record exists, not that the person linking it may open it or that it holds the same
+  need. A record holds one requirement at a time, so a record linked to the wrong one cannot be linked to the
+  right one until the person accountable for the first unlinks it. The requirement holding it is named by its
+  number only to somebody named on that one too.
+- The list finds the requirements routed to a person by a JSON match on each row's route, with no index on it.
+  Past some thousands of requirements that wants an index on the route, or a table of route rows.
+- The raise form and the people lists match the departments a person heads with a cast on the column
+  (`department_id::text IN (...)`), which keeps an index on a column that is not text from being used. The
+  teams, positions and projects tables are small, so it costs nothing now; on a large one the cast moves to
+  the values.
+- A linked record is shown by its kind and id only, because the people named may not be allowed to read it, and
+  its own page does not show the requirement yet. Messages, meetings, forms and tasks cannot be linked.
+- Domains, subdomains, businesses and legal entities cannot be named (XXIII owner decision 10).
+- Professional difficulty goes to the HR desk's owner, not to the person's HR partner or a confidential channel
+  (XXIII owner decisions 1 and 2).
+- The estimates are what the raiser typed; no budget or headcount is checked against them.
+- Decisions are not in the decision registry until B3 switches it on; each requirement's history says so.
+- The page shows the latest 200 history rows and 100 links, and the list 500 requirements, and each says when
+  there are more.
 
 From the HR partner register (J1). None of them affects anything live until the owner creates its table.
 

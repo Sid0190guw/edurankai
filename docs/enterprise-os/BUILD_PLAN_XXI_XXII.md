@@ -477,7 +477,7 @@ dependencies. Where a slice needs another directive's slice, it says so.
      HR referral (`requestHrSupport()`) is routed by its requester, so it is routed to the person's partner instead of
      the manager's.
    - Until then the register is information only and changes nothing a person can open.
-   - **Built (this pull request).** Where it differs from the lines above:
+   - **Built (#94).** Where it differs from the lines above:
      - The scopes are a department, a team or one person. A team resolves from `org_teams` and the person's open
        primary posting in `org_employee_assignments`, up through its parent teams (at most eight); the department is
        the record's own, or the nearest team's when the record has none. Each role is looked for on its own, so a team
@@ -602,6 +602,110 @@ dependencies. Where a slice needs another directive's slice, it says so.
       - Workforce requirements need a route of their own. Requisitions use fixed stages recorded outside the workflow
         engine, and the `recruitment` domain carries only referral rewards.
     - Every decision is recorded into the decision registry.
+    - **Built (this pull request).** Where it differs from the lines above:
+      - Three tables (`src/lib/needs/requirement-schema.ts`): `org_requirements`; `org_requirement_events`, one
+        numbered row per change with who made it, in which capacity, what changed and why, never updated or
+        deleted; and `org_requirement_links`. The rules are pure (`src/lib/needs/requirement-rule.ts`), the route is
+        `src/lib/needs/requirement-route.ts`, and the reads and writes are `src/lib/needs/requirement-register.ts`.
+      - The 22 categories of XXIII-16, each with the kinds of authority it goes to, in order, and whether it is an
+        individual need (a person's development) or an organisational requirement; the raise form groups them so.
+      - The ten levels of XXIII-17 are named and six can be used: one person, a position, a team, a project, a
+        department and the whole organisation, each checked against its own record when it is raised.
+        Domains, subdomains, businesses and legal entities are refused with a sentence that says why: nothing in
+        the repository says what they are, and a unit that is only a word cannot be routed or counted. N5, whose
+        view needs them, adds domains and subdomains once owner decision 10 names them.
+      - What a person can raise one about is what they can already see: any department; a team they are placed
+        in, a position they hold or one in a team they are placed in, or a team or a position in a department they
+        head, as `/portal/organization` shows them; a project the projects module lets them open; themself, and
+        among other people the form offers the ones who report to them directly. The store also accepts anybody
+        else the organisation graph makes them responsible for (`isResponsibleFor()`: a direct responsibility
+        edge, that is a functional manager, project manager, team lead, reviewer or executive sponsor; anywhere
+        further down their line; in a department they head; or through one hop of a delegation in force), so the
+        form offers a part of what the store accepts, never more. The HR desk can raise one about anybody with an
+        open record and any team or position. Who reports to them and which departments they head are two reads,
+        each said to be missing on its own when it fails, and a way of raising it that one of them decides is then
+        refused as not checked, never as not held.
+      - Origins: an employee, HR (the HR desk), the reporting lead (about one person who reports to them
+        directly), a manager (somebody with reports) and a senior authority (a department head), each offered only
+        to somebody who holds it. A recommendation engine is reserved for N2's detectors.
+      - The fourteen states and the moves between them. Nothing goes back to detected or proposed and nothing is
+        deleted, so a requirement leaves the active list only rejected with its reason or closed with its outcome.
+        The work starts only from approved: a reopened requirement is reviewed again or closed, so a rejection is
+        never overridden, nor an approval skipped, by reopening it.
+        Every active requirement has a person accountable and a next review date, by urgency when none is given
+        (3, 7, 14 or 30 days), and the table refuses a row without them or a closed row without its outcome.
+        Closing as fulfilled needs an outcome review first. Approving, rejecting, deferring and reopening need a
+        reason; deferring needs the day to look again.
+      - Routing, from the organisation graph when it is raised: the unit's authority (a person's reporting
+        manager; the department head for a department, a team or a position; a project's manager), the senior
+        authority above it or the owner of `requirements.executive`, the HR, IT and finance desks exactly as a
+        support ticket of that kind is routed (`resolveDeskRoute()`), the owner of the `procurement` domain, and the
+        owners of `requirements.learning`, `requirements.recognition`, `requirements.security` and
+        `requirements.compliance`. A kind with nobody behind it stays on the route with the reason. The first person
+        on the route who can be made accountable is: an open record with a switched-on sign-in, not an internship
+        and not the person it is about. Anybody earlier on the route is passed over, and the requirement says so.
+        When nobody on it can be, the raiser is accountable, with the reason, and nobody can decide it until the
+        people it goes to are recorded and its route is found again; an intern's raise is then refused. A
+        requirement whose route names nobody but its raiser or the person it is about says so on its page: it waits
+        until the people it goes to are recorded. Until owner decision 9 records the five `requirements.*` owners,
+        that is every learning, recognition, security, compliance or executive requirement with no other authority
+        on its route. Every read of the graph runs inside `graphReadsChecked()` (added to `src/lib/org-graph.ts`; nothing
+        changes for its other callers), so a read that failed is not stored as "nobody is recorded": nothing is
+        saved, and the person is told to try again. Finding the route again reads the department the unit sits in
+        now. A requirement is routed to people, not through workflow instances: the people named decide, in its
+        history and the decision registry. A purchase or a hire that carries one out goes through its own chain
+        and is linked to it.
+      - Links: a hiring requisition, a purchase request, a support ticket (an asset request is a support ticket of
+        that category) or a development plan, by kind and id. A record holds one requirement at a time, kept by a
+        partial unique index; unlinking keeps the row, marked removed, with its reason.
+      - Who sees it: the people named on it, and nobody else (AD-8). The condition is in the query of every read
+        of a requirement's row: the list, its page, and the read before a write and the locked read inside one
+        (`namedOnSql()`). Its row is never read for anybody else, who is told what they would be told if it did not
+        exist, before its version or its state is compared, and nothing about anybody on it is looked up for them.
+        A record linked to another requirement is named to them by its number only when they are named on that
+        one too, and nothing else of it is read.
+      - Who decides it: only the people its route named approve, reject or defer it. Holding it is not enough: the
+        person accountable can hand it to anybody they can see, so a decision by whoever holds it would let them
+        choose who approves it. The person accountable makes every other move, alone moves its next review by
+        itself (any move can set the next review with it) and unlinks a record; the people on its route link
+        records and find the route again; the person carrying it out starts it, reports progress and fulfils it;
+        the person who raised it can withdraw it until it is under review and change it while it is proposed, and
+        never approves their own. Its details change only before it is approved: after that what was approved
+        stands, and a change goes back to the people who decide it through a deferral or a reopening. Nobody
+        decides a requirement about themself, and an internship decides none. Each refusal says who does take
+        that step.
+      - It can be handed on in any state, by the person accountable, or by the people on its route when the person
+        accountable can no longer act; anybody named on it can find the route again once the person accountable can
+        no longer act. Whether they can still act is read fresh, and a read that fails refuses a takeover or a
+        reroute that depends on it, never allows one on a guess. Every write runs the employee gate and these
+        checks itself, against the row read again under a lock and held to the version the checks were made on.
+      - Who it can be handed or assigned to: the people this person can already see in the organisation graph
+        (themself, their reporting line up, everybody under them, the departments they head) and the people named
+        on it; the HR desk, anybody. Only an open record with a switched-on sign-in. For a handover the list leaves
+        out internships, read for the whole list the way the handover reads one person, and counts, naming nobody,
+        the people whose internship could not be checked; never the person it is about. The list and the check are
+        one SQL condition, so they cannot disagree. When part of it could not be read (whether they hold the HR
+        desk, their reporting line, or whether the organisation chart holds anybody), the list says so and a write
+        is refused as unknown, never as not allowed. Anybody the list leaves out is refused with one sentence,
+        whatever the reason, so the answer does not tell whether they have left, cannot sign in or are on an
+        internship.
+      - The tables are private to the application: the last statement of their schema switches row security on
+        and takes every privilege on them, and on the sequence that numbers the requirements, away from the two API
+        roles (`anon`, `authenticated`) where they exist, as `db/december-2026-missing-tables.sql` does for its
+        tables. Row security is not forced, so the site,
+        which connects as the tables' owner, reads and writes them as before. The setup button sends a module
+        with such a block as one all-or-nothing batch.
+      - The decision registry: each approval, rejection and deferral is recorded after it is saved, as a proposal
+        and how it was settled under one correlation id, and the registry's answer is kept in the history, without
+        a database reason, which goes to the server log only. The registry is switched off until B3, so each
+        history says it was not recorded there, and why.
+      - No switch: the tables are the gate. Until the owner presses **Create module tables** (the
+        `requirement-registry` module) or pastes `db/requirement-registry.sql`, the pages say the registry is not
+        set up. Shown at `/portal/employee/requirements` and `/portal/employee/requirements/[id]`, and in the
+        employee drawer.
+      - Not built: notifications; the outcome link on requisitions (`opened_role_id`), which XXI slices 2 and 4
+        write; the founder's view of every requirement (N5). The owners of the five `requirements.*` domains are
+        owner decision 9.
 12. **N2. Signals and priority (XXIII-18, 49, 50).** After J2, because most of the `hr_events` types it reads are not
     written yet.
     - Explainable detectors on `hr_events`, `contractsDueForRenewal()`, the vacancy register and the existing signal
@@ -633,6 +737,8 @@ dependencies. Where a slice needs another directive's slice, it says so.
       disagree.
     - Adds the choice of view the section asks for (enterprise, business, department, domain, subdomain, team), over the
       units N1 records.
+    - Adds domains and subdomains as units of the organisation once owner decision 10 names them, so that the view
+      has them and a requirement can name one; N1 refuses them until then.
     - Executive recommendations cover expansion, leadership positions, redistribution, HR capacity, training,
       recognition, resources, restructuring, succession, process, employee experience and financial sustainability.
     - Each carries its evidence, alternatives, expected benefit, estimated cost, risks and uncertainty, is kept as an
@@ -762,3 +868,12 @@ dependencies. Where a slice needs another directive's slice, it says so.
 8. **Settlement handoff.** Whether a settlement handoff keeps waiting on asset clearance (`finaliseSettlement()` holds it
    today), against XXIII's rule that nothing is held back as leverage. Also which of the two handoff paths remains: the
    settlement page and the separation console's 'Record handoff' check different things.
+9. **Requirement routes.** Who answers for learning, recognition, security, compliance and executive requirements:
+   one approval-owner edge each in the organisation graph, scoped `requirements.learning`, `requirements.recognition`,
+   `requirements.security`, `requirements.compliance` and `requirements.executive`, as each desk's owner is recorded.
+   Until one is, that kind of authority says nobody is recorded for it, and the requirement is accountable to the
+   first person its route did find. Whoever is named sees the requirements routed to them, and nothing else. The SQL
+   is in REMAINING_WORK.md ("Waiting on the owner").
+10. **Domains and subdomains.** What the organisation's domains and subdomains are, with the businesses and legal
+    entities of XXI owner decision 10. Until they are named, a requirement cannot be about one (N1), an HR partner
+    cannot be assigned to one (J1), and N5 has no domain view.

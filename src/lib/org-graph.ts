@@ -79,6 +79,7 @@ async function database(): Promise<any> {
   return _db;
 }
 import { sql } from 'drizzle-orm';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ensureOrgGraphSchema } from './org-graph-schema';
 
 // -------------------------------------------------------------------------------------------------
@@ -91,9 +92,45 @@ import { ensureOrgGraphSchema } from './org-graph-schema';
 /** postgres-js resolves to a PLAIN ARRAY, never `{ rows }`. `r.rows[0]` is always a bug here. */
 const rows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows || []));
 
+/**
+ * The reads that failed inside one graphReadsChecked() call, by the name of the function that failed.
+ * AsyncLocalStorage, as src/lib/db-scope.ts's scope is: one warm instance serves concurrent requests,
+ * and one request's failure must never be counted against another's. See graphReadsChecked().
+ */
+const failedReads = new AsyncLocalStorage<string[]>();
+
+/**
+ * A table that is not there (42P01): the graph is not set up on this database, which is a state a
+ * deployment may be in (ensureOrgGraphSchema does nothing in production), not a read that failed. Its
+ * readers answer none, which is then true, and graphReadsChecked() does not count it as a failure:
+ * otherwise a caller would say "could not be read just now, try again" for good.
+ */
+const notSetUp = (e: any): boolean => String(e?.cause?.code || e?.code || '') === '42P01';
+
 /** The real Postgres reason lives on `e.cause`; `e.message` is just the SQL that failed. */
-const logFail = (tag: string, e: any) =>
+const logFail = (tag: string, e: any) => {
+  if (!notSetUp(e)) failedReads.getStore()?.push(tag);
   console.error('[org-graph] ' + tag, e?.cause?.message || e?.message);
+};
+
+/**
+ * RUN SOME GRAPH READS AND LEARN WHETHER ANY OF THEM FAILED.
+ *
+ * Every function in this file still fails closed, inside this call and outside it: a failure is
+ * answered null, false or [], exactly as the header says. That is the right answer to a question
+ * about access, and the wrong one for a caller that WRITES the answer down. The requirement registry
+ * stores the route it found on each requirement; a dropped connection stored as "no reporting manager
+ * is recorded for them" would be a false fact kept for good, and would send the requirement to the
+ * wrong person. Such a caller runs its reads in here and, when `failed` is not empty, says the graph
+ * could not be read instead of saying nobody was found.
+ *
+ * Nothing changes for any other caller: without this scope, logFail() records nothing.
+ */
+export async function graphReadsChecked<T>(fn: () => Promise<T>): Promise<{ value: T; failed: string[] }> {
+  const failed: string[] = [];
+  const value = await failedReads.run(failed, fn);
+  return { value, failed };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -368,27 +405,33 @@ function mapEdge(row: any): OrgEdge {
 //
 // The same shape src/lib/ensure-once.ts uses and for the same stated reason: "concurrent callers on
 // a cold process share a single DDL run instead of each firing their own".
-let _initInFlight: Promise<boolean> | null = null;
+//
+// A FAILURE IS NOTED FOR EVERY CALLER THAT SHARED THE READ. The read runs once, in the first caller's
+// context; a caller that joined it would otherwise never learn, inside its own graphReadsChecked()
+// scope, that the false it received was a failure and not an empty graph.
+let _initInFlight: Promise<{ ok: boolean; failed: boolean }> | null = null;
 
 export async function isInitialized(): Promise<boolean> {
-  if (_initInFlight) return _initInFlight;
-  _initInFlight = (async () => {
+  const mine = _initInFlight || (_initInFlight = (async () => {
     try {
       await ensureOrgGraphSchema();
       const r = await (await database()).execute(
         sql`SELECT 1 AS ok FROM org_relationships WHERE status = 'active' LIMIT 1`,
       );
-      return rows(r).length > 0;
+      return { ok: rows(r).length > 0, failed: false };
     } catch (e: any) {
-      logFail('isInitialized', e);
-      return false;
+      console.error('[org-graph] isInitialized', e?.cause?.message || e?.message);
+      // No table is a graph that is not set up, not a failed read: see notSetUp().
+      return { ok: false, failed: !notSetUp(e) };
     }
-  })();
+  })());
   try {
-    return await _initInFlight;
+    const answer = await mine;
+    if (answer.failed) failedReads.getStore()?.push('isInitialized');
+    return answer.ok;
   } finally {
     // Cleared whichever way it settled, so nothing is remembered past the moment it was true.
-    _initInFlight = null;
+    if (_initInFlight === mine) _initInFlight = null;
   }
 }
 

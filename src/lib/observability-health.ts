@@ -494,6 +494,10 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Organization Graph (reporting lines)', table: 'org_relationships', owner: 'src/lib/org-graph-schema.ts' },
   // Absent, /portal/hr/partners cannot name anybody and the portal shows no HR partner card.
   { module: 'HR partner register', table: 'hr_partner_assignments', owner: 'src/lib/hr/partner-schema.ts' },
+  // Absent, /portal/employee/requirements cannot record or show any requirement.
+  { module: 'Requirement registry', table: 'org_requirements', owner: 'src/lib/needs/requirement-schema.ts' },
+  { module: 'Requirement history', table: 'org_requirement_events', owner: 'src/lib/needs/requirement-schema.ts' },
+  { module: 'Requirement links', table: 'org_requirement_links', owner: 'src/lib/needs/requirement-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed
