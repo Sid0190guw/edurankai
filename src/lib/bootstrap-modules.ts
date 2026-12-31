@@ -333,6 +333,11 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   { name: 'eims-schedule', run: async () => (await import('@/lib/eims-schedule')).ensureScheduleSchema() },
   { name: 'eims-workload', run: async () => (await import('@/lib/eims-workload')).ensureWorkloadSchema() },
   { name: 'employee-tasks', run: async () => (await import('@/lib/employee-tasks')).ensureTaskSchema() },
+  // THE TIME ALLOWED FOR A TASK (the owner, 2026-12-30; directive I.4): four columns on employee_tasks and
+  // employee_task_duration_changes, the record of every setting. After employee-tasks on purpose, because
+  // it alters that table. Until it runs the board creates tasks as before and says the time allowed is not
+  // switched on yet. Also db/task-durations.sql for a hand run, and db/task-durations-rollback.sql.
+  { name: 'task-durations', run: async () => (await import('@/lib/task-duration-schema')).ensureTaskTimeSchema() },
   { name: 'expenses', run: async () => (await import('@/lib/expenses')).ensureExpenseSchema() },
   { name: 'fee-waiver', run: async () => (await import('@/lib/fee-waiver')).ensureFeeWaiverSchema() },
   { name: 'fee-waiver-coupons', run: async () => (await import('@/lib/fee-waiver-coupons')).ensureCouponSchema() },

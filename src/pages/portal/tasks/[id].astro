@@ -37,6 +37,7 @@ import Timeline from '@/components/workforce/Timeline.astro';
 import CommentThread from '@/components/workforce/CommentThread.astro';
 import Dialog from '@/components/workforce/Dialog.astro';
 import PermissionGate from '@/components/workforce/PermissionGate.astro';
+import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { civilToday } from '@/lib/page-safety';
@@ -56,12 +57,23 @@ import {
   removeCollaborator,
   collaboratorRolesAddableBy,
   mayRemoveOtherCollaborators,
+  getTaskTimeView,
+  setTaskTime,
   type TaskStatus,
   type TaskActorRole,
   type TaskCollaboratorRole,
   type TaskDetail,
   type TaskActivityEntry,
+  type TaskTimeView,
 } from '@/lib/employee-tasks';
+import {
+  readTimeChoice,
+  formatTimeAllowed,
+  timeValuesFrom,
+  emptyTimeValues,
+  TIME_FIELDS,
+} from '@/lib/task-duration-rule';
+import { shortInstant } from '@/lib/workforce/task-card-chips';
 
 const user = Astro.locals.user as any;
 
@@ -136,7 +148,7 @@ const detailUrl = (over: any = {}): string => {
 const selfUrl = basePath;
 
 // ---------------------------------------------------------------------------------------------
-// THE WRITES. Six actions, every one of them a plain form POST, every one of them re-authorised by
+// THE WRITES. Seven actions, every one of them a plain form POST, every one of them re-authorised by
 // the engine inside the statement that performs it. An action the viewer cannot take is not
 // rendered — and would be refused here anyway, which is the half that actually matters.
 // ---------------------------------------------------------------------------------------------
@@ -246,6 +258,30 @@ if (Astro.request.method === 'POST') {
             : why;
         }
       }
+    } else if (action === 'time') {
+      // THE TIME ALLOWED. readTimeChoice() reads the form the way every form that sets it is read; the
+      // engine then checks who may set it, that the work is still to be done and that a change says
+      // why, and writes the change and its record in one statement.
+      const get = (n: string) => String(fd.get(n) || '');
+      const read = readTimeChoice(get);
+      if (!read.ok) {
+        msg = read.error;
+      } else {
+        const res = await setTaskTime(taskId, viewerUserId, read.choice, {
+          reason: get(TIME_FIELDS.reason),
+          ipAddress: ip,
+        });
+        if (res.ok) {
+          bad = 0;
+          msg = res.changed === false
+            ? 'That is already the time allowed, so nothing changed.'
+            : (read.choice.kind === 'duration'
+              ? 'Time allowed set to ' + formatTimeAllowed(read.choice.us) + '.'
+              : 'Recorded as no set time.');
+        } else {
+          msg = res.error || 'Could not save the time allowed.';
+        }
+      }
     } else if (action === 'collab_add') {
       const targetUserId = String(fd.get('user_id') || '').trim();
       const role = String(fd.get('role') || '').trim();
@@ -325,6 +361,11 @@ if (detail) {
   activityOk = act.ok;
   activity = act.entries;
 }
+
+// THE TIME ALLOWED (src/lib/employee-tasks.ts, the fourth pass). Read only once the task resolved, for
+// the same reason. Its own failure is its own sentence: the rest of the page does not depend on it.
+let timeView: TaskTimeView | null = null;
+if (detail) timeView = await getTaskTimeView(taskId, viewerUserId);
 
 // ---------------------------------------------------------------------------------------------
 // WHAT THIS VIEWER MAY DO. Every one of these comes from the engine — from the transitions it
@@ -476,6 +517,36 @@ const addPanel = params.get('add') === '1';
 const flash = String(params.get('msg') || '').slice(0, 300);
 const flashBad = params.get('bad') === '1';
 
+// What the Time allowed block says, worked out here so the markup below only renders it.
+const timeState: 'ok' | 'off' | 'failed' = !timeView
+  ? 'failed'
+  : (timeView.ok && timeView.reason === 'ok' ? 'ok' : (timeView.reason === 'not-set-up' ? 'off' : 'failed'));
+const timeNow = timeState === 'ok' && timeView ? timeView.current : null;
+const timeWords = timeNow && timeNow.allocatedUs ? formatTimeAllowed(timeNow.allocatedUs) : '';
+const timeException = timeNow && !timeNow.allocatedUs && timeNow.exception ? timeNow.exception : '';
+const timeAlreadySet = !!(timeWords || timeException);
+const whoSetTime = (name: string | null, self: boolean): string => self
+  ? (name || 'The person doing it') + ', on their own task'
+  : (name || 'Someone whose name is not on record');
+const timeSetLine = timeNow && timeAlreadySet && timeNow.setAt
+  ? (timeException ? 'Recorded by ' : 'Set by ') + whoSetTime(timeNow.setByName, timeNow.setBySelf)
+    + ', ' + (shortInstant(timeNow.setAt, todayIso) || timeNow.setAt.slice(0, 10)) + '.'
+  : '';
+const mayChangeTime = timeState === 'ok' && !!timeView && timeView.mayChange;
+const timeLocked = timeState === 'ok' && timeView ? timeView.lockedReason : null;
+const timeFormStart = timeNow
+  ? timeValuesFrom({ us: timeNow.allocatedUs, exception: timeNow.exception })
+  : emptyTimeValues();
+const timeChanges = (timeState === 'ok' && timeView ? timeView.changes : []).map((c) => ({
+  what: c.allocatedUs ? formatTimeAllowed(c.allocatedUs) : 'No set time',
+  because: c.allocatedUs ? '' : (c.exception || ''),
+  why: c.changeReason || '',
+  who: whoSetTime(c.setByName, c.setBySelf),
+  when: shortInstant(c.setAt, todayIso) || c.setAt.slice(0, 10),
+}));
+const showTimeLog = timeChanges.length > 1;
+const timeLogUnread = timeState === 'ok' && !!timeView && !timeView.changesOk;
+
 const pageTitle = task
   ? (task.title || 'Untitled task') + ' - EduRankAI'
   : (notFound ? 'Task not found - EduRankAI' : 'Task - EduRankAI');
@@ -574,6 +645,8 @@ const pageTitle = task
               {dueText()}
             </span>
           )}
+          {timeWords && <span class="due">{timeWords + ' allowed'}</span>}
+          {timeException && <span class="due">No set time</span>}
         </div>
 
         {task.status === 'blocked' && task.blockedReason && (
@@ -697,6 +770,89 @@ const pageTitle = task
                 A department is only recorded when someone is hired through the pipeline. Records
                 created by hand do not have one, so this being empty says nothing about the person.
               </p>
+            )}
+          </section>
+
+          {/* ---------------------------- time allowed --------------------------- */}
+          {/* The working time the task is expected to take (directive I.4), kept apart from the due
+              date. Set by the person who assigned it or the department lead, while the work is still
+              to be done; every setting is recorded with who and when, and a change with why. */}
+          <section class="block" id="time">
+            <h2 class="block__h">Time allowed</h2>
+
+            {timeState === 'failed' && (
+              <p class="quiet">
+                The time allowed could not be read just now. Nothing has been lost. Try again in a moment.
+              </p>
+            )}
+
+            {timeState === 'off' && (
+              <p class="quiet">Recording a time allowed is not switched on yet.</p>
+            )}
+
+            {timeState === 'ok' && (
+              <div>
+                {timeWords && <p class="time__value">{timeWords}</p>}
+                {timeException && (
+                  <div>
+                    <p class="time__value">No set time</p>
+                    <p class="time__because"><span class="time__label">Because</span> {timeException}</p>
+                  </div>
+                )}
+                {!timeAlreadySet && (
+                  <p class="quiet">
+                    {mayChangeTime
+                      ? 'Not set yet. Set it below.'
+                      : 'Not set yet. The person who assigned this task or the department lead sets it.'}
+                  </p>
+                )}
+                {timeSetLine && <p class="quiet">{timeSetLine}</p>}
+                <p class="quiet">
+                  This is the working time the task is expected to take. The due date is separate: it is
+                  the day the work is wanted by.
+                </p>
+                {timeLocked && <p class="quiet">{timeLocked}</p>}
+
+                {mayChangeTime && (
+                  <details class="time__edit">
+                    <summary class="btn wf-focusable">
+                      {timeAlreadySet ? 'Change the time allowed' : 'Set the time allowed'}
+                    </summary>
+                    <form method="POST" action={selfUrl} class="form">
+                      <input type="hidden" name="action" value="time"/>
+                      <input type="hidden" name="task_id" value={task.id}/>
+                      <TimeAllowedFields
+                        idPrefix="time"
+                        values={timeFormStart}
+                        legend={timeAlreadySet ? 'New time allowed' : 'Time allowed'}
+                        askChangeReason={timeAlreadySet}
+                      />
+                      <button class="btn btn--primary wf-focusable" type="submit">Save the time allowed</button>
+                    </form>
+                  </details>
+                )}
+
+                {showTimeLog && (
+                  <details class="time__log">
+                    <summary class="time__logsummary wf-focusable">
+                      {'How it has been set (' + timeChanges.length + ')'}
+                    </summary>
+                    <ol class="time__list">
+                      {timeChanges.map((c) => (
+                        <li class="time__item">
+                          <span class="time__what">{c.what}</span>
+                          {c.because && <span class="time__note">{'Because: ' + c.because}</span>}
+                          {c.why && <span class="time__note">{'Why it changed: ' + c.why}</span>}
+                          <span class="time__who">{c.who + ', ' + c.when}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                )}
+                {timeLogUnread && (
+                  <p class="quiet">The record of earlier settings could not be read just now.</p>
+                )}
+              </div>
             )}
           </section>
 
@@ -827,8 +983,8 @@ const pageTitle = task
           <section class="block block--wide">
             <h2 class="block__h">Activity</h2>
             <p class="quiet">
-              Status changes, and changes to who is on this task. Comments are in the discussion
-              below.
+              Status changes, changes to the time allowed, and changes to who is on this task.
+              Comments are in the discussion below.
             </p>
 
             {!activityOk && (
@@ -1118,6 +1274,65 @@ const pageTitle = task
     letter-spacing: 0.06em;
     font-size: var(--wf-t-micro);
   }
+
+  /* ----------------------------- time allowed ------------------------------ */
+
+  .time__value {
+    margin: 0 0 var(--wf-s-2);
+    font-size: var(--wf-t-lg);
+    font-weight: 650;
+    color: var(--wf-ink);
+    overflow-wrap: anywhere;
+  }
+
+  .time__because {
+    margin: 0 0 var(--wf-s-2);
+    color: var(--wf-ink-2);
+    font-size: var(--wf-t-meta);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .time__label,
+  .time__what {
+    font-weight: 700;
+  }
+
+  .time__edit { margin-top: var(--wf-s-2); }
+
+  .time__edit > summary { list-style: none; }
+  .time__edit > summary::-webkit-details-marker { display: none; }
+
+  .time__edit[open] > summary { margin-bottom: var(--wf-s-3); }
+
+  .time__log { margin-top: var(--wf-s-3); }
+
+  .time__logsummary {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--wf-touch);
+    font-size: var(--wf-t-meta);
+    color: var(--wf-ink-2);
+    cursor: pointer;
+  }
+
+  .time__list {
+    margin: var(--wf-s-2) 0 0;
+    padding-left: var(--wf-s-4);
+  }
+
+  .time__item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: var(--wf-s-2);
+    font-size: var(--wf-t-meta);
+    overflow-wrap: anywhere;
+  }
+
+  .time__note { color: var(--wf-ink-2); white-space: pre-wrap; }
+  .time__who { color: var(--wf-ink-3); }
 
   /* ------------------------------- the columns ----------------------------- */
 

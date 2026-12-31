@@ -52,7 +52,17 @@ import {
   RISK_STATUSES,
   GRAPH_NOT_READY,
 } from '@/lib/projects';
-import { listProjectTasks, createProjectTask, moveTask, STATUS_LABELS } from '@/lib/employee-tasks';
+import {
+  listProjectTasks,
+  createProjectTask,
+  moveTask,
+  taskTimeReadiness,
+  readTaskTimes,
+  STATUS_LABELS,
+  type TaskTimeReadiness,
+} from '@/lib/employee-tasks';
+import { readTimeChoice, formatTimeAllowed } from '@/lib/task-duration-rule';
+import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 
 // THE DOCUMENT, ONCE. This page used to write its own doctype, head, favicon, title and top
 // bar; seventeen pages under /portal/employee each wrote a slightly different copy of the same
@@ -231,19 +241,28 @@ if (Astro.request.method === 'POST') {
     ok = r.ok;
     flash = r.ok ? 'Project status updated.' : (r.error || 'That could not be saved.');
   } else if (action === 'assign-task') {
-    const r = await createProjectTask({
-      projectId,
-      employeeId: String(fd.get('employee_id') || ''),
-      assignedByUserId: String(user.id),
-      title: String(fd.get('title') || ''),
-      description: String(fd.get('description') || ''),
-      priority: String(fd.get('priority') || 'normal') as any,
-      dueOn: String(fd.get('due_on') || ''),
-      scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null,
-      ipAddress: ip,
-    });
-    ok = r.ok;
-    flash = r.ok ? 'Task assigned.' : (r.error || 'That could not be saved.');
+    // The time allowed (directive I.4.1), whenever it can be recorded: asked here, at the write.
+    const timeReady = (await taskTimeReadiness()) === 'ready';
+    const timeChoice = timeReady ? readTimeChoice((n) => String(fd.get(n) || '')) : null;
+    if (timeChoice && !timeChoice.ok) {
+      ok = false;
+      flash = timeChoice.error;
+    } else {
+      const r = await createProjectTask({
+        projectId,
+        employeeId: String(fd.get('employee_id') || ''),
+        assignedByUserId: String(user.id),
+        title: String(fd.get('title') || ''),
+        description: String(fd.get('description') || ''),
+        priority: String(fd.get('priority') || 'normal') as any,
+        dueOn: String(fd.get('due_on') || ''),
+        scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null,
+        ipAddress: ip,
+        time: timeChoice && timeChoice.ok ? timeChoice.choice : null,
+      });
+      ok = r.ok;
+      flash = r.ok ? 'Task assigned.' : (r.error || 'That could not be saved.');
+    }
   } else if (action === 'move-task') {
     const r = await moveTask(String(fd.get('task_id') || ''), String(user.id), String(fd.get('to') || ''), {
       reason: String(fd.get('reason') || ''),
@@ -270,6 +289,22 @@ const auth = gate.ok ? await projectAuthority(user as any, projectId) : null;
 const mayEdit = !!auth?.mayEdit;
 
 const tasks = detail ? await listProjectTasks(String(user.id), projectId, { includeAll: mayEdit }) : null;
+
+// THE TIME ALLOWED for each task listed, and whether the form can ask for one. A failed read shows no
+// time on any task rather than "not set" on all of them.
+const timeReadiness: TaskTimeReadiness | null = detail ? await taskTimeReadiness() : null;
+const taskTimes = detail && tasks && tasks.ok && timeReadiness === 'ready' && tasks.tasks.length > 0
+  ? await readTaskTimes(String(user.id), tasks.tasks.map((t) => t.id))
+  : null;
+const timesById: any = taskTimes && taskTimes.ok ? taskTimes.byId : null;
+function timeMeta(taskId: string): string {
+  if (!timesById) return '';
+  const t = timesById[taskId];
+  if (!t) return '';
+  if (t.allocatedUs) return ' | ' + formatTimeAllowed(t.allocatedUs) + ' allowed';
+  if (t.exception) return ' | no set time';
+  return ' | time allowed not set';
+}
 const allocation = detail ? await projectAllocation(projectId) : null;
 const spend = detail ? await listLinkedSpend(projectId) : [];
 const people = detail && mayEdit ? await employeeOptions() : [];
@@ -614,6 +649,7 @@ const onwardStatuses = detail ? allowedProjectStatuses(detail.project.status) : 
           <div class="meta">
             {t.employeeName || 'Unnamed'}
             {t.dueOn ? ' | due ' + fmtDate(t.dueOn) : ' | no due date'}
+            {timeMeta(t.id)}
             {t.blockedReason ? ' | blocked: ' + t.blockedReason : ''}
           </div>
           {t.allowedTransitions.length > 0 && (
@@ -661,6 +697,18 @@ const onwardStatuses = detail ? allowedProjectStatuses(detail.project.status) : 
                 </select>
               </div>
             </div>
+            {timeReadiness === 'ready' ? (
+              <TimeAllowedFields
+                idPrefix="t-time"
+                hint="The working time you expect it to take, kept apart from the due date."
+              />
+            ) : (
+              <p class="note">
+                {timeReadiness === 'unknown'
+                  ? 'We could not check just now whether a time allowed can be recorded, so this task is created without one. It can be set on the task page afterwards.'
+                  : 'Recording a time allowed is not switched on yet, so this task is created without one.'}
+              </p>
+            )}
             <label for="t-desc">Detail</label>
             <textarea id="t-desc" name="description"></textarea>
             <button class="btn" type="submit">Assign</button>

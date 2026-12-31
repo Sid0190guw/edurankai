@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-30.
+Last updated: 2026-12-31.
 
 ## Where things stand
 
@@ -274,20 +274,30 @@ Last updated: 2026-12-30.
   off: the owner presses Create module tables, reads the preview on `/admin/hr/attendance/absence-switch` and
   turns it on there, and no day before that counts. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Sign-ins switched
   off after three unrecorded working days").
-- A log of the mail that passes through the site (this pull request; the owner's report of 2026-12-30). The owner
+- A log of the mail that passes through the site (#100, merged and checked live; the owner's report of 2026-12-30). The owner
   gets `/admin/mail/log` (`settings.edit`): mail sent from the site's mailboxes, mail received, the site's own sends
   from the send log, and arrivals that reached nobody. Times, addresses, subjects and outcomes only, never what a
   message says; each view is audited before anything is read; mail to or from the counselling address is left out
   of every list. Both inbound doors now record a message for an address nobody holds in `mail_inbound_unrouted`
   (180 days), which exists once the owner presses Create module tables. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
-  ("A log of the mail that passes through the site").
+  ("A log of the mail that passes through the site"). The four scheduled polls after it all succeeded.
+- The time allowed for each task (this pull request; the owner's report of 2026-12-30, directive I.4, II.4 and
+  III.5). Every task can carry the working time it is expected to take, apart from its due date: a duration from
+  days down to microseconds, at most 365 days, or No set time with a reason. The board's Assign a task and a
+  project's assign form ask for it whenever it can be recorded. The task's page shows it, who set it and when, and
+  every setting, and lets the person who assigned the task or the department lead change it, with a reason, while
+  the work is still to be done. Each setting is written with its record in one statement
+  (`employee_task_duration_changes`). Nothing compares it with the time taken. It needs Create module tables (the
+  `task-durations` module). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The time allowed for each task").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
     leads too (#97);
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
     person's lead or above (#98);
-  - a log of the mail people send from the company's addresses (this pull request).
+  - a log of the mail people send from the company's addresses (#100);
+  - the task-wise durations: the time allowed for each task (D1, this pull request), then asking for more time
+    (D2), the time worked and the time left (D3) and estimates (D4).
 
 ## How to resume
 
