@@ -505,6 +505,8 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // Absent, a message that arrives for an address nobody holds is still not recorded, and /admin/mail/log
   // says its list of them is not set up.
   { module: 'Mail log (arrivals that reached nobody)', table: 'mail_inbound_unrouted', owner: 'src/lib/mail-log-schema.ts' },
+  // Absent, the board creates tasks without a time allowed and every task page says it is not switched on.
+  { module: 'Task time allowed (record of settings)', table: 'employee_task_duration_changes', owner: 'src/lib/task-duration-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed
@@ -685,6 +687,11 @@ export const BOOTSTRAP_COLUMNS: { module: string; table: string; column: string;
   // exists to make visible. Absent, the link half of an invitation still works and the code half
   // answers "not valid" to a code that is genuinely correct.
   { module: 'Invitation code', table: 'application_invitations', column: 'code_hash', owner: 'db/application-invitations-code.sql' },
+
+  // The time allowed for a task (the owner, 2026-12-30). employee_tasks exists, so the table check above
+  // passes whatever happens to these columns; this is the only way to see whether they are there. Absent,
+  // the board and the task page say the time allowed is not switched on, and nothing else changes.
+  { module: 'Task time allowed', table: 'employee_tasks', column: 'allocated_us', owner: 'src/lib/task-duration-schema.ts' },
 ];
 
 // ============================================================================================

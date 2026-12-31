@@ -88,11 +88,22 @@ import {
   moveTask,
   createTask,
   ensureTaskSchema,
+  taskTimeReadiness,
+  readTaskTimes,
   type TaskStatus,
   type TaskPriority,
   type BoardTask,
+  type TaskTimeReadiness,
 } from '@/lib/employee-tasks';
+import {
+  readTimeChoice,
+  timeFormValues,
+  emptyTimeValues,
+  formatTimeAllowed,
+  type TimeFormValues,
+} from '@/lib/task-duration-rule';
 import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
+import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 import FilterBar from '@/components/workforce/FilterBar.astro';
 import TaskCard from '@/components/workforce/TaskCard.astro';
 import EmptyState from '@/components/workforce/EmptyState.astro';
@@ -335,6 +346,12 @@ let assignDescription = '';
 let assignWho = '';
 let assignPriority = 'normal';
 let assignDue = '';
+let assignTime: TimeFormValues = emptyTimeValues();
+// WHETHER A TIME ALLOWED CAN BE RECORDED (src/lib/employee-tasks.ts, the fourth pass). Asked once per
+// request: by the assign branch below when it runs, otherwise just before the form is drawn. 'ready' makes
+// the time a required part of the form; anything else draws the form without it and says why, so a
+// database without the new columns never stops anybody handing out work.
+let timeReadiness: TaskTimeReadiness | null = null;
 
 // ---------------------------------------------------------------------------------------------
 // THE WRITES. Three actions: assign a task, move a task, or change a display preference. All three
@@ -386,6 +403,11 @@ if (Astro.request.method === 'POST') {
       const wantedPrio = String(fd.get('priority') || '').trim().toLowerCase();
       assignPriority = (TASK_PRIORITIES as string[]).indexOf(wantedPrio) >= 0 ? wantedPrio : 'normal';
       assignOpen = true;
+      // The time allowed (directive I.4.1): a duration, or No set time with a reason, whenever it can be
+      // recorded. Asked here, at the write, rather than trusted from the page that drew the form.
+      assignTime = timeFormValues((n) => String(fd.get(n) || ''));
+      timeReadiness = await taskTimeReadiness();
+      const timeChoice = timeReadiness === 'ready' ? readTimeChoice((n) => String(fd.get(n) || '')) : null;
 
       if (assignTitle.length < 3) {
         // The engine refuses this too. It is checked here as well so the person is told before a
@@ -400,6 +422,9 @@ if (Astro.request.method === 'POST') {
         renderInstead = true;
       } else if (wantedPrio && (TASK_PRIORITIES as string[]).indexOf(wantedPrio) < 0) {
         assignError = 'That is not a priority we track. Pick one of the four.';
+        renderInstead = true;
+      } else if (timeChoice && !timeChoice.ok) {
+        assignError = timeChoice.error;
         renderInstead = true;
       } else {
         // SERVER-SIDE AUTHORITY. The options this form drew are not the check: they were drawn from
@@ -448,6 +473,9 @@ if (Astro.request.method === 'POST') {
             // The session user, so the engine can ask the one question the picker asked: may they
             // manage employee records (and so assign to anybody).
             actor: user,
+            // Only when it can be recorded. The engine writes it and its first record in the same
+            // statement as the task, or writes nothing.
+            time: timeChoice && timeChoice.ok ? timeChoice.choice : null,
           });
 
           if (res.ok) {
@@ -455,8 +483,12 @@ if (Astro.request.method === 'POST') {
             // second time. `made` carries the new id for the confirmation link and is dropped by the
             // next navigation.
             const named = target.name || 'them';
+            const chosen = timeChoice && timeChoice.ok ? timeChoice.choice : null;
+            const timeWords = !chosen ? ''
+              : chosen.kind === 'duration' ? ', with ' + formatTimeAllowed(chosen.us) + ' allowed'
+              : ', with no set time';
             return Astro.redirect(boardUrl({
-              msg: 'Assigned to ' + named + '.',
+              msg: 'Assigned to ' + named + timeWords + '.',
               bad: 0,
               made: res.id || '',
             }));
@@ -535,6 +567,9 @@ let boardReason = 'no-viewer';
 let allTasks: BoardTask[] = [];
 let engineNotice = '';
 
+// Asked here when the assign branch did not already ask it on this request.
+if (mayUse && timeReadiness === null) timeReadiness = await taskTimeReadiness();
+
 if (mayUse) {
   try {
     const view = await listBoard(viewerUserId, {
@@ -558,6 +593,28 @@ if (mayUse) {
 }
 
 const truncated = boardOk && allTasks.length >= BOARD_LIMIT;
+
+// THE TIME ALLOWED FOR EACH CARD, in one more read over the ids the board already holds. It sits in the
+// card's expansion, never on its face. A failed read draws no time on any card rather than "Not set" on
+// all of them: an unread value is not an absent one.
+let timesOk = false;
+let timesById: any = {};
+if (mayUse && boardOk && timeReadiness === 'ready' && allTasks.length > 0) {
+  const tv = await readTaskTimes(viewerUserId, allTasks.map((t) => t.id));
+  timesOk = tv.ok;
+  timesById = tv.byId || {};
+}
+const timeAllowedText = (taskId: string): string | null => {
+  if (timeReadiness !== 'ready' || !timesOk) return null;
+  const t = timesById[taskId];
+  if (!t) return null;
+  if (t.allocatedUs) return formatTimeAllowed(t.allocatedUs);
+  if (t.exception) return 'No set time';
+  return 'Not set';
+};
+const timeNotice = timeReadiness === 'unknown'
+  ? 'We could not check just now whether a time allowed can be recorded, so this task is created without one. You can set it on the task page afterwards.'
+  : 'Recording a time allowed is not switched on yet, so this task is created without one.';
 
 // ---------------------------------------------------------------------------------------------
 // THE ASSIGN ROSTER. The same scope fragment the handler authorises with, projected for a dropdown.
@@ -994,6 +1051,18 @@ try {
               </div>
             </div>
 
+            {/* THE TIME ALLOWED. Required whenever it can be recorded: a duration, or No set time with
+                a reason (directive I.4.1). Kept apart from the due date above, which is a calendar day. */}
+            {timeReadiness === 'ready' ? (
+              <TimeAllowedFields
+                idPrefix="asn-time"
+                values={assignTime}
+                hint="The working time you expect it to take. The due date is when it is wanted by; a task with three hours of work can be due in two days."
+              />
+            ) : (
+              <p class="note" data-wf-tone="info">{timeNotice}</p>
+            )}
+
             <div class="asn__field">
               <label class="asn__label" for="asn-desc">Detail (optional)</label>
               <textarea
@@ -1218,6 +1287,7 @@ try {
                       createdAt={t.createdAt}
                       statusChangedAt={t.statusChangedAt}
                       completedAt={t.completedAt}
+                      timeAllowed={timeAllowedText(t.id)}
                       detailsLabel="Details"
                     >
                       {/* THE REAL MECHANISM. Options come from t.allowedTransitions, which the

@@ -147,6 +147,17 @@ In the order it will be done. Each item names what proves it finished.
   `/admin/mail/log` says "Reached nobody" is not set up. To check it afterwards, counts only:
   `SELECT door, COUNT(*) FROM mail_inbound_unrouted GROUP BY door;` The undo is
   `db/mail-inbound-unrouted-rollback.sql`, which does nothing until its `confirm` line is changed.
+- For the time allowed for each task (the owner's report of 2026-12-30): pressing **Create module tables** (the
+  `task-durations` module), or pasting `db/task-durations.sql` into the Supabase SQL editor. It adds four empty
+  columns to `employee_tasks` (`allocated_us`, `duration_exception`, `duration_set_by_user_id`, `duration_set_at`)
+  and creates one empty table, `employee_task_duration_changes`, with one index. Then it switches row security on
+  for that table and takes every privilege on it away from the `anon` and `authenticated` roles. No existing value
+  changes. Until then the forms create tasks without a time allowed and say so. Afterwards every existing task
+  shows "Not set" until the person who assigned it, or the department lead, sets it on the task's page. To check
+  it afterwards, counts only: `SELECT COUNT(*) FILTER (WHERE allocated_us IS NOT NULL) AS with_time, COUNT(*)
+  FILTER (WHERE duration_exception IS NOT NULL) AS no_set_time, COUNT(*) AS tasks FROM employee_tasks;` The undo is
+  `db/task-durations-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every time
+  allowed and its record, and no task.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -345,6 +356,21 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From the time allowed for each task (2026-12-31).
+
+- Only the time allowed is recorded. Nothing records the time worked or the time left (D3), asks for more
+  time (D2) or estimates it (D4), and nothing compares the time allowed with anything, so nothing follows
+  from it for anybody (directive I.11.3).
+- Tasks made before the columns exist, or while a form said a time allowed is not switched on, have none:
+  their page says "Not set yet" until the person who assigned the task or the department lead sets it,
+  which needs no reason the first time. Nothing asks them to.
+- On a task somebody gave themselves, they set its time allowed themselves; the page says so.
+- A task sent back for more work or reopened is to be done again, so its time allowed can be changed
+  again, with a reason. Every setting stays in the record.
+- Tasks written by other parts of the system get no time allowed. Today there are none: the workload
+  module's insert has no caller.
+- A task's page lists its 50 newest settings; the activity trail keeps every one.
 
 From the mail log (2026-12-30).
 

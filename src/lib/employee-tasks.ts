@@ -67,6 +67,18 @@ import { ensureOnce } from '@/lib/ensure-once';
 import { employeeFilter, departmentFilter } from '@/lib/auth/workspace-access';
 import { rolesHolding } from '@/lib/auth/capability';
 import { logAudit } from '@/lib/audit';
+import { ensureTaskTimeSchema } from '@/lib/task-duration-schema';
+import {
+  changeReasonError,
+  checkTimeChoice,
+  cleanTimeReason,
+  formatTimeAllowed,
+  parseStoredUs,
+  sameTime,
+  timeIsSet,
+  type CurrentTime,
+  type TimeChoice,
+} from '@/lib/task-duration-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared before everything that
 // uses it: `const` is not hoisted, and a handler reaching a later declaration has taken pages down
@@ -166,6 +178,16 @@ export const NOT_YET_GIVEN_STATUSES: TaskStatus[] = ['draft'];
 export const NEVER_LATE_STATUSES: TaskStatus[] = [
   ...CLOSED_STATUSES, ...HANDED_IN_STATUSES, ...NOT_YET_GIVEN_STATUSES,
 ];
+
+/**
+ * When the time allowed for a task may be set or changed: while the work is still to be done. Once it has
+ * been handed in (HANDED_IN_STATUSES) or closed (CLOSED_STATUSES) the allowance is fixed, so the time the
+ * work is judged against cannot be raised after the work exists (the owner's directive, III.5.6). Derived
+ * from those two lists, never typed out, so a status added to either is covered here too.
+ */
+export const TIME_SETTABLE_STATUSES: TaskStatus[] = TASK_STATUSES.filter(
+  (s) => CLOSED_STATUSES.indexOf(s) < 0 && HANDED_IN_STATUSES.indexOf(s) < 0,
+);
 
 /**
  * The old names, mapped once. 'open' meant "given out, not started" — that is `assigned`. 'done'
@@ -1566,7 +1588,8 @@ export async function getTask(taskId: string, viewerUserId: string): Promise<Tas
 //   2. addComment() is not audited at all. Comments are their own list; the trail does not repeat
 //      them, and a screen must not describe this as "everything that happened".
 //   3. Nothing before the audit call existed is in here, and old rows are never backfilled.
-// Word the heading accordingly: it records status changes and changes to who is on the task.
+// Word the heading accordingly: it records status changes, changes to the time allowed (setTaskTime,
+// from the fourth pass) and changes to who is on the task.
 // ---------------------------------------------------------------------------------------------
 
 /** One row of the trail, already turned into the words a screen renders. */
@@ -1632,6 +1655,10 @@ const mapActivity = (r: any): TaskActivityEntry => {
     const bits: string[] = [];
     if (diff.priority && String(diff.priority) !== 'normal') bits.push('Priority ' + String(diff.priority) + '.');
     if (diff.dueOn) bits.push('Due ' + String(diff.dueOn).slice(0, 10) + '.');
+    // Written by createTask() and createProjectTask() since the fourth pass; absent on older rows.
+    const allowedUs = parseStoredUs(diff.allocatedUs);
+    if (allowedUs !== null) bits.push('Time allowed ' + formatTimeAllowed(allowedUs) + '.');
+    else if (diff.timeException) bits.push('No set time: ' + String(diff.timeException));
     return {
       ...base,
       actorRole: ACTOR_ROLE_LABELS.assigner,
@@ -1652,6 +1679,31 @@ const mapActivity = (r: any): TaskActivityEntry => {
       kind: 'status',
       // moveTask only stores a reason for the statuses that demand one; null everywhere else.
       note: diff.reason ? String(diff.reason) : null,
+    };
+  }
+
+  if (action === 'task.duration.set') {
+    // setTaskTime() writes the actor's roles as `roles`, and the values before and after as
+    // { allocatedUs, exception } each.
+    const before: any = diff.from && typeof diff.from === 'object' ? diff.from : {};
+    const after: any = diff.to && typeof diff.to === 'object' ? diff.to : {};
+    const words = (v: any): string | null => {
+      const us = parseStoredUs(v.allocatedUs);
+      if (us !== null) return formatTimeAllowed(us);
+      return v.exception ? 'No set time' : null;
+    };
+    const was = words(before);
+    const notes: string[] = [];
+    if (parseStoredUs(after.allocatedUs) === null && after.exception) notes.push('No set time: ' + String(after.exception));
+    if (diff.reason) notes.push('Why it changed: ' + String(diff.reason));
+    return {
+      ...base,
+      actorRole: roleLabelsOf(diff.roles),
+      action: was ? 'changed the time allowed' : 'set the time allowed',
+      from: was,
+      to: words(after),
+      kind: 'text',
+      note: notes.length > 0 ? notes.join(' ') : null,
     };
   }
 
@@ -1864,6 +1916,12 @@ export async function createTask(input: {
    * caller cannot borrow somebody else's authority by passing their object.
    */
   actor?: any;
+  /**
+   * The time allowed, or no set time with the reason. Pass it only after taskTimeReadiness() answered
+   * 'ready': it makes the statement name the columns the fourth pass adds. Absent, the task is created
+   * exactly as before, with nothing set.
+   */
+  time?: TimeChoice | null;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const title = (input.title || '').trim();
   const assigner = String(input.assignedByUserId || '').trim();
@@ -1885,6 +1943,14 @@ export async function createTask(input: {
     return { ok: false, error: 'Give the due date as YYYY-MM-DD, or leave it empty.' };
   }
   const dueOn = dueRaw || null;
+
+  // The form checked it; it is checked again here, so no caller can hand in what the form would refuse.
+  let time: TimeChoice | null = null;
+  if (input.time) {
+    const checked = checkTimeChoice(input.time);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    time = checked.choice;
+  }
 
   const scope = String(input.scopeDepartmentId || '').trim();
 
@@ -1911,16 +1977,20 @@ export async function createTask(input: {
       return { ok: false, error: ENGAGEMENT_ENDED };
     }
 
-    const insert = async (narrow: boolean) => rows(await db.execute(sql`
-      INSERT INTO employee_tasks (employee_id, assigned_by_user_id, title, description, priority, status, due_on)
-      SELECT e.id, ${assigner}::uuid, ${title.slice(0, 300)},
+    if (time) await ensureTaskTimeSchema();
+
+    const insert = async (narrow: boolean) => rows(await db.execute(insertTaskSql(
+      sql`employee_id, assigned_by_user_id, title, description, priority, status, due_on`,
+      sql`e.id, ${assigner}::uuid, ${title.slice(0, 300)},
              ${(input.description || '').trim().slice(0, 4000) || null},
-             ${priority}, ${status}, ${dueOn}::date
-        FROM hr_employees e
+             ${priority}, ${status}, ${dueOn}::date`,
+      sql`FROM hr_employees e
        WHERE e.id::text = ${employeeId}
          AND ${engagedSql(narrow)}
-         AND ${scopeSql}
-      RETURNING id, employee_id`))[0];
+         AND ${scopeSql}`,
+      time,
+      assigner,
+    )))[0];
 
     let r: any;
     try {
@@ -1939,7 +2009,7 @@ export async function createTask(input: {
       action: 'task.assign',
       entity: 'employee_task',
       entityId: String(r.id),
-      diff: { employeeId: r.employee_id, title: title.slice(0, 300), priority, dueOn, status },
+      diff: { employeeId: r.employee_id, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time) },
       ipAddress: input.ipAddress || undefined,
     });
 
@@ -1955,6 +2025,9 @@ export async function createTask(input: {
     return { ok: true, id: String(r.id) };
   } catch (e: any) {
     logFail('createTask', e);
+    // Handed a time allowed on a database where the fourth pass is not there (undone after the page
+    // checked): say that, rather than that something went wrong.
+    if (time && (await timeNotSetUp(e))) return { ok: false, error: TIME_NOT_SET_UP };
     // logFail above already recorded e.cause.message. See WRITE_FAILED for why it is not echoed back.
     return { ok: false, error: WRITE_FAILED };
   }
@@ -2594,6 +2667,8 @@ export async function createProjectTask(input: {
   scopeDepartmentId?: string | null;
   status?: 'draft' | 'assigned';
   ipAddress?: string | null;
+  /** As createTask()'s: pass it only after taskTimeReadiness() answered 'ready'. */
+  time?: TimeChoice | null;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const title = (input.title || '').trim();
   const assigner = String(input.assignedByUserId || '').trim();
@@ -2615,10 +2690,18 @@ export async function createProjectTask(input: {
   }
   const dueOn = dueRaw || null;
 
+  let time: TimeChoice | null = null;
+  if (input.time) {
+    const checked = checkTimeChoice(input.time);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    time = checked.choice;
+  }
+
   const scope = String(input.scopeDepartmentId || '').trim();
 
   try {
     await ensureTaskSchema();
+    if (time) await ensureTaskTimeSchema();
 
     // The same people createTask() accepts — yourself, everyone under you by either kind of reporting
     // line, the departments you head — plus anybody, when you run this project.
@@ -2628,20 +2711,21 @@ export async function createProjectTask(input: {
     const ended = await endedEngagements(employeeId);
     if (ended.ok && ended.ended.has(employeeId)) return { ok: false, error: ENGAGEMENT_ENDED };
 
-    const insert = async (narrow: boolean) => rows(await db.execute(sql`
-      INSERT INTO employee_tasks
-        (employee_id, assigned_by_user_id, title, description, priority, status, due_on, project_id)
-      SELECT e.id, ${assigner}::uuid, ${title.slice(0, 300)},
+    const insert = async (narrow: boolean) => rows(await db.execute(insertTaskSql(
+      sql`employee_id, assigned_by_user_id, title, description, priority, status, due_on, project_id`,
+      sql`e.id, ${assigner}::uuid, ${title.slice(0, 300)},
              ${(input.description || '').trim().slice(0, 4000) || null},
-             ${priority}, ${status}, ${dueOn}::date, ${projectId}::uuid
-        FROM hr_employees e
+             ${priority}, ${status}, ${dueOn}::date, ${projectId}::uuid`,
+      sql`FROM hr_employees e
        WHERE e.id::text = ${employeeId}
          AND ${engagedSql(narrow)}
          AND (
            ${scopeSql}
            OR ${runsProjectSql(assigner, projectId)}
-         )
-      RETURNING id, employee_id`))[0];
+         )`,
+      time,
+      assigner,
+    )))[0];
 
     let r: any;
     try {
@@ -2658,7 +2742,7 @@ export async function createProjectTask(input: {
       action: 'task.assign',
       entity: 'employee_task',
       entityId: String(r.id),
-      diff: { employeeId: r.employee_id, projectId, title: title.slice(0, 300), priority, dueOn, status },
+      diff: { employeeId: r.employee_id, projectId, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time) },
       ipAddress: input.ipAddress || undefined,
     });
 
@@ -2667,6 +2751,7 @@ export async function createProjectTask(input: {
     return { ok: true, id: String(r.id) };
   } catch (e: any) {
     logFail('createProjectTask', e);
+    if (time && (await timeNotSetUp(e))) return { ok: false, error: TIME_NOT_SET_UP };
     return { ok: false, error: WRITE_FAILED };
   }
 }
@@ -2732,6 +2817,442 @@ export async function setTaskProject(
     return { ok: true };
   } catch (e: any) {
     logFail('setTaskProject', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+// =================================================================================================
+// FOURTH PASS — THE TIME ALLOWED FOR A TASK (the owner, 2026-12-30; directive I.4, II.4 and III.5).
+// =================================================================================================
+//
+// WHAT IT IS. How long the work is expected to take, set by whoever hands it out. On the task row,
+// allocated_us is the time allowed NOW, in whole microseconds, or duration_exception is the stated reason
+// the task has no set time ("No set time" is an explicit choice with a reason, never a blank). Who set
+// either, and when, are on the row too. Every setting, the first included, is also a row in
+// employee_task_duration_changes, written by the SAME statement that changes the task, so the record of
+// who allocated what, when and why cannot miss one (III.5.4, I.12.3). The rules for the numbers and the
+// words are in src/lib/task-duration-rule.ts; the schema in src/lib/task-duration-schema.ts.
+//
+// SEPARATE FROM THE DUE DATE (I.4.4). due_on is a calendar date: when the work is wanted by. The time
+// allowed is working time: how long the work should take. A task with three hours of work in it can be due
+// in two days. Neither is derived from the other, and nothing here compares them.
+//
+// WHO MAY SET IT: the people who already govern a task's existence, MANAGE above — the person who assigned
+// it and the department lead over its assignee. Nobody's access changes: the people who may set a time
+// allowed are exactly the people who could already cancel the task. A task somebody gave themselves is
+// theirs to time; the screens say so, because nobody else allocated it (III.5.5 asks for an independent
+// approval before such an allocation bears on pay, and nothing here bears on pay).
+//
+// WHEN: while the work is still to be done (TIME_SETTABLE_STATUSES). Once it has been handed in or closed,
+// the allowance is fixed, so the time the work is judged against cannot be raised afterwards (III.5.6).
+//
+// NOT A PENALTY (I.11.3). Nothing in this file compares the time allowed with the time taken, flags anybody
+// or changes anything because of it. It is recorded and shown. What uses it is a later decision.
+//
+// NEW SCHEMA CANNOT TAKE DOWN OLD SURFACES, as in the second and third passes. No reader that existed
+// before names these columns. createTask() and createProjectTask() name them only when handed a time, and
+// a page hands one in only after taskTimeReadiness() said 'ready'. Every reader below reports
+// 'not-set-up' for a database without them (42703, 42P01) rather than failing the page.
+// -------------------------------------------------------------------------------------------------
+
+/** Whether the fourth pass's columns and table are there: 'unknown' when the check itself failed. */
+export type TaskTimeReadiness = 'ready' | 'not-set-up' | 'unknown';
+
+/** A task's time allowed as it stands. */
+export interface TaskTime {
+  taskId: string;
+  /** Whole microseconds, or null when no duration is set. */
+  allocatedUs: number | null;
+  /** The stated reason the task has no set time, or null. */
+  exception: string | null;
+  setByUserId: string | null;
+  setByName: string | null;
+  /** The assignee set it on their own task: nobody else allocated it. */
+  setBySelf: boolean;
+  setAt: string | null;
+}
+
+/** One setting, as recorded by the statement that made it. */
+export interface TaskTimeChange {
+  allocatedUs: number | null;
+  exception: string | null;
+  /** Why it changed. Null for the first setting, which is the allocation rather than a change to one. */
+  changeReason: string | null;
+  setByName: string | null;
+  setBySelf: boolean;
+  setAt: string;
+}
+
+export interface TaskTimesView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'lookup-failed';
+  /** Keyed by task id. A task this viewer may not see is not in it. */
+  byId: { [taskId: string]: TaskTime };
+}
+
+export interface TaskTimeView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'not-visible' | 'lookup-failed';
+  current: TaskTime | null;
+  /** Newest first. */
+  changes: TaskTimeChange[];
+  /** False when the current value was read but its record could not be; the screen says so. */
+  changesOk: boolean;
+  /** May this viewer set or change it now: they govern the task, and it is still to be done. */
+  mayChange: boolean;
+  /** Set when the viewer governs the task but it has been handed in or closed. */
+  lockedReason: string | null;
+}
+
+const TIME_NOT_SET_UP = 'Recording a time allowed is not switched on yet, so nothing was saved.';
+const TIME_NOT_YOURS = 'The time allowed is set by the person who assigned this task or by the department lead.';
+const TIME_LOCKED = 'The time allowed is fixed once the work has been handed in or closed, so the time it is '
+  + 'judged against cannot be changed afterwards.';
+const TIME_CHANGED_UNDERNEATH = 'That task changed while this page was open. Reload it and try again.';
+
+/** 42703 (a column is missing) or 42P01 (a table is missing): the fourth pass has not been set up. */
+function timeSchemaMissing(e: any): boolean {
+  const code = String(e?.cause?.code || e?.code || '');
+  return code === '42703' || code === '42P01';
+}
+
+/**
+ * A create that was handed a time allowed has failed: is the fourth pass missing from this database? Asked
+ * again rather than read off the error alone, because a 42703 there can also be a lifecycle column the
+ * narrowed retry already stepped around, and only a fresh look tells the two apart.
+ */
+async function timeNotSetUp(e: any): Promise<boolean> {
+  if (!timeSchemaMissing(e)) return false;
+  return (await taskTimeReadiness()) === 'not-set-up';
+}
+
+/** The task with this id, compared as a uuid so the primary key's index is used. A malformed id matches nothing. */
+function taskIdIs(taskId: string): SQL {
+  const v = String(taskId || '').trim();
+  return UUID_RE.test(v) ? sql`t.id = ${v}::uuid` : sql`false`;
+}
+
+/** Whether the user in `column` is the assignee of task `t`: a time they set on their own work. */
+function setBySelfSql(column: SQL): SQL {
+  return sql`(${column} IS NOT NULL AND ${column} IN (
+    SELECT se.user_id FROM hr_employees se WHERE se.id = t.employee_id AND se.user_id IS NOT NULL))`;
+}
+
+/** A timestamp as an ISO string, whichever way the driver handed it back. */
+function instantOf(v: any): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
+  return String(v);
+}
+
+/** The time allowed in the audit record of a new task: what the trail shows next to "created this task". */
+function timeDiff(time: TimeChoice | null): { allocatedUs?: number; timeException?: string } {
+  if (!time) return {};
+  return time.kind === 'duration' ? { allocatedUs: time.us } : { timeException: time.reason };
+}
+
+/**
+ * The INSERT ... SELECT a creator sends, with the time allowed when one was given.
+ *
+ * Without a time it is the statement it always was. With one, the task row carries it and the first row of
+ * employee_task_duration_changes is written by the same statement, through a data-modifying WITH: both rows
+ * are written or neither is, so no task exists with a time allowed and no record of who set it. When the
+ * SELECT matches nothing (not theirs to assign), neither insert writes anything.
+ */
+function insertTaskSql(columns: SQL, values: SQL, source: SQL, time: TimeChoice | null, setBy: string): SQL {
+  if (!time) {
+    return sql`INSERT INTO employee_tasks (${columns})
+      SELECT ${values}
+        ${source}
+      RETURNING id, employee_id`;
+  }
+  const us = time.kind === 'duration' ? String(time.us) : null;
+  const exception = time.kind === 'exception' ? time.reason : null;
+  return sql`WITH ins AS (
+      INSERT INTO employee_tasks (${columns}, allocated_us, duration_exception, duration_set_by_user_id, duration_set_at)
+      SELECT ${values}, ${us}::bigint, ${exception}, ${setBy}::uuid, NOW()
+        ${source}
+      RETURNING id, employee_id, allocated_us, duration_exception, duration_set_at
+    ), rec AS (
+      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)
+      SELECT ins.id, ins.allocated_us, ins.duration_exception, NULL, ${setBy}::uuid, ins.duration_set_at
+        FROM ins
+      RETURNING task_id
+    )
+    SELECT ins.id, ins.employee_id FROM ins`;
+}
+
+/** The current time allowed of task `t`, for a reader. Names the fourth pass's columns. */
+function timeColumnsSql(): SQL {
+  return sql`t.id, t.allocated_us, t.duration_exception, t.duration_set_by_user_id, t.duration_set_at,
+    ${nameOfUser(sql`t.duration_set_by_user_id`)} AS time_set_by_name,
+    ${setBySelfSql(sql`t.duration_set_by_user_id`)} AS time_set_by_self`;
+}
+
+function mapTaskTime(r: any): TaskTime {
+  const exception = cleanTimeReason(r.duration_exception);
+  return {
+    taskId: String(r.id),
+    allocatedUs: parseStoredUs(r.allocated_us),
+    exception: exception || null,
+    setByUserId: r.duration_set_by_user_id ? String(r.duration_set_by_user_id) : null,
+    setByName: r.time_set_by_name ? String(r.time_set_by_name) : null,
+    setBySelf: r.time_set_by_self === true,
+    setAt: instantOf(r.duration_set_at),
+  };
+}
+
+/**
+ * Are the columns and the table there? One statement that names every one of them and reads nothing
+ * (WHERE false). Postgres resolves every name before it runs anything, so a database without them answers
+ * 42703 or 42P01 here instead of at somebody's first assignment.
+ */
+export async function taskTimeReadiness(): Promise<TaskTimeReadiness> {
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await db.execute(sql`
+      SELECT t.allocated_us, t.duration_exception, t.duration_set_by_user_id, t.duration_set_at,
+             c.id AS change_id, c.task_id AS change_task_id, c.allocated_us AS change_allocated_us,
+             c.exception_reason, c.change_reason, c.set_by_user_id, c.set_at
+        FROM employee_tasks t, employee_task_duration_changes c
+       WHERE false`);
+    return 'ready';
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return 'not-set-up';
+    logFail('taskTimeReadiness', e);
+    return 'unknown';
+  }
+}
+
+/**
+ * The time allowed for a set of tasks, for a list such as the board. Scoped by the same visibility clause
+ * as every other read here, so a task id this viewer may not see returns nothing, whoever passed it in.
+ * An empty list reads nothing.
+ */
+export async function readTaskTimes(viewerUserId: string, taskIds: string[]): Promise<TaskTimesView> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!viewer) return { ok: false, reason: 'no-viewer', byId: {} };
+  const ids = Array.from(new Set((taskIds || []).map((s) => String(s || '').trim()).filter((s) => UUID_RE.test(s))))
+    .slice(0, 1000);
+  if (ids.length === 0) return { ok: true, reason: 'ok', byId: {} };
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    const list = rows(await db.execute(sql`
+      SELECT ${timeColumnsSql()}
+        FROM employee_tasks t
+       WHERE t.id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
+         AND ${visibleToSql(viewer)}`));
+    const byId: { [taskId: string]: TaskTime } = {};
+    for (const r of list) byId[String(r.id)] = mapTaskTime(r);
+    return { ok: true, reason: 'ok', byId };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, reason: 'not-set-up', byId: {} };
+    logFail('readTaskTimes', e);
+    return { ok: false, reason: 'lookup-failed', byId: {} };
+  }
+}
+
+/**
+ * One task's time allowed, its record, and whether this viewer may change it, for the task's own page.
+ * Null-safe in the way getTaskView() is: 'not-visible' and 'lookup-failed' are different sentences.
+ */
+export async function getTaskTimeView(taskId: string, viewerUserId: string): Promise<TaskTimeView> {
+  const viewer = String(viewerUserId || '').trim();
+  const empty = (reason: TaskTimeView['reason'], ok: boolean): TaskTimeView =>
+    ({ ok, reason, current: null, changes: [], changesOk: false, mayChange: false, lockedReason: null });
+  if (!viewer || !String(taskId || '').trim()) return empty('no-viewer', false);
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+
+    const row = rows(await db.execute(sql`
+      SELECT ${timeColumnsSql()}, ${CANON} AS canonical_status, ${VIEWER_ROLE_COLUMNS(viewer)}
+        FROM employee_tasks t
+       WHERE ${taskIdIs(taskId)}
+         AND ${visibleToSql(viewer)}
+       LIMIT 1`))[0];
+    if (!row) return empty('not-visible', true);
+
+    const current = mapTaskTime(row);
+    const status = canonicalStatus(row.canonical_status) || 'assigned';
+    const roles = rolesFromRow(row);
+    const governs = roles.some((r) => MANAGE.indexOf(r) >= 0);
+    const open = TIME_SETTABLE_STATUSES.indexOf(status) >= 0;
+
+    let changes: TaskTimeChange[] = [];
+    let changesOk = true;
+    try {
+      changes = rows(await db.execute(sql`
+        SELECT c.allocated_us, c.exception_reason, c.change_reason, c.set_at,
+               ${nameOfUser(sql`c.set_by_user_id`)} AS set_by_name,
+               ${setBySelfSql(sql`c.set_by_user_id`)} AS set_by_self
+          FROM employee_task_duration_changes c
+          JOIN employee_tasks t ON t.id = c.task_id
+         WHERE ${taskIdIs(taskId)}
+           AND ${visibleToSql(viewer)}
+         ORDER BY c.set_at DESC, c.id DESC
+         LIMIT 50`)).map((r: any): TaskTimeChange => ({
+        allocatedUs: parseStoredUs(r.allocated_us),
+        exception: cleanTimeReason(r.exception_reason) || null,
+        changeReason: cleanTimeReason(r.change_reason) || null,
+        setByName: r.set_by_name ? String(r.set_by_name) : null,
+        setBySelf: r.set_by_self === true,
+        setAt: instantOf(r.set_at) || '',
+      }));
+    } catch (e: any) {
+      // The columns are there and the record is not: a half-applied setup. Say not set up, so nobody is
+      // offered a form whose save would fail.
+      if (timeSchemaMissing(e)) return empty('not-set-up', false);
+      logFail('getTaskTimeView changes', e);
+      changes = [];
+      changesOk = false;
+    }
+
+    return {
+      ok: true,
+      reason: 'ok',
+      current,
+      changes,
+      changesOk,
+      mayChange: governs && open,
+      lockedReason: governs && !open ? TIME_LOCKED : null,
+    };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return empty('not-set-up', false);
+    logFail('getTaskTimeView', e);
+    return empty('lookup-failed', false);
+  }
+}
+
+/** What a write needs to know first: the task, the viewer's roles on it, and what it carries now. */
+interface TaskTimeSnapshot {
+  id: string;
+  employeeId: string;
+  title: string;
+  status: TaskStatus;
+  roles: TaskActorRole[];
+  current: CurrentTime;
+  /** The stored values as they are, for the guard that refuses to overwrite a concurrent change. */
+  storedUs: string | null;
+  storedException: string | null;
+}
+
+async function readTaskTimeSnapshot(taskId: string, viewer: string): Promise<TaskTimeSnapshot | null> {
+  const r = rows(await db.execute(sql`
+    SELECT t.id, t.employee_id, t.title, ${CANON} AS canonical_status,
+           t.allocated_us, t.duration_exception, ${VIEWER_ROLE_COLUMNS(viewer)}
+      FROM employee_tasks t
+     WHERE ${taskIdIs(taskId)}
+       AND ${visibleToSql(viewer)}
+     LIMIT 1`))[0];
+  if (!r) return null;
+  const exception = cleanTimeReason(r.duration_exception);
+  return {
+    id: String(r.id),
+    employeeId: String(r.employee_id),
+    title: String(r.title || ''),
+    status: canonicalStatus(r.canonical_status) || 'assigned',
+    roles: rolesFromRow(r),
+    current: { us: parseStoredUs(r.allocated_us), exception: exception || null },
+    storedUs: r.allocated_us === null || r.allocated_us === undefined ? null : String(r.allocated_us),
+    storedException: r.duration_exception === null || r.duration_exception === undefined ? null : String(r.duration_exception),
+  };
+}
+
+/**
+ * SET OR CHANGE A TASK'S TIME ALLOWED, or record that it has no set time and why.
+ *
+ * Checked before anything is written: the viewer can see the task, governs it (MANAGE), the work is still
+ * to be done, the choice is within the rules, and a change to something already set says why. A choice
+ * that would leave the task as it is writes nothing and says so.
+ *
+ * THE READ AND THE WRITE CANNOT DISAGREE, as in moveTask(). The UPDATE carries its own guards: the id, a
+ * status that is still to be done, actorHasAnyRoleSql() for MANAGE, and the values the checks were made
+ * against, so a concurrent change makes this write nothing rather than overwrite it unseen. The change
+ * record is written by the same statement, from the UPDATE's own RETURNING: no update without its record,
+ * no record without its update.
+ */
+export async function setTaskTime(
+  taskId: string,
+  actorUserId: string,
+  choice: TimeChoice,
+  opts: { reason?: string | null; ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; changed?: boolean; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  if (!actor || !id || !UUID_RE.test(actor) || !UUID_RE.test(id)) return { ok: false, error: NOT_AVAILABLE };
+
+  const checked = checkTimeChoice(choice);
+  if (!checked.ok) return { ok: false, error: checked.error };
+  const next = checked.choice;
+  const reason = cleanTimeReason(opts.reason);
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+
+    const snap = await readTaskTimeSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    if (!snap.roles.some((r) => MANAGE.indexOf(r) >= 0)) return { ok: false, error: TIME_NOT_YOURS };
+    if (TIME_SETTABLE_STATUSES.indexOf(snap.status) < 0) return { ok: false, error: TIME_LOCKED };
+
+    if (sameTime(snap.current, next)) return { ok: true, changed: false };
+    const why = changeReasonError(snap.current, reason);
+    if (why) return { ok: false, error: why };
+    const isChange = timeIsSet(snap.current);
+
+    const us = next.kind === 'duration' ? String(next.us) : null;
+    const exception = next.kind === 'exception' ? next.reason : null;
+
+    const r = rows(await db.execute(sql`
+      WITH upd AS (
+        UPDATE employee_tasks AS t
+           SET allocated_us = ${us}::bigint,
+               duration_exception = ${exception},
+               duration_set_by_user_id = ${actor}::uuid,
+               duration_set_at = NOW(),
+               updated_at = NOW()
+         WHERE ${taskIdIs(id)}
+           AND ${CANON} IN (${statusList(TIME_SETTABLE_STATUSES)})
+           AND ${actorHasAnyRoleSql(actor, MANAGE)}
+           AND t.allocated_us IS NOT DISTINCT FROM ${snap.storedUs}::bigint
+           AND t.duration_exception IS NOT DISTINCT FROM ${snap.storedException}::text
+        RETURNING t.id, t.allocated_us, t.duration_exception, t.duration_set_at
+      )
+      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)
+      SELECT upd.id, upd.allocated_us, upd.duration_exception, ${isChange ? reason : null}, ${actor}::uuid, upd.duration_set_at
+        FROM upd
+      RETURNING task_id`))[0];
+
+    // Zero rows after the checks passed: the task moved, its time changed, or a role went, in between.
+    if (!r?.task_id) return { ok: false, error: TIME_CHANGED_UNDERNEATH };
+
+    await logAudit({
+      userId: actor,
+      action: 'task.duration.set',
+      entity: 'employee_task',
+      entityId: snap.id,
+      diff: {
+        employeeId: snap.employeeId,
+        title: snap.title,
+        from: { allocatedUs: snap.current.us, exception: snap.current.exception },
+        to: next.kind === 'duration'
+          ? { allocatedUs: next.us, exception: null }
+          : { allocatedUs: null, exception: next.reason },
+        reason: isChange ? reason : null,
+        roles: snap.roles,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+
+    return { ok: true, changed: true };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: TIME_NOT_SET_UP };
+    logFail('setTaskTime', e);
     return { ok: false, error: WRITE_FAILED };
   }
 }
