@@ -168,6 +168,15 @@ In the order it will be done. Each item names what proves it finished.
   `SELECT outcome, COUNT(*) FROM employee_task_time_requests GROUP BY outcome;` The undo is
   `db/task-time-requests-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every
   request, and keeps what approvals already set on the tasks and in the record of the time allowed.
+- For the time worked on a task (the owner's report of 2026-12-30): pressing **Create module tables** (the
+  `task-work-time` module, which runs after `task-durations`), or pasting `db/task-work-time.sql` into the
+  Supabase SQL editor after `db/task-durations.sql`. It creates one empty table, `employee_task_time_entries`, with
+  three indexes, one of which lets a person have only one timer running. Then it switches row security on for
+  that table and takes every privilege on it away from the `anon` and `authenticated` roles. No existing table
+  changes. Until then nobody can record time worked: a task's page says it is not switched on yet. To check it
+  afterwards, counts only: `SELECT source, COUNT(*) FILTER (WHERE voided_at IS NULL) AS counting, COUNT(*) AS
+  entries FROM employee_task_time_entries GROUP BY source;` The undo is `db/task-work-time-rollback.sql`, which
+  does nothing until its `confirm` line is changed; it removes every entry of time worked, and no task.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -367,6 +376,23 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From the time worked on a task (2026-12-31).
+
+- A timer runs until its owner stops it. Nothing stops a timer left running, and nothing tells anybody
+  about one; the task's page and the board show it with a Stop, and its time counts once it stops,
+  however long that was.
+- Only the person who recorded an entry can void it. Whoever governs the task sees every entry and
+  cannot void one, or record time on it.
+- Time entered by hand is in India time only, on one day: work that ran past midnight is two entries.
+- The clock is the database's, a wall clock. Should it ever be set back past a running timer's start,
+  the stop records nothing for that timer rather than a negative length.
+- The time worked is read only where the time allowed is set up: with the entries table but without
+  the time allowed's columns, a task's page says recording time worked is not switched on yet.
+- Nothing compares the time recorded between people or tasks, and nothing follows from more recorded
+  than allowed (directive I.11.3). The daily time logs are a different record, and are neither read
+  nor changed.
+- A task's page lists its 100 newest entries; the figures count every entry.
+
 From asking for more time (2026-12-31).
 
 - Nobody is told a request is waiting except on the board, which lists what waits on its viewer: the task
@@ -385,9 +411,9 @@ From asking for more time (2026-12-31).
 
 From the time allowed for each task (2026-12-31).
 
-- Only the time allowed is recorded, and more time can be asked for (D2). Nothing records the time worked
-  or the time left (D3) or estimates it (D4), and nothing compares the time allowed with anything, so
-  nothing follows from it for anybody (directive I.11.3).
+- The time allowed is recorded, more time can be asked for (D2), and the people doing a task record the
+  time they worked, which its page takes from the time allowed (D3). Nothing estimates it yet (D4), and
+  nothing follows from any of it for anybody (directive I.11.3).
 - Tasks made before the columns exist, or while a form said a time allowed is not switched on, have none:
   their page says "Not set yet" until the person who assigned the task or the department lead sets it,
   which needs no reason the first time. Nothing asks them to.

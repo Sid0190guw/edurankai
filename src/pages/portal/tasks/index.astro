@@ -91,11 +91,15 @@ import {
   taskTimeReadiness,
   readTaskTimes,
   listTimeRequestsWaitingOn,
+  getMyRunningTimer,
+  readTaskWorkTotals,
+  stopTaskTimer,
   type TaskStatus,
   type TaskPriority,
   type BoardTask,
   type TaskTimeReadiness,
   type WaitingTimeRequest,
+  type RunningTimer,
 } from '@/lib/employee-tasks';
 import { shortInstant } from '@/lib/workforce/task-card-chips';
 import { civilToday } from '@/lib/page-safety';
@@ -106,6 +110,7 @@ import {
   formatTimeAllowed,
   type TimeFormValues,
 } from '@/lib/task-duration-rule';
+import { WORK_FIELDS, workedWords, atWords } from '@/lib/task-work-time-rule';
 import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
 import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 import FilterBar from '@/components/workforce/FilterBar.astro';
@@ -358,9 +363,9 @@ let assignTime: TimeFormValues = emptyTimeValues();
 let timeReadiness: TaskTimeReadiness | null = null;
 
 // ---------------------------------------------------------------------------------------------
-// THE WRITES. Three actions: assign a task, move a task, or change a display preference. All three
-// POST to this page. Two of them redirect; the assign form redirects on SUCCESS and re-renders on a
-// refusal, for the reason set out above assignError.
+// THE WRITES. Four actions: assign a task, move a task, stop a running timer, or change a display
+// preference. All four POST to this page. Three of them redirect; the assign form redirects on SUCCESS and
+// re-renders on a refusal, for the reason set out above assignError.
 // ---------------------------------------------------------------------------------------------
 if (Astro.request.method === 'POST') {
   // The gate runs above this block, so an unresolvable person cannot post a write even by hand.
@@ -540,6 +545,20 @@ if (Astro.request.method === 'POST') {
           msg = res.error || 'Could not move that task.';
         }
       }
+    } else if (action === 'timer_stop') {
+      // STOP A RUNNING TIMER (the sixth pass of src/lib/employee-tasks.ts): the viewer's own, by its id, on
+      // whichever task it runs. Here as well as on the task's page because somebody taken off a task, or whose
+      // task was handed in, can no longer reach that page's control, and a timer left running has to stop.
+      const res = await stopTaskTimer(viewerUserId, String(fd.get(WORK_FIELDS.entryId) || ''), {
+        ipAddress: Astro.clientAddress,
+      });
+      if (res.ok) {
+        bad = 0;
+        const worked = workedWords(res.workedUs);
+        msg = worked ? 'Timer stopped, with ' + worked + ' recorded.' : 'Timer stopped.';
+      } else {
+        msg = res.error || 'Could not stop the timer.';
+      }
     } else if (!renderInstead) {
       return Astro.redirect(selfUrl);
     }
@@ -616,6 +635,22 @@ const timeAllowedText = (taskId: string): string | null => {
   if (t.exception) return 'No set time';
   return 'Not set';
 };
+// THE TIME RECORDED ON EACH CARD (the sixth pass), in one more read over the same ids, beside the time allowed
+// in the card's expansion. Read once the time allowed is set up. A failed read draws nothing on any card, and
+// a task nobody has recorded time on says None only when the read worked: an unread value is not an absent one.
+let workedOk = false;
+let workedById: any = {};
+if (mayUse && boardOk && timeReadiness === 'ready' && allTasks.length > 0) {
+  const wv = await readTaskWorkTotals(viewerUserId, allTasks.map((t) => t.id));
+  workedOk = wv.ok;
+  workedById = wv.byId || {};
+}
+const timeRecordedText = (taskId: string): string | null => {
+  if (!workedOk) return null;
+  const us = workedById[taskId];
+  return us ? workedWords(us) : 'None';
+};
+
 const timeNotice = timeReadiness === 'unknown'
   ? 'We could not check just now whether a time allowed can be recorded, so this task is created without one. You can set it on the task page afterwards.'
   : 'Recording a time allowed is not switched on yet, so this task is created without one.';
@@ -635,6 +670,24 @@ if (mayUse && timeReadiness === 'ready') {
   waitingUnread = !waiting.ok && waiting.reason === 'lookup-failed';
 }
 const waitingToday = civilToday();
+
+// THIS VIEWER'S RUNNING TIMER, wherever it is (the sixth pass): the board is where somebody who can no longer
+// open the task, because they were taken off it, can still stop a timer they left running on it. A database
+// without the table answers not-set-up and the board says nothing; a failed read says so.
+let myTimer: RunningTimer | null = null;
+let myTimerUnread = false;
+if (mayUse && timeReadiness === 'ready') {
+  const mine = await getMyRunningTimer(viewerUserId);
+  myTimer = mine.ok ? mine.running : null;
+  myTimerUnread = !mine.ok && mine.reason === 'lookup-failed';
+}
+const myTimerSince = myTimer
+  ? 'Since ' + atWords(myTimer.startedAt, waitingToday) + ': '
+    + (workedWords(myTimer.runningUs) || 'less than a minute') + ' when this page was loaded. It counts once you stop it.'
+  : '';
+const myTimerHref = myTimer && myTimer.title !== null
+  ? '/portal/tasks/' + encodeURIComponent(myTimer.taskId) + '#worked'
+  : null;
 const waitingTitle = waitingAsks.length === 1
   ? 'A request for more time is waiting on you'
   : (waitingMore ? 'More than ' + waitingAsks.length : String(waitingAsks.length)) + ' requests for more time are waiting on you';
@@ -926,6 +979,26 @@ try {
         {madeId && <a class="link wf-focusable note__link" href={'/portal/tasks/' + madeId}>Open the task</a>}
       </span>
     </p>
+  )}
+
+  {myTimer && (
+    <section class="panel running" aria-labelledby="running-title">
+      <h2 class="panel__title" id="running-title">Your timer is running</h2>
+      <p class="panel__body">
+        {myTimerHref
+          ? <span>{'On '}<a class="link wf-focusable" href={myTimerHref}>{myTimer.title}</a>{'. '}</span>
+          : <span>On a task you are no longer on. </span>}
+        {myTimerSince}
+      </p>
+      <form method="POST" action={selfUrl} class="running__form">
+        <input type="hidden" name="action" value="timer_stop"/>
+        <input type="hidden" name={WORK_FIELDS.entryId} value={myTimer.entryId}/>
+        <button class="running__stop wf-focusable" type="submit">Stop the timer</button>
+      </form>
+    </section>
+  )}
+  {myTimerUnread && (
+    <p class="note" data-wf-tone="info">Whether a timer of yours is running could not be read just now.</p>
   )}
 
   {waitingRows.length > 0 && (
@@ -1335,6 +1408,7 @@ try {
                       statusChangedAt={t.statusChangedAt}
                       completedAt={t.completedAt}
                       timeAllowed={timeAllowedText(t.id)}
+                      timeRecorded={timeRecordedText(t.id)}
                       detailsLabel="Details"
                     >
                       {/* THE REAL MECHANISM. Options come from t.allowedTransitions, which the
@@ -1543,6 +1617,22 @@ try {
   }
   .waiting__item:first-child { border-top: 0; }
   .waiting__who { font-size: var(--wf-t-meta); color: var(--wf-ink-3); }
+
+  /* This viewer's running timer: a state to see and end, so a panel of its own with one button. */
+  .running__form { margin: var(--wf-s-2) 0 0; }
+  .running__stop {
+    min-height: var(--wf-touch);
+    padding: 0 var(--wf-s-4);
+    border: 1px solid var(--wf-ink);
+    border-radius: var(--wf-r-sm);
+    background: var(--wf-ink);
+    color: var(--wf-on-solid);
+    font-family: inherit;
+    font-size: var(--wf-t-meta);
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .running__stop:active { opacity: 0.8; }
   .link { color: var(--wf-info-text); }
 
   .tally {
