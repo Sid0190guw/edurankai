@@ -39,6 +39,7 @@ import Dialog from '@/components/workforce/Dialog.astro';
 import PermissionGate from '@/components/workforce/PermissionGate.astro';
 import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 import MoreTimeFields from '@/components/workforce/MoreTimeFields.astro';
+import WorkTimeFields from '@/components/workforce/WorkTimeFields.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { civilToday } from '@/lib/page-safety';
@@ -64,6 +65,11 @@ import {
   askForMoreTime,
   decideTimeRequest,
   withdrawTimeRequest,
+  getTaskWorkTime,
+  startTaskTimer,
+  stopTaskTimer,
+  addHandTime,
+  voidTimeEntry,
   type TaskStatus,
   type TaskActorRole,
   type TaskCollaboratorRole,
@@ -72,6 +78,9 @@ import {
   type TaskTimeView,
   type TaskTimeRequestsView,
   type TimeRequest,
+  type TaskWorkTimeView,
+  type WorkEntry,
+  type WorkPerson,
 } from '@/lib/employee-tasks';
 import {
   readTimeChoice,
@@ -79,13 +88,24 @@ import {
   timeValuesFrom,
   emptyTimeValues,
   TIME_FIELDS,
+  TIME_REASON_MAX,
 } from '@/lib/task-duration-rule';
 import {
   readTimeAskForm,
   askWords,
   addDays,
+  dayWords,
   ASK_FIELDS,
 } from '@/lib/task-time-request-rule';
+import {
+  WORK_FIELDS,
+  readHandEntryForm,
+  workedWords,
+  timeLeft,
+  leftWords,
+  atWords,
+  spanWords,
+} from '@/lib/task-work-time-rule';
 import { shortInstant } from '@/lib/workforce/task-card-chips';
 
 const user = Astro.locals.user as any;
@@ -161,7 +181,7 @@ const detailUrl = (over: any = {}): string => {
 const selfUrl = basePath;
 
 // ---------------------------------------------------------------------------------------------
-// THE WRITES. Eleven actions, every one of them a plain form POST, every one of them re-authorised by
+// THE WRITES. Fifteen actions, every one of them a plain form POST, every one of them re-authorised by
 // the engine inside the statement that performs it. An action the viewer cannot take is not
 // rendered — and would be refused here anyway, which is the half that actually matters.
 // ---------------------------------------------------------------------------------------------
@@ -331,6 +351,49 @@ if (Astro.request.method === 'POST') {
       } else {
         msg = res.error || 'Could not record that decision.';
       }
+    } else if (action === 'work_start') {
+      // THE TIME WORKED (the sixth pass). The engine checks that the viewer is doing the work, that it is still
+      // to be done and that no timer of theirs is running anywhere, and takes the start from its own clock.
+      const res = await startTaskTimer(taskId, viewerUserId, { ipAddress: ip });
+      if (res.ok) { bad = 0; msg = 'Your timer is running. Stop it when you stop working on this task.'; }
+      else { msg = res.error || 'Could not start the timer.'; }
+    } else if (action === 'work_stop') {
+      // Only a timer of the viewer's own, running, on this task. The end is the database's clock.
+      const res = await stopTaskTimer(viewerUserId, String(fd.get(WORK_FIELDS.entryId) || ''), { taskId, ipAddress: ip });
+      if (res.ok) {
+        bad = 0;
+        const worked = workedWords(res.workedUs);
+        msg = worked ? 'Timer stopped, with ' + worked + ' recorded.' : 'Timer stopped.';
+      } else {
+        msg = res.error || 'Could not stop the timer.';
+      }
+    } else if (action === 'work_add') {
+      // A stretch typed in by hand. readHandEntryForm() reads the shapes; the engine judges it against the
+      // clock, the task and everything else the viewer has recorded, and writes it under the same guards.
+      const read = readHandEntryForm((n: string) => String(fd.get(n) || ''));
+      if (!read.ok) {
+        msg = read.error;
+      } else {
+        const res = await addHandTime(taskId, viewerUserId, read.entry, { ipAddress: ip });
+        if (res.ok) {
+          bad = 0;
+          msg = 'Added ' + workedWords(res.workedUs) + ', ' + read.entry.from + ' to ' + read.entry.to
+            + ' on ' + dayWords(read.entry.day) + '.';
+        } else {
+          msg = res.error || 'Could not add that time.';
+        }
+      }
+    } else if (action === 'work_void') {
+      // Only an entry of the viewer's own, stopped, with a reason. It stays in the record, struck through.
+      const res = await voidTimeEntry(
+        taskId,
+        viewerUserId,
+        String(fd.get(WORK_FIELDS.entryId) || ''),
+        String(fd.get(WORK_FIELDS.voidReason) || ''),
+        { ipAddress: ip },
+      );
+      if (res.ok) { bad = 0; msg = 'That entry is voided. It stays in the record, struck through, and no longer counts.'; }
+      else { msg = res.error || 'Could not void that entry.'; }
     } else if (action === 'collab_add') {
       const targetUserId = String(fd.get('user_id') || '').trim();
       const role = String(fd.get('role') || '').trim();
@@ -419,6 +482,10 @@ if (detail) timeView = await getTaskTimeView(taskId, viewerUserId);
 // ASKING FOR MORE TIME (the fifth pass). Read once the task resolved; its own failure is its own sentence.
 let timeAsks: TaskTimeRequestsView | null = null;
 if (detail) timeAsks = await getTaskTimeRequests(taskId, viewerUserId);
+
+// THE TIME WORKED (the sixth pass). Read once the task resolved; its own failure is its own sentence.
+let workView: TaskWorkTimeView | null = null;
+if (detail) workView = await getTaskWorkTime(taskId, viewerUserId);
 
 // ---------------------------------------------------------------------------------------------
 // WHAT THIS VIEWER MAY DO. Every one of these comes from the engine — from the transitions it
@@ -643,6 +710,84 @@ const askMaxDue = asks ? asks.latestDueOn : null;
 const showAsks = !!asks && (!!openAsk || mayAskMore || !!askRefusalNote || pastAsks.length > 0);
 // "Not switched on" and "could not be read" are said only to the people who would ask or decide.
 const asksConcernViewer = viewerRoles.some((r) => r === 'assignee' || r === 'co_assignee' || r === 'assigner' || r === 'lead');
+
+// What the Time worked block says, worked out here so the markup below only renders it. The engine decides
+// who records, stops and voids, and returns the entries, their notes and the time per person only to the
+// person who recorded them and to the people who govern the task; this only words what it returned.
+const workState: 'ok' | 'off' | 'failed' = !workView
+  ? 'failed'
+  : (workView.ok && workView.reason === 'ok' ? 'ok' : (workView.reason === 'not-set-up' ? 'off' : 'failed'));
+const work: TaskWorkTimeView | null = workState === 'ok' ? workView : null;
+// "Not switched on" and "could not be read" are said only to the people who record time here or govern the
+// task: the same people as for asking for more time.
+const workConcernsViewer = asksConcernViewer;
+const workToday = work ? work.today : todayIso;
+const firstUpper = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+const workTotal = work ? firstUpper(workedWords(work.totalUs)) : '';
+// Nothing counted, nobody's stretch stopped, and yet a stretch that still counts began: a timer is running.
+const workOnlyRunning = !!work && work.totalUs === 0 && work.people === 0 && !!work.firstStartedAt;
+const workByLine = work && work.totalUs > 0
+  ? 'Recorded by ' + (work.people === 1 ? 'one person' : work.people + ' people') + '.'
+    + (work.firstStartedAt ? ' The first stretch began at ' + atWords(work.firstStartedAt, workToday) + '.' : '')
+  : '';
+const workMine = work && work.people > 1 && work.mineUs > 0
+  ? 'Of that, you recorded ' + workedWords(work.mineUs) + '.'
+  : '';
+const workLeft = work ? timeLeft(work.allocatedUs, work.totalUs) : null;
+const workLeftLine = workLeft ? leftWords(workLeft) : '';
+const workOver = !!workLeft && workLeft.kind === 'over';
+const workHere = work ? work.running : null;
+const workHereLine = workHere
+  ? 'Your timer has been running since ' + atWords(workHere.startedAt, workToday) + ': '
+    + (workedWords(workHere.runningUs) || 'less than a minute') + ' when this page was loaded. It counts once you stop it.'
+  : '';
+const workElsewhere = work ? work.runningElsewhere : null;
+const workElsewhereSince = workElsewhere ? atWords(workElsewhere.startedAt, workToday) : '';
+const workElsewhereHref = workElsewhere && workElsewhere.title !== null
+  ? '/portal/tasks/' + encodeURIComponent(workElsewhere.taskId) + '#worked'
+  : '/portal/tasks';
+// The sentence around the link: the task's own page while they can still see it, the board when they cannot.
+const workElsewhereLead = !workElsewhere ? ''
+  : (workElsewhere.title === null
+    ? 'Your timer is running on a task you are no longer on, since ' + workElsewhereSince + '. '
+    : 'Your timer is running on another task, since ' + workElsewhereSince + ': ');
+const workElsewhereLink = !workElsewhere ? ''
+  : (workElsewhere.title === null ? 'Stop it from your task board' : workElsewhere.title);
+const workElsewhereTail = !workElsewhere ? ''
+  : (workElsewhere.title === null
+    ? ' before you start one here.'
+    : '. Only one timer runs at a time, so stop that one before you start one here.');
+const workRecordNote = work && work.doing ? work.recordNote : null;
+const mayStartTimer = !!work && work.mayRecord && !workHere && !workElsewhere;
+const mayAddByHand = !!work && work.mayRecord;
+const workWho = (name: string | null, mine: boolean): string =>
+  (mine ? 'You' : (name || 'Someone whose name is not on record'));
+const workEntries = (work ? work.entries : []).map((e: WorkEntry) => {
+  const how = e.source === 'hand' ? 'entered by hand at ' + atWords(e.recordedAt, workToday) : 'by the timer';
+  const who = work && work.seesEveryone ? workWho(e.whoName, e.mine) : '';
+  return {
+    id: e.id,
+    length: e.endedAt
+      ? (firstUpper(workedWords(e.workedUs)) || 'No time')
+      : firstUpper(workedWords(e.runningUs) || 'less than a minute') + ' so far',
+    span: e.endedAt ? spanWords(e.startedAt, e.endedAt, workToday) : 'still running, ' + spanWords(e.startedAt, null, workToday),
+    how: who ? who + ', ' + how : firstUpper(how),
+    note: e.note || '',
+    voided: !!e.voidedAt,
+    voidLine: e.voidedAt
+      ? 'Voided by ' + (e.mine ? 'you' : (e.voidedByName || 'someone whose name is not on record'))
+        + ' at ' + atWords(e.voidedAt, workToday) + '.' + (e.voidReason ? ' Why: ' + e.voidReason : '')
+      : '',
+    mayVoid: e.mine && !!e.endedAt && !e.voidedAt,
+  };
+});
+const workEntriesTitle = (work && work.seesEveryone ? 'All entries' : 'Your entries')
+  + ' (' + (work && work.entriesMore ? 'the latest ' + workEntries.length : String(workEntries.length)) + ')';
+// The time per person, for the people who govern the task only: the engine returns it to nobody else.
+const workPeople = (work && work.seesEveryone ? work.byPerson : []).map((p: WorkPerson) => (
+  workWho(p.name, p.mine) + ': ' + (workedWords(p.totalUs) || 'nothing counted yet')
+    + (p.running ? ', and a timer running now' : '') + '.'
+));
 
 const pageTitle = task
   ? (task.title || 'Untitled task') + ' - EduRankAI'
@@ -1060,6 +1205,153 @@ const pageTitle = task
               </div>
             )}
           </section>
+
+          {/* ---------------------------- time worked ---------------------------- */}
+          {/* The time the people doing the task recorded on it themselves (directive I.4, I.5), with a timer
+              whose two ends are the server's clock, or by hand, and the time allowed less what was recorded.
+              Being signed in or having the page open records nothing. Who may record, stop and void, and who
+              sees the entries, is the engine's answer (the sixth pass). */}
+          {(workState === 'ok' || workConcernsViewer) && (
+            <section class="block" id="worked">
+              <h2 class="block__h">Time worked</h2>
+
+              {workState === 'failed' && (
+                <p class="quiet">
+                  The time worked could not be read just now. Nothing has been lost. Try again in a moment.
+                </p>
+              )}
+
+              {workState === 'off' && (
+                <p class="quiet">Recording time worked is not switched on yet.</p>
+              )}
+
+              {work && (
+                <div>
+                  {workTotal
+                    ? <p class="time__value">{workTotal}</p>
+                    : (
+                      <p class="quiet">
+                        {workOnlyRunning
+                          ? 'Nothing counted yet. A timer is running, and its time counts once it is stopped.'
+                          : 'Nothing recorded yet.'}
+                      </p>
+                    )}
+                  {workByLine && <p class="quiet">{workByLine}</p>}
+                  {workMine && <p class="quiet">{workMine}</p>}
+                  {workLeftLine && (
+                    <p class="quiet">
+                      {workLeftLine}
+                      {workOver && mayAskMore && (
+                        <span>{' '}<a class="link wf-focusable" href="#more-time">Ask for more time</a></span>
+                      )}
+                    </p>
+                  )}
+
+                  {workHere && (
+                    <div class="work__running">
+                      <p class="ask__line">{workHereLine}</p>
+                      <form method="POST" action={selfUrl} class="form">
+                        <input type="hidden" name="action" value="work_stop"/>
+                        <input type="hidden" name="task_id" value={task.id}/>
+                        <input type="hidden" name={WORK_FIELDS.entryId} value={workHere.entryId}/>
+                        <button class="btn btn--primary wf-focusable" type="submit">Stop the timer</button>
+                      </form>
+                    </div>
+                  )}
+
+                  {/* One line, so no space falls between the link and the full stop after it. */}
+                  {workElsewhere && (
+                    <p class="quiet">{workElsewhereLead}<a class="link wf-focusable" href={workElsewhereHref}>{workElsewhereLink}</a>{workElsewhereTail}</p>
+                  )}
+
+                  {workRecordNote && <p class="quiet">{workRecordNote}</p>}
+
+                  {mayStartTimer && (
+                    <form method="POST" action={selfUrl} class="form">
+                      <input type="hidden" name="action" value="work_start"/>
+                      <input type="hidden" name="task_id" value={task.id}/>
+                      <button class="btn btn--primary wf-focusable" type="submit">Start the timer</button>
+                      <p class="form__hint">
+                        It starts now and runs until you stop it, here or from your task board. Closing this page
+                        does not stop it.
+                      </p>
+                    </form>
+                  )}
+
+                  {mayAddByHand && (
+                    <details class="time__edit">
+                      <summary class="btn wf-focusable">Add time by hand</summary>
+                      <form method="POST" action={selfUrl} class="form">
+                        <input type="hidden" name="action" value="work_add"/>
+                        <input type="hidden" name="task_id" value={task.id}/>
+                        <WorkTimeFields idPrefix="work" today={work.today} firstDay={work.firstDay} />
+                        <p class="form__hint">
+                          For work done away from this page. It is marked as entered by hand, with when you entered it.
+                        </p>
+                        <button class="btn btn--primary wf-focusable" type="submit">Add the time</button>
+                      </form>
+                    </details>
+                  )}
+
+                  {workPeople.length > 0 && (
+                    <div class="form--sep">
+                      <h3 class="ask__h">By person, in name order</h3>
+                      <ul class="work__people">
+                        {workPeople.map((line) => <li class="work__person">{line}</li>)}
+                      </ul>
+                    </div>
+                  )}
+
+                  {workEntries.length > 0 && (
+                    <details class="time__log">
+                      <summary class="time__logsummary wf-focusable">{workEntriesTitle}</summary>
+                      <ol class="time__list">
+                        {workEntries.map((e) => (
+                          <li class="time__item">
+                            {e.voided
+                              ? <s class="work__main"><span class="time__what">{e.length}</span>{', ' + e.span}</s>
+                              : <span class="work__main"><span class="time__what">{e.length}</span>{', ' + e.span}</span>}
+                            <span class="time__who">{e.how}</span>
+                            {e.note && <span class="time__note">{'Note: ' + e.note}</span>}
+                            {e.voided && <span class="time__note">{e.voidLine}</span>}
+                            {e.mayVoid && (
+                              <details class="time__edit">
+                                <summary class="btn btn--small wf-focusable">
+                                  Void
+                                  <span class="wf-sr-only">{' the entry ' + e.span}</span>
+                                </summary>
+                                <form method="POST" action={selfUrl} class="form">
+                                  <input type="hidden" name="action" value="work_void"/>
+                                  <input type="hidden" name="task_id" value={task.id}/>
+                                  <input type="hidden" name={WORK_FIELDS.entryId} value={e.id}/>
+                                  <label class="form__label" for={'void-' + e.id}>Why it is being voided</label>
+                                  <textarea class="form__field" id={'void-' + e.id} name={WORK_FIELDS.voidReason} rows="2"
+                                    maxlength={TIME_REASON_MAX} required placeholder="Such as: entered twice, or the wrong task"></textarea>
+                                  <p class="form__hint">It stays in the record, struck through, with your reason, and no longer counts.</p>
+                                  <button class="btn wf-focusable" type="submit">Void this entry</button>
+                                </form>
+                              </details>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                      {work.entriesMore && (
+                        <p class="quiet">
+                          {'Only the latest ' + workEntries.length + ' entries are listed. The figures above count every entry.'}
+                        </p>
+                      )}
+                    </details>
+                  )}
+
+                  <p class="quiet">
+                    Only the people doing this task record time on it, each for themselves, with the timer or by
+                    hand. Being signed in or having this page open records nothing. Nothing happens automatically
+                    because of these figures.
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* --------------------------- collaborators -------------------------- */}
           <section class="block" id="people">
@@ -1556,6 +1848,41 @@ const pageTitle = task
     color: var(--wf-ink);
     overflow-wrap: anywhere;
   }
+
+  /* ------------------------------ time worked ------------------------------ */
+
+  /* A running timer is a state the person needs to see and end, so it sits in a box of its own. Not a
+     colour: a border and the words say it. */
+  .work__running {
+    margin: 0 0 var(--wf-s-3);
+    padding: var(--wf-s-3);
+    border: 1px solid var(--wf-line-strong);
+    border-radius: var(--wf-r-md);
+    background: var(--wf-raised);
+    min-width: 0;
+  }
+
+  .work__running .btn { margin-top: var(--wf-s-1); }
+
+  .work__people {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .work__person {
+    padding: var(--wf-s-1) 0;
+    border-bottom: 1px solid var(--wf-line);
+    font-size: var(--wf-t-meta);
+    overflow-wrap: anywhere;
+  }
+
+  .work__person:last-child { border-bottom: none; }
+
+  .work__main { overflow-wrap: anywhere; }
+
+  /* A voided entry stays in the record, struck through; the line under it says who voided it and why. */
+  s.work__main { color: var(--wf-ink-3); }
 
   /* ------------------------------- the columns ----------------------------- */
 

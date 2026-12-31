@@ -509,6 +509,8 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Task time allowed (record of settings)', table: 'employee_task_duration_changes', owner: 'src/lib/task-duration-schema.ts' },
   // Absent, every task page says asking for more time is not switched on, and nothing else changes.
   { module: 'Task requests for more time', table: 'employee_task_time_requests', owner: 'src/lib/task-time-request-schema.ts' },
+  // Absent, every task page says recording time worked is not switched on, and nothing else changes.
+  { module: 'Task time worked', table: 'employee_task_time_entries', owner: 'src/lib/task-work-time-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

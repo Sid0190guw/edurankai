@@ -344,6 +344,12 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // there. Until it runs each task page says asking for more time is not switched on yet. Also
   // db/task-time-requests.sql for a hand run, and db/task-time-requests-rollback.sql.
   { name: 'task-time-requests', run: async () => (await import('@/lib/task-time-request-schema')).ensureTaskTimeRequestSchema() },
+  // THE TIME WORKED ON A TASK (the owner, 2026-12-30; directive I.5, I.6 and I.8): one table,
+  // employee_task_time_entries, with at most one running timer per person. After task-durations on purpose: a
+  // task's page reads the time allowed to say how much of it is left. Until it runs each task page says
+  // recording time worked is not switched on yet. Also db/task-work-time.sql for a hand run, and
+  // db/task-work-time-rollback.sql.
+  { name: 'task-work-time', run: async () => (await import('@/lib/task-work-time-schema')).ensureTaskWorkTimeSchema() },
   { name: 'expenses', run: async () => (await import('@/lib/expenses')).ensureExpenseSchema() },
   { name: 'fee-waiver', run: async () => (await import('@/lib/fee-waiver')).ensureFeeWaiverSchema() },
   { name: 'fee-waiver-coupons', run: async () => (await import('@/lib/fee-waiver-coupons')).ensureCouponSchema() },

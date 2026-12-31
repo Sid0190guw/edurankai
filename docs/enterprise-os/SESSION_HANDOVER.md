@@ -289,13 +289,22 @@ Last updated: 2026-12-31.
   the work is still to be done. Each setting is written with its record in one statement
   (`employee_task_duration_changes`). Nothing compares it with the time taken. It needs Create module tables (the
   `task-durations` module). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The time allowed for each task").
-- Asking for more time (this pull request; the owner's report of 2026-12-30, directive I.6.2, I.9.2, I.11.4 and
+- Asking for more time (#102, checked live; the owner's report of 2026-12-30, directive I.6.2, I.9.2, I.11.4 and
   II.5). The person doing a task asks for a longer time allowed, a later due date or both, with a reason, while the
   work is still to be done; one request is open per task, and the asker can withdraw it. The person who assigned
   the task or the department lead approves it, which sets what it asked for in the same statement that closes it
   and writes the record of the time allowed, or declines it with a reason. The reason and the note are read only
   by the asker and the deciders. The board lists what waits on its viewer. It needs Create module tables (the
   `task-time-requests` module). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Asking for more time").
+- The time worked on a task (this pull request; the owner's report of 2026-12-30, directive I.3, I.4, I.5, I.6,
+  I.8, I.12 and I.14). The people doing a task record the time they spend on it, each for themselves: a timer
+  started and stopped on the task's page, whose two ends are the database's clock, or a span entered by hand in
+  India time and marked as such. One timer runs per person, and nothing a person records may overlap anything
+  else they recorded. A mistake is voided with a reason and stays in the record, struck through. The page shows
+  the time recorded and the time allowed less it; the entries and the time per person are read only by the
+  person who recorded them and the people who govern the task. The board shows a running timer with its own
+  Stop, and each card the time recorded. It needs Create module tables (the `task-work-time` module). See
+  [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Time worked on a task").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -303,8 +312,8 @@ Last updated: 2026-12-31.
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
     person's lead or above (#98);
   - a log of the mail people send from the company's addresses (#100);
-  - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, this pull
-    request), then the time worked and the time left (D3) and estimates (D4).
+  - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, #102), the
+    time worked and the time left (D3, this pull request), then estimates (D4).
 
 ## How to resume
 

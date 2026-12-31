@@ -69,6 +69,7 @@ import { rolesHolding } from '@/lib/auth/capability';
 import { logAudit } from '@/lib/audit';
 import { ensureTaskTimeSchema } from '@/lib/task-duration-schema';
 import { ensureTaskTimeRequestSchema } from '@/lib/task-time-request-schema';
+import { ensureTaskWorkTimeSchema } from '@/lib/task-work-time-schema';
 import { civilToday } from '@/lib/page-safety';
 import {
   changeReasonError,
@@ -92,6 +93,15 @@ import {
   latestDueOn,
   type AskBaseline,
 } from '@/lib/task-time-request-rule';
+import {
+  WORK_TIME_ZONE,
+  checkHandEntry,
+  checkVoidReason,
+  clockOf,
+  dayOfInstant,
+  type HandSpan,
+  type WorkSource,
+} from '@/lib/task-work-time-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared before everything that
 // uses it: `const` is not hoisted, and a handler reaching a later declaration has taken pages down
@@ -210,6 +220,14 @@ export const TIME_SETTABLE_STATUSES: TaskStatus[] = TASK_STATUSES.filter(
 export const TIME_ASKABLE_STATUSES: TaskStatus[] = TIME_SETTABLE_STATUSES.filter(
   (s) => NOT_YET_GIVEN_STATUSES.indexOf(s) < 0,
 );
+
+/**
+ * When time worked may be recorded on a task, by a timer started or by hand: while the work has been given out
+ * and is still to be done, the same statuses more time may be asked in. Once it has been handed in or closed,
+ * the record of the time it took is closed with it; a timer still running can always be stopped, and a mistake
+ * always voided, because neither adds any time. Derived from the lists above, never typed out.
+ */
+export const TIME_RECORDABLE_STATUSES: TaskStatus[] = TIME_ASKABLE_STATUSES.slice();
 
 /**
  * The old names, mapped once. 'open' meant "given out, not started" — that is `assigned`. 'done'
@@ -3947,6 +3965,758 @@ export async function withdrawTimeRequest(
   } catch (e: any) {
     if (timeSchemaMissing(e)) return { ok: false, error: REQUESTS_NOT_SET_UP };
     logFail('withdrawTimeRequest', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// SIXTH PASS — THE TIME WORKED ON A TASK, AND THE TIME LEFT (the owner, 2026-12-30; directive I.3, I.4, I.5,
+// I.6, I.8, I.12 and I.14).
+//
+// WHAT IT IS. A record, kept by the people doing a task, of the time they spent on it: one row in
+// employee_task_time_entries per stretch of time, in the name of the person who recorded it. There are two
+// ways, and both are that person's own act. A timer, started and stopped on the task's page, whose two ends
+// are the database's clock (NOW()), never the browser's (I.3). Or a span typed in by hand, in India time, for
+// work done away from the page; it says it was entered by hand, and when. Nothing is ever recorded because
+// somebody is signed in, has a page open or is moving a mouse (I.5): the time is what the person recorded and
+// nothing else. The rules for a hand entry, and how times read, are in src/lib/task-work-time-rule.ts; the
+// table is in src/lib/task-work-time-schema.ts. The daily time logs are a different record and are not read.
+//
+// WHO RECORDS: whoever is doing the work (RECORD_TIME: the assignee, or somebody named as working on it), for
+// themselves only; nobody records time in somebody else's name. WHEN: while the work has been given out and is
+// still to be done (TIME_RECORDABLE_STATUSES). A running timer can always be stopped by its owner, from the
+// task's page or the board, even after the task has moved on or they were taken off it: a stop adds nothing
+// that was not already running. A mistake is voided by the person who recorded it, with a reason, and the
+// entry stays in the record, struck through (I.14). Nothing is edited and nothing is deleted.
+//
+// ONE STRETCH OF TIME IS RECORDED ONCE (I.8). A person has at most one running timer, on any task, and the
+// database holds that with a unique index. Nothing a person records may overlap anything else they recorded,
+// on this task or another, a running timer included. That rule spans rows, so no index can hold it: each write
+// that adds time runs in a transaction that first takes a lock on the person (pg_advisory_xact_lock), so two
+// of their writes at the same moment run one after the other, and the second one's check, a later statement
+// than the lock, sees the first one's row.
+//
+// THE TIME LEFT is the time allowed (the fourth pass) less the time recorded on the task, by everybody, in
+// entries that have stopped and are not voided. A running timer is shown as running and counted once it stops.
+// NOT A PENALTY (I.11.3): more recorded than allowed is said in plain words and nothing follows from it; the
+// person doing the work can ask for more time (the fifth pass).
+//
+// WHO SEES WHAT. How much has been recorded on the task, by how many people, since when, and the time left are
+// part of the task, visible to whoever can see it, as the time allowed is (I.4: "recorded execution
+// duration"). The entries themselves, with their notes, and the time per person are read only by the person
+// who recorded them and by the people who govern the task (MANAGE), chosen in the WHERE clause. Nothing ranks
+// anybody: the time per person is in name order. The audit records go under their own entity, so the task's
+// activity trail does not fill up with every timer, and they carry no note and no reason.
+//
+// NEW SCHEMA CANNOT TAKE DOWN OLD SURFACES. No reader that existed before names the new table. Every reader
+// below reports 'not-set-up' for a database without it (42P01) or without the fourth pass's columns (42703).
+// -------------------------------------------------------------------------------------------------
+
+/** Who records time on a task: the people doing it, each for themselves. Governing a task is not doing it. */
+const RECORD_TIME: TaskActorRole[] = ['assignee', 'co_assignee'];
+
+/** The audit records of time worked go under their own entity, so the task's activity trail is not filled. */
+const WORK_AUDIT_ENTITY = 'employee_task_time_entry';
+
+/** The lock a write that adds time takes on the person first: one key per person, whatever the task. */
+const WORK_LOCK_PREFIX = 'task-work-time:';
+
+/** At most this many entries are read for one task's page. The totals are always over every entry. */
+const WORK_ENTRY_LIMIT = 100;
+
+/** How long the entry `e`, a running timer, has run so far, by the database's clock: never less than zero. */
+const ELAPSED_US: SQL = sql`GREATEST(0, (EXTRACT(EPOCH FROM (NOW() - e.started_at)) * 1000000)::bigint)`;
+
+const WORK_NOT_SET_UP = 'Recording time worked is not switched on yet, so nothing was saved.';
+const WORK_NOT_YOURS = 'Time on a task is recorded by the people doing it, each for themselves.';
+const WORK_NOT_GIVEN = 'This task has not been given out yet, so there is no work to record time on.';
+const WORK_LOCKED = 'Time is recorded while the work is still to be done. This task has been handed in or closed.';
+const TIMER_ALREADY_HERE = 'Your timer is already running on this task.';
+const TIMER_JUST_STARTED = 'A timer of yours was started a moment ago, perhaps in another tab. Only one timer runs '
+  + 'at a time: stop that one first.';
+const TIMER_GONE = 'That timer is not running any more. Reload the page to see what was recorded.';
+const ENTRY_RUNNING = 'That entry is a timer that is still running. Stop it first, then void it if it was a mistake.';
+const ENTRY_GONE = 'That is not an entry you can void. It may have been voided already: reload the page to see '
+  + 'where it stands.';
+const HAND_FUTURE = 'That ends later than now. Time can be entered once it has been worked.';
+
+/** One stretch of time on a task, as this viewer may read it. */
+export interface WorkEntry {
+  id: string;
+  /** The person who recorded it. */
+  whoName: string | null;
+  /** This viewer recorded it. */
+  mine: boolean;
+  source: WorkSource;
+  startedAt: string;
+  /** Null while a timer is running. */
+  endedAt: string | null;
+  /** Whole microseconds. Null while a timer is running. */
+  workedUs: number | null;
+  /** How long a running timer has run so far, by the database's clock. Null once it has stopped. */
+  runningUs: number | null;
+  /** When it was written: for a hand entry, when it was typed in. */
+  recordedAt: string;
+  /** The note on a hand entry, in the words of the person who entered it. */
+  note: string | null;
+  voidedAt: string | null;
+  voidedByName: string | null;
+  voidReason: string | null;
+}
+
+/** How much one person has recorded on a task, for the people who govern it. */
+export interface WorkPerson {
+  name: string | null;
+  mine: boolean;
+  /** Stopped and not voided. */
+  totalUs: number;
+  /** A timer of theirs is running on it now. */
+  running: boolean;
+}
+
+/** A person's running timer, wherever it is. */
+export interface RunningTimer {
+  entryId: string;
+  taskId: string;
+  /** The task's title, or null when the person can no longer see the task. */
+  title: string | null;
+  startedAt: string;
+  /** How long it has run so far, by the database's clock. */
+  runningUs: number;
+}
+
+export interface TaskWorkTimeView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'not-visible' | 'lookup-failed';
+  /** Recorded on the task by everybody: entries that have stopped and are not voided. */
+  totalUs: number;
+  /** How many people recorded that. */
+  people: number;
+  /** When the earliest entry that still counts began (I.4: the actual start), or null. */
+  firstStartedAt: string | null;
+  /** The time allowed now, or null when there is none: none set yet, or No set time. */
+  allocatedUs: number | null;
+  /** The task has No set time, with a reason. */
+  noSetTime: boolean;
+  /** This viewer's own recorded total on this task. */
+  mineUs: number;
+  /** This viewer's timer, when it is running on this task. */
+  running: RunningTimer | null;
+  /** This viewer's timer, when it is running on another task. Only for somebody doing this one. */
+  runningElsewhere: RunningTimer | null;
+  /** This viewer's own entries, or everybody's for the people who govern the task; newest first. */
+  entries: WorkEntry[];
+  /** There were more than WORK_ENTRY_LIMIT. */
+  entriesMore: boolean;
+  /** The time per person, in name order, for the people who govern the task. Empty for everybody else. */
+  byPerson: WorkPerson[];
+  /** This viewer governs the task, so the entries and the time per person are everybody's. */
+  seesEveryone: boolean;
+  /** This viewer is doing the work. */
+  doing: boolean;
+  /** This viewer may start a timer or enter time now. */
+  mayRecord: boolean;
+  /** Why this viewer, who is doing the work, may not record now. Null when they may, or are not doing it. */
+  recordNote: string | null;
+  /** The first day a hand entry may name, YYYY-MM-DD: the day the task was created, in India. */
+  firstDay: string | null;
+  /** Today in India, as the rules were judged. */
+  today: string;
+}
+
+export interface MyRunningTimerView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'lookup-failed';
+  running: RunningTimer | null;
+}
+
+export interface TaskWorkTotalsView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'lookup-failed';
+  /** Keyed by task id: the time recorded, stopped and not voided. A task with none, or not visible, is absent. */
+  byId: { [taskId: string]: number };
+}
+
+/** A stored count of microseconds that may be zero. A SUM comes back from postgres-js as a string. */
+function usOrZero(v: any): number {
+  return parseStoredUs(v) ?? 0;
+}
+
+/** Why the viewer may not record time on a task now, or null when they may. */
+function recordRefusal(status: TaskStatus, roles: TaskActorRole[]): string | null {
+  if (!holdsAny(roles, RECORD_TIME)) return WORK_NOT_YOURS;
+  if (NOT_YET_GIVEN_STATUSES.indexOf(status) >= 0) return WORK_NOT_GIVEN;
+  if (TIME_RECORDABLE_STATUSES.indexOf(status) < 0) return WORK_LOCKED;
+  return null;
+}
+
+/** Where somebody's running timer is, said to them when they try to start another. */
+function timerElsewhere(title: string | null): string {
+  return title === null
+    ? 'Your timer is running on a task you are no longer on. Only one timer runs at a time: stop it from your '
+      + 'task board first.'
+    : 'Your timer is running on another task, "' + title + '". Only one timer runs at a time: stop that one first.';
+}
+
+/** What a write needs to know first: the task, the viewer's roles on it, and the India day it was created. */
+interface WorkSnapshot {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  roles: TaskActorRole[];
+  createdDay: string | null;
+}
+
+async function readWorkSnapshot(taskId: string, viewer: string): Promise<WorkSnapshot | null> {
+  const r = rows(await db.execute(sql`
+    SELECT t.id, t.title, ${CANON} AS canonical_status,
+           ((t.created_at AT TIME ZONE ${WORK_TIME_ZONE})::date)::text AS created_day,
+           ${VIEWER_ROLE_COLUMNS(viewer)}
+      FROM employee_tasks t
+     WHERE ${taskIdIs(taskId)}
+       AND ${visibleToSql(viewer)}
+     LIMIT 1`))[0];
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    title: String(r.title || ''),
+    status: canonicalStatus(r.canonical_status) || 'assigned',
+    roles: rolesFromRow(r),
+    createdDay: dayOf(r.created_day),
+  };
+}
+
+/** This person's running timer, on any task, or null. The title only where they can still see the task. */
+async function readRunningTimer(viewer: string): Promise<RunningTimer | null> {
+  const r = rows(await db.execute(sql`
+    SELECT e.id, e.task_id, e.started_at, ${ELAPSED_US} AS running_us,
+           (SELECT COALESCE(t.title, '') FROM employee_tasks t
+             WHERE t.id = e.task_id AND ${visibleToSql(viewer)}) AS title
+      FROM employee_task_time_entries e
+     WHERE e.user_id = ${viewer}::uuid
+       AND e.ended_at IS NULL
+     ORDER BY e.started_at DESC, e.id DESC
+     LIMIT 1`))[0];
+  if (!r) return null;
+  return {
+    entryId: String(r.id),
+    taskId: String(r.task_id),
+    title: r.title === null || r.title === undefined ? null : (String(r.title) || 'Untitled task'),
+    startedAt: instantOf(r.started_at) || '',
+    runningUs: usOrZero(r.running_us),
+  };
+}
+
+function mapWorkEntry(r: any): WorkEntry {
+  const source = String(r.source || '').trim();
+  return {
+    id: String(r.id),
+    whoName: r.who_name ? String(r.who_name) : null,
+    mine: r.mine === true,
+    source: source === 'hand' ? 'hand' : 'timer',
+    startedAt: instantOf(r.started_at) || '',
+    endedAt: instantOf(r.ended_at),
+    workedUs: r.ended_at === null || r.ended_at === undefined ? null : usOrZero(r.worked_us),
+    runningUs: r.ended_at === null || r.ended_at === undefined ? usOrZero(r.running_us) : null,
+    recordedAt: instantOf(r.recorded_at) || '',
+    note: r.note === null || r.note === undefined ? null : (cleanTimeReason(r.note) || null),
+    voidedAt: instantOf(r.voided_at),
+    voidedByName: r.voided_by_name ? String(r.voided_by_name) : null,
+    voidReason: r.void_reason === null || r.void_reason === undefined ? null : (cleanTimeReason(r.void_reason) || null),
+  };
+}
+
+/**
+ * One task's time worked, as this viewer may read it, and what they may do about it now. The totals are read
+ * under the task's own visibility clause; the entries and the time per person only for the person who recorded
+ * them and for the people who govern the task.
+ */
+export async function getTaskWorkTime(
+  taskId: string,
+  viewerUserId: string,
+  opts: { todayIso?: string } = {},
+): Promise<TaskWorkTimeView> {
+  const viewer = String(viewerUserId || '').trim();
+  const today = isoDay(opts.todayIso) || civilToday();
+  const empty = (reason: TaskWorkTimeView['reason'], ok: boolean): TaskWorkTimeView => ({
+    ok, reason, totalUs: 0, people: 0, firstStartedAt: null, allocatedUs: null, noSetTime: false, mineUs: 0,
+    running: null, runningElsewhere: null, entries: [], entriesMore: false, byPerson: [], seesEveryone: false,
+    doing: false, mayRecord: false, recordNote: null, firstDay: null, today,
+  });
+  if (!viewer || !UUID_RE.test(viewer) || !String(taskId || '').trim()) return empty('no-viewer', false);
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskWorkTimeSchema();
+
+    const head = rows(await db.execute(sql`
+      SELECT t.id, ${CANON} AS canonical_status, t.allocated_us, t.duration_exception,
+             ((t.created_at AT TIME ZONE ${WORK_TIME_ZONE})::date)::text AS created_day,
+             ${VIEWER_ROLE_COLUMNS(viewer)},
+             (SELECT COALESCE(SUM(w.worked_us), 0)::bigint FROM employee_task_time_entries w
+               WHERE w.task_id = t.id AND w.voided_at IS NULL AND w.ended_at IS NOT NULL) AS total_us,
+             (SELECT COUNT(DISTINCT w.user_id)::int FROM employee_task_time_entries w
+               WHERE w.task_id = t.id AND w.voided_at IS NULL AND w.ended_at IS NOT NULL) AS people,
+             (SELECT MIN(w.started_at) FROM employee_task_time_entries w
+               WHERE w.task_id = t.id AND w.voided_at IS NULL) AS first_started_at,
+             (SELECT COALESCE(SUM(w.worked_us), 0)::bigint FROM employee_task_time_entries w
+               WHERE w.task_id = t.id AND w.voided_at IS NULL AND w.ended_at IS NOT NULL
+                 AND w.user_id = ${viewer}::uuid) AS mine_us
+        FROM employee_tasks t
+       WHERE ${taskIdIs(taskId)}
+         AND ${visibleToSql(viewer)}
+       LIMIT 1`))[0];
+    if (!head) return empty('not-visible', true);
+
+    const status = canonicalStatus(head.canonical_status) || 'assigned';
+    const roles = rolesFromRow(head);
+    const seesEveryone = holdsAny(roles, MANAGE);
+    const doing = holdsAny(roles, RECORD_TIME);
+    const refusal = doing ? recordRefusal(status, roles) : null;
+    const allocatedUs = parseStoredUs(head.allocated_us);
+
+    const list = rows(await db.execute(sql`
+      SELECT e.id, e.source, e.started_at, e.ended_at, e.worked_us, e.note, e.recorded_at,
+             e.voided_at, e.void_reason,
+             CASE WHEN e.ended_at IS NULL THEN ${ELAPSED_US} END AS running_us,
+             (e.user_id = ${viewer}::uuid) AS mine,
+             ${nameOfUser(sql`e.user_id`)} AS who_name,
+             ${nameOfUser(sql`e.voided_by_user_id`)} AS voided_by_name
+        FROM employee_task_time_entries e
+        JOIN employee_tasks t ON t.id = e.task_id
+       WHERE ${taskIdIs(taskId)}
+         AND ${visibleToSql(viewer)}
+         AND (e.user_id = ${viewer}::uuid OR ${actorHasAnyRoleSql(viewer, MANAGE)})
+       ORDER BY e.started_at DESC, e.id DESC
+       LIMIT ${WORK_ENTRY_LIMIT + 1}`));
+
+    let byPerson: WorkPerson[] = [];
+    if (seesEveryone) {
+      byPerson = rows(await db.execute(sql`
+        SELECT (e.user_id = ${viewer}::uuid) AS mine,
+               ${nameOfUser(sql`e.user_id`)} AS who_name,
+               COALESCE(SUM(e.worked_us) FILTER (WHERE e.ended_at IS NOT NULL), 0)::bigint AS total_us,
+               BOOL_OR(e.ended_at IS NULL) AS running
+          FROM employee_task_time_entries e
+          JOIN employee_tasks t ON t.id = e.task_id
+         WHERE ${taskIdIs(taskId)}
+           AND ${visibleToSql(viewer)}
+           AND ${actorHasAnyRoleSql(viewer, MANAGE)}
+           AND e.voided_at IS NULL
+         GROUP BY e.user_id
+         ORDER BY who_name ASC NULLS LAST, e.user_id ASC`)).map((r: any): WorkPerson => ({
+        name: r.who_name ? String(r.who_name) : null,
+        mine: r.mine === true,
+        totalUs: usOrZero(r.total_us),
+        running: r.running === true,
+      }));
+    }
+
+    const timer = await readRunningTimer(viewer);
+    const here = timer && timer.taskId === String(head.id) ? timer : null;
+
+    return {
+      ok: true,
+      reason: 'ok',
+      totalUs: usOrZero(head.total_us),
+      people: Number(head.people) || 0,
+      firstStartedAt: instantOf(head.first_started_at),
+      allocatedUs,
+      noSetTime: allocatedUs === null && !!cleanTimeReason(head.duration_exception),
+      mineUs: usOrZero(head.mine_us),
+      running: here,
+      runningElsewhere: timer && !here && doing ? timer : null,
+      entries: list.slice(0, WORK_ENTRY_LIMIT).map(mapWorkEntry),
+      entriesMore: list.length > WORK_ENTRY_LIMIT,
+      byPerson,
+      seesEveryone,
+      doing,
+      mayRecord: doing && refusal === null,
+      recordNote: refusal,
+      firstDay: dayOf(head.created_day),
+      today,
+    };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return empty('not-set-up', false);
+    logFail('getTaskWorkTime', e);
+    return empty('lookup-failed', false);
+  }
+}
+
+/**
+ * This viewer's running timer, wherever it is, for the board: the one place somebody taken off a task can still
+ * stop a timer they left running on it.
+ */
+export async function getMyRunningTimer(viewerUserId: string): Promise<MyRunningTimerView> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!viewer || !UUID_RE.test(viewer)) return { ok: false, reason: 'no-viewer', running: null };
+  try {
+    await ensureTaskSchema();
+    await ensureTaskWorkTimeSchema();
+    return { ok: true, reason: 'ok', running: await readRunningTimer(viewer) };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, reason: 'not-set-up', running: null };
+    logFail('getMyRunningTimer', e);
+    return { ok: false, reason: 'lookup-failed', running: null };
+  }
+}
+
+/**
+ * The time recorded on each of a set of tasks, for a list such as the board. Scoped by the same visibility
+ * clause as every other read here, so a task id this viewer may not see returns nothing, whoever passed it in.
+ */
+export async function readTaskWorkTotals(viewerUserId: string, taskIds: string[]): Promise<TaskWorkTotalsView> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!viewer || !UUID_RE.test(viewer)) return { ok: false, reason: 'no-viewer', byId: {} };
+  const ids = Array.from(new Set((taskIds || []).map((s) => String(s || '').trim()).filter((s) => UUID_RE.test(s))))
+    .slice(0, 1000);
+  if (ids.length === 0) return { ok: true, reason: 'ok', byId: {} };
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskWorkTimeSchema();
+    const list = rows(await db.execute(sql`
+      SELECT e.task_id, COALESCE(SUM(e.worked_us), 0)::bigint AS total_us
+        FROM employee_task_time_entries e
+        JOIN employee_tasks t ON t.id = e.task_id
+       WHERE e.task_id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
+         AND e.voided_at IS NULL
+         AND e.ended_at IS NOT NULL
+         AND ${visibleToSql(viewer)}
+       GROUP BY e.task_id`));
+    const byId: { [taskId: string]: number } = {};
+    for (const r of list) {
+      const us = usOrZero(r.total_us);
+      if (us > 0) byId[String(r.task_id)] = us;
+    }
+    return { ok: true, reason: 'ok', byId };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, reason: 'not-set-up', byId: {} };
+    logFail('readTaskWorkTotals', e);
+    return { ok: false, reason: 'lookup-failed', byId: {} };
+  }
+}
+
+/**
+ * START A TIMER on a task, for the viewer, now by the database's clock.
+ *
+ * Checked before anything is written: the viewer can see the task, is doing the work, the work has been given
+ * out and is still to be done, and no timer of theirs is running anywhere. The INSERT runs after the person's
+ * lock, re-checks the status and the roles from the row, and writes nothing if anything of theirs is still
+ * running or reaches past now. The unique index refuses a second running timer started at the same moment.
+ */
+export async function startTaskTimer(
+  taskId: string,
+  actorUserId: string,
+  opts: { ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; entryId?: string; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  if (!actor || !id || !UUID_RE.test(actor) || !UUID_RE.test(id)) return { ok: false, error: NOT_AVAILABLE };
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskWorkTimeSchema();
+
+    const snap = await readWorkSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    const refusal = recordRefusal(snap.status, snap.roles);
+    if (refusal) return { ok: false, error: refusal };
+    const running = await readRunningTimer(actor);
+    if (running) return { ok: false, error: running.taskId === snap.id ? TIMER_ALREADY_HERE : timerElsewhere(running.title) };
+
+    let entryId: string | null = null;
+    try {
+      entryId = await db.transaction(async (tx: any) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${WORK_LOCK_PREFIX + actor}, 0))`);
+        const r = rows(await tx.execute(sql`
+        INSERT INTO employee_task_time_entries (task_id, user_id, source, started_at)
+        SELECT t.id, ${actor}::uuid, 'timer', NOW()
+          FROM employee_tasks t
+         WHERE ${taskIdIs(id)}
+           AND ${CANON} IN (${statusList(TIME_RECORDABLE_STATUSES)})
+           AND ${actorHasAnyRoleSql(actor, RECORD_TIME)}
+           AND NOT EXISTS (
+             SELECT 1 FROM employee_task_time_entries o
+              WHERE o.user_id = ${actor}::uuid
+                AND o.voided_at IS NULL
+                AND (o.ended_at IS NULL OR o.ended_at > NOW()))
+        RETURNING id`))[0];
+        return r?.id ? String(r.id) : null;
+      });
+    } catch (e: any) {
+      // 23505: the unique index, a timer of theirs started at the same moment as this one.
+      if (String(e?.cause?.code || e?.code || '') === '23505') return { ok: false, error: TIMER_JUST_STARTED };
+      throw e;
+    }
+    if (!entryId) {
+      // Zero rows after the checks passed: a timer of theirs started, or the task moved or a role went, in between.
+      const again = await readRunningTimer(actor);
+      if (again) return { ok: false, error: again.taskId === snap.id ? TIMER_ALREADY_HERE : timerElsewhere(again.title) };
+      return { ok: false, error: TIME_CHANGED_UNDERNEATH };
+    }
+
+    await logAudit({
+      userId: actor,
+      action: 'task.work.start',
+      entity: WORK_AUDIT_ENTITY,
+      entityId: entryId,
+      diff: { taskId: snap.id, title: snap.title, source: 'timer', roles: snap.roles },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true, entryId };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: WORK_NOT_SET_UP };
+    logFail('startTaskTimer', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+/**
+ * STOP A TIMER: the viewer's own, running, by its id; on the task's page, also only on that task. Always
+ * allowed, whatever the task's status and whether or not they are still on it, because a stop adds nothing that
+ * was not already running. The end is the database's clock, and the length is written with it, never less than
+ * zero should that clock ever be set back.
+ */
+export async function stopTaskTimer(
+  actorUserId: string,
+  entryId: string,
+  opts: { taskId?: string | null; ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; taskId?: string; workedUs?: number; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const eid = String(entryId || '').trim();
+  const onTask = opts.taskId === null || opts.taskId === undefined ? null : String(opts.taskId).trim();
+  if (!actor || !eid || !UUID_RE.test(actor) || !UUID_RE.test(eid)) return { ok: false, error: NOT_AVAILABLE };
+  if (onTask !== null && !UUID_RE.test(onTask)) return { ok: false, error: NOT_AVAILABLE };
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskWorkTimeSchema();
+    const r = rows(await db.execute(sql`
+      UPDATE employee_task_time_entries AS e
+         SET ended_at = GREATEST(NOW(), e.started_at),
+             worked_us = ${ELAPSED_US}
+       WHERE e.id = ${eid}::uuid
+         AND e.user_id = ${actor}::uuid
+         AND e.ended_at IS NULL
+         ${onTask === null ? sql`` : sql`AND e.task_id = ${onTask}::uuid`}
+      RETURNING e.id, e.task_id, e.started_at, e.ended_at, e.worked_us`))[0];
+    if (!r?.id) return { ok: false, error: TIMER_GONE };
+
+    const workedUs = usOrZero(r.worked_us);
+    await logAudit({
+      userId: actor,
+      action: 'task.work.stop',
+      entity: WORK_AUDIT_ENTITY,
+      entityId: eid,
+      diff: {
+        taskId: String(r.task_id),
+        source: 'timer',
+        startedAt: instantOf(r.started_at),
+        endedAt: instantOf(r.ended_at),
+        workedUs,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true, taskId: String(r.task_id), workedUs };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: WORK_NOT_SET_UP };
+    logFail('stopTaskTimer', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+/** The entry a hand entry overlaps, in words: when it was, and on which task. */
+function clashWords(c: any): string {
+  const start = instantOf(c.started_at) || '';
+  const end = instantOf(c.ended_at);
+  const where = c.same_task === true
+    ? 'on this task'
+    : (c.title === null || c.title === undefined
+      ? 'on a task you are no longer on'
+      : 'on another task, "' + (String(c.title) || 'Untitled task') + '"');
+  const startDay = dayOfInstant(start);
+  let when: string;
+  if (!end) {
+    when = 'Your timer has been running since ' + clockOf(start) + ' on ' + dayWords(startDay);
+  } else {
+    const endDay = dayOfInstant(end);
+    when = 'You already recorded time from ' + clockOf(start)
+      + (endDay === startDay
+        ? ' to ' + clockOf(end) + ' on ' + dayWords(startDay)
+        : ' on ' + dayWords(startDay) + ' to ' + clockOf(end) + ' on ' + dayWords(endDay));
+  }
+  return when + ', ' + where + '. That overlaps this entry, and a stretch of time is recorded once.';
+}
+
+/** Why a hand entry that passed every check wrote nothing: what it overlaps, a clock that says it is not over, or a change. */
+async function handRefusal(actor: string, taskId: string, s: HandSpan): Promise<string> {
+  const clash = rows(await db.execute(sql`
+    SELECT o.started_at, o.ended_at, (o.task_id = ${taskId}::uuid) AS same_task,
+           (SELECT COALESCE(t.title, '') FROM employee_tasks t
+             WHERE t.id = o.task_id AND ${visibleToSql(actor)}) AS title
+      FROM employee_task_time_entries o
+     WHERE o.user_id = ${actor}::uuid
+       AND o.voided_at IS NULL
+       AND o.started_at < ${s.endIso}::timestamptz
+       AND (o.ended_at IS NULL OR o.ended_at > ${s.startIso}::timestamptz)
+     ORDER BY o.started_at ASC, o.id ASC
+     LIMIT 1`))[0];
+  if (clash) return clashWords(clash);
+  const clock = rows(await db.execute(sql`SELECT (${s.endIso}::timestamptz <= NOW()) AS over`))[0];
+  if (clock && clock.over === false) return HAND_FUTURE;
+  return TIME_CHANGED_UNDERNEATH;
+}
+
+/**
+ * ENTER TIME BY HAND on a task: a day, a start and an end, in India time, and an optional note.
+ *
+ * Checked before anything is written: the viewer can see the task and is doing the work, the work has been given
+ * out and is still to be done, and the span passes the rules (checkHandEntry: the end after the start, nothing in
+ * the future, nothing before the day the task was created). The INSERT runs after the person's lock and
+ * re-checks the status, the roles, the end against the database's own clock, the start against the task's
+ * creation, and that nothing else the person recorded, on any task, overlaps it. When it writes nothing, the
+ * refusal says which.
+ */
+export async function addHandTime(
+  taskId: string,
+  actorUserId: string,
+  input: { day?: unknown; from?: unknown; to?: unknown; note?: unknown },
+  opts: { ipAddress?: string | null; now?: Date } = {},
+): Promise<{ ok: boolean; entryId?: string; workedUs?: number; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  if (!actor || !id || !UUID_RE.test(actor) || !UUID_RE.test(id)) return { ok: false, error: NOT_AVAILABLE };
+  const now = opts.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskWorkTimeSchema();
+
+    const snap = await readWorkSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    const refusal = recordRefusal(snap.status, snap.roles);
+    if (refusal) return { ok: false, error: refusal };
+    const checked = checkHandEntry(input, { todayIso: dayOfInstant(now), nowHm: clockOf(now), createdDay: snap.createdDay });
+    if (!checked.ok) return { ok: false, error: checked.error };
+    const s = checked.span;
+
+    const entryId: string | null = await db.transaction(async (tx: any) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${WORK_LOCK_PREFIX + actor}, 0))`);
+      const r = rows(await tx.execute(sql`
+        INSERT INTO employee_task_time_entries (task_id, user_id, source, started_at, ended_at, worked_us, note)
+        SELECT t.id, ${actor}::uuid, 'hand', ${s.startIso}::timestamptz, ${s.endIso}::timestamptz,
+               ${String(s.us)}::bigint, ${s.note}
+          FROM employee_tasks t
+         WHERE ${taskIdIs(id)}
+           AND ${CANON} IN (${statusList(TIME_RECORDABLE_STATUSES)})
+           AND ${actorHasAnyRoleSql(actor, RECORD_TIME)}
+           AND ${s.endIso}::timestamptz <= NOW()
+           AND ${s.startIso}::timestamptz >= ((t.created_at AT TIME ZONE ${WORK_TIME_ZONE})::date::timestamp AT TIME ZONE ${WORK_TIME_ZONE})
+           AND NOT EXISTS (
+             SELECT 1 FROM employee_task_time_entries o
+              WHERE o.user_id = ${actor}::uuid
+                AND o.voided_at IS NULL
+                AND o.started_at < ${s.endIso}::timestamptz
+                AND (o.ended_at IS NULL OR o.ended_at > ${s.startIso}::timestamptz))
+        RETURNING id`))[0];
+      return r?.id ? String(r.id) : null;
+    });
+    if (!entryId) return { ok: false, error: await handRefusal(actor, snap.id, s) };
+
+    await logAudit({
+      userId: actor,
+      action: 'task.work.add',
+      entity: WORK_AUDIT_ENTITY,
+      entityId: entryId,
+      diff: {
+        taskId: snap.id,
+        title: snap.title,
+        source: 'hand',
+        startedAt: s.startIso,
+        endedAt: s.endIso,
+        workedUs: s.us,
+        roles: snap.roles,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true, entryId, workedUs: s.us };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: WORK_NOT_SET_UP };
+    logFail('addHandTime', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+/**
+ * VOID AN ENTRY recorded by mistake: the viewer's own, stopped, on this task, with a reason. The entry stays in
+ * the record, struck through, with who voided it, when and why, and no longer counts. Allowed whatever the
+ * task's status, because voiding only ever takes time away.
+ */
+export async function voidTimeEntry(
+  taskId: string,
+  actorUserId: string,
+  entryId: string,
+  reason: unknown,
+  opts: { ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  const eid = String(entryId || '').trim();
+  if (!actor || !id || !eid || !UUID_RE.test(actor) || !UUID_RE.test(id) || !UUID_RE.test(eid)) {
+    return { ok: false, error: NOT_AVAILABLE };
+  }
+  const why = checkVoidReason(reason);
+  if (!why.ok) return { ok: false, error: why.error };
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskWorkTimeSchema();
+    const r = rows(await db.execute(sql`
+      UPDATE employee_task_time_entries AS e
+         SET voided_at = NOW(), voided_by_user_id = ${actor}::uuid, void_reason = ${why.reason}
+       WHERE e.id = ${eid}::uuid
+         AND e.task_id = ${id}::uuid
+         AND e.user_id = ${actor}::uuid
+         AND e.ended_at IS NOT NULL
+         AND e.voided_at IS NULL
+         AND EXISTS (SELECT 1 FROM employee_tasks t WHERE t.id = e.task_id AND ${visibleToSql(actor)})
+      RETURNING e.id, e.source, e.started_at, e.ended_at, e.worked_us`))[0];
+    if (!r?.id) {
+      const left = rows(await db.execute(sql`
+        SELECT (e.ended_at IS NULL) AS running
+          FROM employee_task_time_entries e
+          JOIN employee_tasks t ON t.id = e.task_id
+         WHERE e.id = ${eid}::uuid
+           AND e.task_id = ${id}::uuid
+           AND e.user_id = ${actor}::uuid
+           AND e.voided_at IS NULL
+           AND ${visibleToSql(actor)}
+         LIMIT 1`))[0];
+      return { ok: false, error: left && left.running === true ? ENTRY_RUNNING : ENTRY_GONE };
+    }
+
+    await logAudit({
+      userId: actor,
+      action: 'task.work.void',
+      entity: WORK_AUDIT_ENTITY,
+      entityId: eid,
+      diff: {
+        taskId: id,
+        source: String(r.source || '') === 'hand' ? 'hand' : 'timer',
+        startedAt: instantOf(r.started_at),
+        endedAt: instantOf(r.ended_at),
+        workedUs: usOrZero(r.worked_us),
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: WORK_NOT_SET_UP };
+    logFail('voidTimeEntry', e);
     return { ok: false, error: WRITE_FAILED };
   }
 }
