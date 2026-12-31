@@ -90,11 +90,15 @@ import {
   ensureTaskSchema,
   taskTimeReadiness,
   readTaskTimes,
+  listTimeRequestsWaitingOn,
   type TaskStatus,
   type TaskPriority,
   type BoardTask,
   type TaskTimeReadiness,
+  type WaitingTimeRequest,
 } from '@/lib/employee-tasks';
+import { shortInstant } from '@/lib/workforce/task-card-chips';
+import { civilToday } from '@/lib/page-safety';
 import {
   readTimeChoice,
   timeFormValues,
@@ -616,6 +620,31 @@ const timeNotice = timeReadiness === 'unknown'
   ? 'We could not check just now whether a time allowed can be recorded, so this task is created without one. You can set it on the task page afterwards.'
   : 'Recording a time allowed is not switched on yet, so this task is created without one.';
 
+// REQUESTS FOR MORE TIME WAITING ON THIS VIEWER (the fifth pass of src/lib/employee-tasks.ts): open, on a
+// task they decide, asked by somebody else, oldest first. The task engine sends no notifications, so this
+// is how the person who assigned a task, or its lead, learns somebody is waiting. Read only once the time
+// allowed is set up. A database without the request table answers not-set-up and the board says nothing;
+// a failed read says so, rather than nothing, which would read as nobody waiting.
+let waitingAsks: WaitingTimeRequest[] = [];
+let waitingMore = false;
+let waitingUnread = false;
+if (mayUse && timeReadiness === 'ready') {
+  const waiting = await listTimeRequestsWaitingOn(viewerUserId);
+  waitingAsks = waiting.ok ? waiting.items : [];
+  waitingMore = waiting.ok && waiting.more;
+  waitingUnread = !waiting.ok && waiting.reason === 'lookup-failed';
+}
+const waitingToday = civilToday();
+const waitingTitle = waitingAsks.length === 1
+  ? 'A request for more time is waiting on you'
+  : (waitingMore ? 'More than ' + waitingAsks.length : String(waitingAsks.length)) + ' requests for more time are waiting on you';
+const waitingRows = waitingAsks.map((w) => ({
+  key: w.requestId,
+  href: '/portal/tasks/' + encodeURIComponent(w.taskId) + '#more-time',
+  title: w.title,
+  who: (w.askedByName || 'Someone whose name is not on record') + ', ' + (shortInstant(w.askedAt, waitingToday) || w.askedAt.slice(0, 10)),
+}));
+
 // ---------------------------------------------------------------------------------------------
 // THE ASSIGN ROSTER. The same scope fragment the handler authorises with, projected for a dropdown.
 //
@@ -897,6 +926,24 @@ try {
         {madeId && <a class="link wf-focusable note__link" href={'/portal/tasks/' + madeId}>Open the task</a>}
       </span>
     </p>
+  )}
+
+  {waitingRows.length > 0 && (
+    <section class="panel waiting" aria-labelledby="waiting-title">
+      <h2 class="panel__title" id="waiting-title">{waitingTitle}</h2>
+      <ul class="waiting__list">
+        {waitingRows.map((w) => (
+          <li class="waiting__item">
+            <a class="link wf-focusable" href={w.href}>{w.title}</a>
+            <span class="waiting__who">{w.who}</span>
+          </li>
+        ))}
+      </ul>
+      {waitingMore && <p class="panel__body">The 50 that have waited longest are listed.</p>}
+    </section>
+  )}
+  {waitingUnread && (
+    <p class="note" data-wf-tone="info">Requests for more time waiting on you could not be read just now.</p>
   )}
 
   {denial && (
@@ -1481,6 +1528,21 @@ try {
   }
   .panel__title { margin: 0 0 var(--wf-s-2); font-size: var(--wf-t-title); font-weight: 700; }
   .panel__body { margin: 0 0 var(--wf-s-2); font-size: var(--wf-t-meta); color: var(--wf-ink-2); line-height: 1.6; }
+
+  /* Requests for more time waiting on this viewer. */
+  .waiting__list { margin: 0; padding: 0; list-style: none; }
+  .waiting__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--wf-s-1) var(--wf-s-3);
+    min-height: var(--wf-touch);
+    padding: var(--wf-s-2) 0;
+    border-top: 1px solid var(--wf-line);
+    overflow-wrap: anywhere;
+  }
+  .waiting__item:first-child { border-top: 0; }
+  .waiting__who { font-size: var(--wf-t-meta); color: var(--wf-ink-3); }
   .link { color: var(--wf-info-text); }
 
   .tally {

@@ -338,6 +338,12 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // it alters that table. Until it runs the board creates tasks as before and says the time allowed is not
   // switched on yet. Also db/task-durations.sql for a hand run, and db/task-durations-rollback.sql.
   { name: 'task-durations', run: async () => (await import('@/lib/task-duration-schema')).ensureTaskTimeSchema() },
+  // ASKING FOR MORE TIME ON A TASK (the owner, 2026-12-30; directive I.11.4 and II.5): one table,
+  // employee_task_time_requests, with at most one open request per task. After task-durations on purpose:
+  // an approval writes the time allowed and its record, so the request table is useful only once those are
+  // there. Until it runs each task page says asking for more time is not switched on yet. Also
+  // db/task-time-requests.sql for a hand run, and db/task-time-requests-rollback.sql.
+  { name: 'task-time-requests', run: async () => (await import('@/lib/task-time-request-schema')).ensureTaskTimeRequestSchema() },
   { name: 'expenses', run: async () => (await import('@/lib/expenses')).ensureExpenseSchema() },
   { name: 'fee-waiver', run: async () => (await import('@/lib/fee-waiver')).ensureFeeWaiverSchema() },
   { name: 'fee-waiver-coupons', run: async () => (await import('@/lib/fee-waiver-coupons')).ensureCouponSchema() },

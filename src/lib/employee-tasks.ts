@@ -68,6 +68,8 @@ import { employeeFilter, departmentFilter } from '@/lib/auth/workspace-access';
 import { rolesHolding } from '@/lib/auth/capability';
 import { logAudit } from '@/lib/audit';
 import { ensureTaskTimeSchema } from '@/lib/task-duration-schema';
+import { ensureTaskTimeRequestSchema } from '@/lib/task-time-request-schema';
+import { civilToday } from '@/lib/page-safety';
 import {
   changeReasonError,
   checkTimeChoice,
@@ -79,6 +81,17 @@ import {
   type CurrentTime,
   type TimeChoice,
 } from '@/lib/task-duration-rule';
+import {
+  APPROVED_CHANGE_REASON,
+  askWords,
+  baselineMatches,
+  checkDecisionNote,
+  checkTimeAsk,
+  dayWords,
+  isoDay,
+  latestDueOn,
+  type AskBaseline,
+} from '@/lib/task-time-request-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared before everything that
 // uses it: `const` is not hoisted, and a handler reaching a later declaration has taken pages down
@@ -187,6 +200,15 @@ export const NEVER_LATE_STATUSES: TaskStatus[] = [
  */
 export const TIME_SETTABLE_STATUSES: TaskStatus[] = TASK_STATUSES.filter(
   (s) => CLOSED_STATUSES.indexOf(s) < 0 && HANDED_IN_STATUSES.indexOf(s) < 0,
+);
+
+/**
+ * When more time may be asked for on a task, and a request approved: while the work has been given out
+ * and is still to be done. A draft has not been given to anybody (NOT_YET_GIVEN_STATUSES), so there is
+ * nobody to ask. Derived from the lists above, never typed out.
+ */
+export const TIME_ASKABLE_STATUSES: TaskStatus[] = TIME_SETTABLE_STATUSES.filter(
+  (s) => NOT_YET_GIVEN_STATUSES.indexOf(s) < 0,
 );
 
 /**
@@ -1705,6 +1727,34 @@ const mapActivity = (r: any): TaskActivityEntry => {
       kind: 'text',
       note: notes.length > 0 ? notes.join(' ') : null,
     };
+  }
+
+  if (action === 'task.time.ask' || action === 'task.time.decline' || action === 'task.time.withdraw'
+    || action === 'task.time.approve') {
+    // The fifth pass writes the actor's roles as `roles`, what the request asked for as `asked`, and what
+    // the task carried when it was asked as `from`, each { allocatedUs, dueOn }. No reason and no note is
+    // ever in these records, so none is shown: they are read on the task's page, by the people they are for.
+    const point = (v: any): { us: number | null; dueOn: string | null } => {
+      const o: any = v && typeof v === 'object' ? v : {};
+      return { us: parseStoredUs(o.allocatedUs), dueOn: isoDay(o.dueOn) };
+    };
+    const asked = point(diff.asked);
+    const from = point(diff.from);
+    const what = askWords(asked, { us: from.us, exception: null, dueOn: from.dueOn });
+    const verb = action === 'task.time.ask' ? 'asked for more time'
+      : action === 'task.time.approve' ? 'approved more time'
+        : action === 'task.time.decline' ? 'declined a request for more time'
+          : 'withdrew a request for more time';
+    let note: string | null = null;
+    if (action === 'task.time.approve') {
+      const bits: string[] = [];
+      if (asked.us !== null) bits.push('Time allowed now ' + formatTimeAllowed(asked.us) + '.');
+      if (asked.dueOn !== null) bits.push('Due ' + dayWords(asked.dueOn) + '.');
+      note = bits.length > 0 ? bits.join(' ') : null;
+    } else if (what) {
+      note = (action === 'task.time.ask' ? 'Asked for ' : 'It asked for ') + what + '.';
+    }
+    return { ...base, actorRole: roleLabelsOf(diff.roles), action: verb, kind: 'text', note };
   }
 
   if (action === 'task.collaborator.add') {
@@ -3253,6 +3303,650 @@ export async function setTaskTime(
   } catch (e: any) {
     if (timeSchemaMissing(e)) return { ok: false, error: TIME_NOT_SET_UP };
     logFail('setTaskTime', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// FIFTH PASS — ASKING FOR MORE TIME (the owner, 2026-12-30; directive I.6.2, I.9.2, I.11.4 and II.5).
+//
+// WHO ASKS: the person doing the work (ASK_MORE_TIME: the assignee, or somebody named as working on it)
+// who does not govern the task. Somebody who governs it changes the time allowed directly, through the
+// fourth pass, and the page says so. WHO DECIDES: the people who set the time allowed, MANAGE (the
+// person who assigned the task and the department lead over its assignee), and never the person who
+// asked, even one who has come to govern the task since. WHEN: while the work has been given out and is
+// still to be done (TIME_ASKABLE_STATUSES). A request still open when the work is handed in or closed can
+// be declined or withdrawn, not approved.
+//
+// WHAT AN APPROVAL DOES (II.5): it sets the time allowed and the due date the request asked for, in one
+// statement with the request's closing and, when it moved the time allowed, a row in the record of the
+// time allowed. Only if the task still carries what the request was asked against: approving "5 hours
+// instead of 3" on a task somebody has since set to 6 would cut it, so the statement writes nothing and
+// the page says the task changed since. The request row is locked first (FOR UPDATE), so an approval and
+// a withdrawal or a second decision made at the same moment cannot both land.
+//
+// PRIVATE: the reason and the decider's note. They are the asker's and the decider's own words and may
+// say something personal, so every read returns them only to the person who asked and to the people who
+// decide, inside the SELECT (a CASE, not a filter afterwards). That a request exists, what it asked for
+// and how it ended are part of the task's history, visible to whoever can see the task, as its status
+// is. The audit record of each step carries no reason and no note.
+//
+// NOT A PENALTY (I.11.3). Nothing counts requests, compares anybody with anybody or changes anything
+// because of one. Asking is always allowed while the work is to be done.
+//
+// NEW SCHEMA CANNOT TAKE DOWN OLD SURFACES. No reader that existed before names the new table. Every
+// reader below reports 'not-set-up' for a database without it (42P01) or without the fourth pass's
+// columns (42703), and the task page then says asking for more time is not switched on yet.
+// -------------------------------------------------------------------------------------------------
+
+/** Who may ask for more time on a task: the people doing it. Those who govern it change it instead. */
+const ASK_MORE_TIME: TaskActorRole[] = ['assignee', 'co_assignee'];
+
+const REQUESTS_NOT_SET_UP = 'Asking for more time is not switched on yet, so nothing was sent.';
+const ASK_GOVERNS = 'You can set the time allowed on this task yourself, so change it directly on this page.';
+const ASK_NOT_YOURS = 'More time is asked for by the person doing this task.';
+const ASK_NOT_GIVEN = 'This task has not been given out yet, so there is no time to ask for.';
+const ASK_LOCKED = 'More time can be asked for while the work is still to be done. This task has been handed in or closed.';
+const ASK_ALREADY_OPEN = 'A request for more time is already open on this task. It has to be decided or withdrawn '
+  + 'before another is sent.';
+const ASK_NOBODY = 'Nobody can decide a request on this task yet: whoever assigned it is no longer here and its '
+  + 'department has no lead. Ask HR who looks after it now.';
+const ASK_NOTHING_TO_EXTEND = 'This task has no time allowed and no due date, so there is nothing to extend. '
+  + 'The person who assigned it sets the time allowed.';
+const DECIDE_NOT_YOURS = 'A request for more time is decided by the person who assigned this task or by the department lead.';
+const DECIDE_OWN = 'A request you made yourself is decided by somebody else.';
+const REQUEST_GONE = 'That request has already been decided or withdrawn. Reload the page to see where it stands.';
+const REQUEST_STALE = 'The time allowed or the due date has changed since this was asked, so approving it would '
+  + 'change something else. Decline it with a reason, or the person can withdraw it and ask again.';
+const APPROVE_LOCKED = 'The work has been handed in or closed, so the time it is judged against is fixed. The '
+  + 'request can be declined, with a reason.';
+const APPROVE_DATE_PASSED = 'The due date asked for has already passed. Decline it with a reason, and the person can '
+  + 'ask again for a new date.';
+
+/** How a request ended. Null while it is open. */
+export type TimeRequestOutcome = 'approved' | 'declined' | 'withdrawn';
+
+/** One request for more time, as this viewer may read it. */
+export interface TimeRequest {
+  id: string;
+  askedByName: string | null;
+  /** This viewer asked it. */
+  askedByViewer: boolean;
+  /** The time allowed asked for, in whole microseconds, or null when only a later due date was asked. */
+  askedUs: number | null;
+  /** The due date asked for, YYYY-MM-DD, or null when only a longer time allowed was asked. */
+  askedDueOn: string | null;
+  /** What the task carried when it was asked. */
+  from: AskBaseline;
+  askedAt: string;
+  outcome: TimeRequestOutcome | null;
+  closedByName: string | null;
+  closedAt: string | null;
+  /** The asker's reason. Null unless this viewer asked it or decides it. */
+  reason: string | null;
+  /** The decider's note. Null unless this viewer asked it or decides it, and when none was written. */
+  note: string | null;
+}
+
+export interface TaskTimeRequestsView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'not-visible' | 'lookup-failed';
+  /** What the task carries now, or null when it was not read. */
+  now: AskBaseline | null;
+  /** The open request, if there is one. */
+  open: TimeRequest | null;
+  /** Closed requests, newest first. */
+  past: TimeRequest[];
+  /** This viewer decides requests on this task. */
+  decides: boolean;
+  /** This viewer may send a request now. */
+  mayAsk: boolean;
+  /** Why this viewer, who is doing the work, may not ask now. Null when they may, or are not doing it. */
+  askNote: string | null;
+  mayWithdraw: boolean;
+  mayDecline: boolean;
+  mayApprove: boolean;
+  /** Why this viewer, who decides, may not approve the open request now. */
+  approveNote: string | null;
+  /** The latest due date a request may ask for, when the task has a due date. */
+  latestDueOn: string | null;
+  /** Today, as the rules were judged. */
+  today: string;
+}
+
+/** A request waiting on a decider, for the board. */
+export interface WaitingTimeRequest {
+  requestId: string;
+  taskId: string;
+  title: string;
+  askedByName: string | null;
+  askedAt: string;
+}
+
+export interface WaitingTimeRequestsView {
+  ok: boolean;
+  reason: 'ok' | 'not-set-up' | 'no-viewer' | 'lookup-failed';
+  /** Oldest first, at most WAITING_LIMIT. */
+  items: WaitingTimeRequest[];
+  /** There were more than WAITING_LIMIT. */
+  more: boolean;
+}
+
+const WAITING_LIMIT = 50;
+
+/** A DATE as YYYY-MM-DD, whichever way the driver handed it back, or null. */
+function dayOf(v: any): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+  return isoDay(String(v).slice(0, 10));
+}
+
+/**
+ * Somebody who can decide a request on task `t` is still here: the person who assigned it, on an active
+ * account, or an active lead over the assignee's department (the same test isLeadSql makes for a viewer).
+ */
+function decidersExistSql(): SQL {
+  const lead = LEAD_ROLE_KEYS.length === 0 ? sql`false` : sql`EXISTS (
+    SELECT 1 FROM users lu, hr_employees le
+     WHERE le.id = t.employee_id
+       AND lu.is_active = true
+       AND lower(lu.role::text) IN (${LEAD_ROLE_LIST})
+       AND lu.assigned_department_id IS NOT NULL
+       AND le.department_id IS NOT NULL
+       AND lu.assigned_department_id::text = le.department_id::text)`;
+  return sql`((t.assigned_by_user_id IS NOT NULL AND EXISTS (
+      SELECT 1 FROM users du WHERE du.id = t.assigned_by_user_id AND du.is_active = true))
+    OR ${lead})`;
+}
+
+/** What a write or the page needs first: the task, the viewer's roles on it, what it carries now. */
+interface RequestSnapshot {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  roles: TaskActorRole[];
+  now: AskBaseline;
+  /** The stored values as they are, for the guards that refuse to write over a concurrent change. */
+  storedUs: string | null;
+  storedException: string | null;
+  storedDueOn: string | null;
+  hasOpen: boolean;
+  decidersExist: boolean;
+}
+
+async function readRequestSnapshot(taskId: string, viewer: string): Promise<RequestSnapshot | null> {
+  const r = rows(await db.execute(sql`
+    SELECT t.id, t.title, ${CANON} AS canonical_status,
+           t.allocated_us, t.duration_exception, t.due_on,
+           ${VIEWER_ROLE_COLUMNS(viewer)},
+           EXISTS (SELECT 1 FROM employee_task_time_requests o
+                    WHERE o.task_id = t.id AND o.closed_at IS NULL) AS has_open,
+           ${decidersExistSql()} AS deciders_exist
+      FROM employee_tasks t
+     WHERE ${taskIdIs(taskId)}
+       AND ${visibleToSql(viewer)}
+     LIMIT 1`))[0];
+  if (!r) return null;
+  const exception = r.duration_exception === null || r.duration_exception === undefined ? null : String(r.duration_exception);
+  return {
+    id: String(r.id),
+    title: String(r.title || ''),
+    status: canonicalStatus(r.canonical_status) || 'assigned',
+    roles: rolesFromRow(r),
+    now: { us: parseStoredUs(r.allocated_us), exception, dueOn: dayOf(r.due_on) },
+    storedUs: r.allocated_us === null || r.allocated_us === undefined ? null : String(r.allocated_us),
+    storedException: exception,
+    storedDueOn: dayOf(r.due_on),
+    hasOpen: r.has_open === true,
+    decidersExist: r.deciders_exist === true,
+  };
+}
+
+/** Why the person doing the work may not ask now, or null when they may. Not asked of anybody else. */
+function askRefusal(snap: RequestSnapshot): string | null {
+  if (holdsAny(snap.roles, MANAGE)) return ASK_GOVERNS;
+  if (!holdsAny(snap.roles, ASK_MORE_TIME)) return ASK_NOT_YOURS;
+  if (NOT_YET_GIVEN_STATUSES.indexOf(snap.status) >= 0) return ASK_NOT_GIVEN;
+  if (TIME_ASKABLE_STATUSES.indexOf(snap.status) < 0) return ASK_LOCKED;
+  if (snap.hasOpen) return ASK_ALREADY_OPEN;
+  if (!snap.decidersExist) return ASK_NOBODY;
+  if (snap.now.us === null && snap.now.dueOn === null) return ASK_NOTHING_TO_EXTEND;
+  return null;
+}
+
+function mapTimeRequest(r: any): TimeRequest {
+  const outcome = String(r.outcome || '').trim();
+  const reason = r.reason === null || r.reason === undefined ? null : (cleanTimeReason(r.reason) || null);
+  const note = r.closing_note === null || r.closing_note === undefined ? null : (cleanTimeReason(r.closing_note) || null);
+  return {
+    id: String(r.id),
+    askedByName: r.asked_by_name ? String(r.asked_by_name) : null,
+    askedByViewer: r.asked_by_viewer === true,
+    askedUs: parseStoredUs(r.asked_us),
+    askedDueOn: dayOf(r.asked_due_on),
+    from: {
+      us: parseStoredUs(r.from_us),
+      exception: r.from_exception === null || r.from_exception === undefined ? null : String(r.from_exception),
+      dueOn: dayOf(r.from_due_on),
+    },
+    askedAt: instantOf(r.asked_at) || '',
+    outcome: outcome === 'approved' || outcome === 'declined' || outcome === 'withdrawn' ? outcome : null,
+    closedByName: r.closed_by_name ? String(r.closed_by_name) : null,
+    closedAt: instantOf(r.closed_at),
+    reason,
+    note,
+  };
+}
+
+/**
+ * One task's requests for more time, as this viewer may read them, and what this viewer may do about
+ * them now. Read under the task's own visibility clause; the reason and the note come back only for the
+ * person who asked and the people who decide.
+ */
+export async function getTaskTimeRequests(
+  taskId: string,
+  viewerUserId: string,
+  opts: { todayIso?: string } = {},
+): Promise<TaskTimeRequestsView> {
+  const viewer = String(viewerUserId || '').trim();
+  const today = isoDay(opts.todayIso) || civilToday();
+  const empty = (reason: TaskTimeRequestsView['reason'], ok: boolean): TaskTimeRequestsView => ({
+    ok, reason, now: null, open: null, past: [], decides: false, mayAsk: false, askNote: null,
+    mayWithdraw: false, mayDecline: false, mayApprove: false, approveNote: null, latestDueOn: null, today,
+  });
+  if (!viewer || !UUID_RE.test(viewer) || !String(taskId || '').trim()) return empty('no-viewer', false);
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskTimeRequestSchema();
+
+    const snap = await readRequestSnapshot(taskId, viewer);
+    if (!snap) return empty('not-visible', true);
+
+    const list = rows(await db.execute(sql`
+      SELECT q.id, q.asked_us, q.asked_due_on, q.from_us, q.from_exception, q.from_due_on,
+             q.asked_at, q.outcome, q.closed_at,
+             ${nameOfUser(sql`q.asked_by_user_id`)} AS asked_by_name,
+             ${nameOfUser(sql`q.closed_by_user_id`)} AS closed_by_name,
+             (q.asked_by_user_id = ${viewer}::uuid) AS asked_by_viewer,
+             CASE WHEN q.asked_by_user_id = ${viewer}::uuid OR ${actorHasAnyRoleSql(viewer, MANAGE)}
+                  THEN q.reason END AS reason,
+             CASE WHEN q.asked_by_user_id = ${viewer}::uuid OR ${actorHasAnyRoleSql(viewer, MANAGE)}
+                  THEN q.closing_note END AS closing_note
+        FROM employee_task_time_requests q
+        JOIN employee_tasks t ON t.id = q.task_id
+       WHERE ${taskIdIs(taskId)}
+         AND ${visibleToSql(viewer)}
+       ORDER BY q.asked_at DESC, q.id DESC
+       LIMIT 50`)).map(mapTimeRequest);
+
+    // At most one is open (the unique index); it is the newest, since none can be asked while it is.
+    const open = list.find((x) => x.outcome === null) || null;
+    const past = list.filter((x) => x.outcome !== null);
+    const decides = holdsAny(snap.roles, MANAGE);
+    const doing = holdsAny(snap.roles, ASK_MORE_TIME) && !decides;
+    const refusal = doing ? askRefusal(snap) : null;
+    const mayDecline = !!open && decides && !open.askedByViewer;
+    let approveNote: string | null = null;
+    if (mayDecline && open) {
+      if (TIME_ASKABLE_STATUSES.indexOf(snap.status) < 0) approveNote = APPROVE_LOCKED;
+      else if (!baselineMatches(snap.now, open.from)) approveNote = REQUEST_STALE;
+      else if (open.askedDueOn !== null && open.askedDueOn < today) approveNote = APPROVE_DATE_PASSED;
+    }
+    return {
+      ok: true,
+      reason: 'ok',
+      now: snap.now,
+      open,
+      past,
+      decides,
+      mayAsk: doing && refusal === null,
+      // Their own open request is shown with its withdraw button, so it needs no sentence besides.
+      askNote: refusal === ASK_ALREADY_OPEN && open && open.askedByViewer ? null : refusal,
+      mayWithdraw: !!open && open.askedByViewer,
+      mayDecline,
+      mayApprove: mayDecline && approveNote === null,
+      approveNote,
+      latestDueOn: snap.now.dueOn ? latestDueOn(snap.now.dueOn, today) : null,
+      today,
+    };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return empty('not-set-up', false);
+    logFail('getTaskTimeRequests', e);
+    return empty('lookup-failed', false);
+  }
+}
+
+/**
+ * The requests waiting on this viewer: open, on a task this viewer decides, asked by somebody else.
+ * Oldest first, so the longest wait is at the top. For the board, which has no other way to tell a
+ * decider that somebody is waiting: the task engine sends no notifications.
+ */
+export async function listTimeRequestsWaitingOn(viewerUserId: string): Promise<WaitingTimeRequestsView> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!viewer || !UUID_RE.test(viewer)) return { ok: false, reason: 'no-viewer', items: [], more: false };
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskTimeRequestSchema();
+    const list = rows(await db.execute(sql`
+      SELECT q.id, q.task_id, t.title, q.asked_at,
+             ${nameOfUser(sql`q.asked_by_user_id`)} AS asked_by_name
+        FROM employee_task_time_requests q
+        JOIN employee_tasks t ON t.id = q.task_id
+       WHERE q.closed_at IS NULL
+         AND q.asked_by_user_id <> ${viewer}::uuid
+         AND ${actorHasAnyRoleSql(viewer, MANAGE)}
+       ORDER BY q.asked_at ASC, q.id ASC
+       LIMIT ${WAITING_LIMIT + 1}`));
+    const items = list.slice(0, WAITING_LIMIT).map((r: any): WaitingTimeRequest => ({
+      requestId: String(r.id),
+      taskId: String(r.task_id),
+      title: String(r.title || '') || 'Untitled task',
+      askedByName: r.asked_by_name ? String(r.asked_by_name) : null,
+      askedAt: instantOf(r.asked_at) || '',
+    }));
+    return { ok: true, reason: 'ok', items, more: list.length > WAITING_LIMIT };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, reason: 'not-set-up', items: [], more: false };
+    logFail('listTimeRequestsWaitingOn', e);
+    return { ok: false, reason: 'lookup-failed', items: [], more: false };
+  }
+}
+
+/** The values an audit record of a request carries: never a reason, never a note. */
+const auditPoint = (us: number | null, dueOn: string | null) => ({ allocatedUs: us, dueOn });
+
+/**
+ * ASK FOR MORE TIME on a task: a longer time allowed, a later due date, or both, with a reason.
+ *
+ * Checked before anything is written: the asker can see the task, is doing it and does not govern it,
+ * the work has been given out and is still to be done, no request is open, somebody can decide it, and
+ * what is asked is more than the task carries now (checkTimeAsk). The INSERT re-checks the status and the
+ * roles, and copies what the task carries from the row itself, guarded on the values the checks were made
+ * against, so a concurrent change makes it write nothing. The unique index refuses a second open request
+ * sent at the same moment.
+ */
+export async function askForMoreTime(
+  taskId: string,
+  actorUserId: string,
+  ask: { us?: unknown; dueOn?: unknown; reason?: unknown },
+  opts: { ipAddress?: string | null; todayIso?: string } = {},
+): Promise<{ ok: boolean; requestId?: string; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  if (!actor || !id || !UUID_RE.test(actor) || !UUID_RE.test(id)) return { ok: false, error: NOT_AVAILABLE };
+  const today = isoDay(opts.todayIso) || civilToday();
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskTimeRequestSchema();
+
+    const snap = await readRequestSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    const refusal = askRefusal(snap);
+    if (refusal) return { ok: false, error: refusal };
+
+    const checked = checkTimeAsk(ask, snap.now, today);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    const a = checked.ask;
+
+    let r: any;
+    try {
+      r = rows(await db.execute(sql`
+        INSERT INTO employee_task_time_requests
+               (task_id, asked_by_user_id, asked_us, asked_due_on, from_us, from_exception, from_due_on, reason)
+        SELECT t.id, ${actor}::uuid, ${a.us === null ? null : String(a.us)}::bigint, ${a.dueOn}::date,
+               t.allocated_us, t.duration_exception, t.due_on, ${a.reason}
+          FROM employee_tasks t
+         WHERE ${taskIdIs(id)}
+           AND ${CANON} IN (${statusList(TIME_ASKABLE_STATUSES)})
+           AND ${actorHasAnyRoleSql(actor, ASK_MORE_TIME)}
+           AND NOT ${actorHasAnyRoleSql(actor, MANAGE)}
+           AND t.allocated_us IS NOT DISTINCT FROM ${snap.storedUs}::bigint
+           AND t.duration_exception IS NOT DISTINCT FROM ${snap.storedException}::text
+           AND t.due_on IS NOT DISTINCT FROM ${snap.storedDueOn}::date
+        RETURNING id`))[0];
+    } catch (e: any) {
+      // 23505: the unique index, a request sent at the same moment as this one.
+      if (String(e?.cause?.code || e?.code || '') === '23505') return { ok: false, error: ASK_ALREADY_OPEN };
+      throw e;
+    }
+    if (!r?.id) return { ok: false, error: TIME_CHANGED_UNDERNEATH };
+
+    await logAudit({
+      userId: actor,
+      action: 'task.time.ask',
+      entity: 'employee_task',
+      entityId: snap.id,
+      diff: {
+        requestId: String(r.id),
+        title: snap.title,
+        asked: auditPoint(a.us, a.dueOn),
+        from: auditPoint(snap.now.us, snap.now.dueOn),
+        roles: snap.roles,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true, requestId: String(r.id) };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: REQUESTS_NOT_SET_UP };
+    logFail('askForMoreTime', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+/** The open request with this id on this task, for a decision or a withdrawal. Read under the task's visibility. */
+async function readOpenRequest(taskId: string, requestId: string, viewer: string): Promise<TimeRequest & { askedByUserId: string } | null> {
+  const r = rows(await db.execute(sql`
+    SELECT q.id, q.asked_by_user_id, q.asked_us, q.asked_due_on, q.from_us, q.from_exception, q.from_due_on,
+           q.asked_at, q.outcome, q.closed_at,
+           (q.asked_by_user_id = ${viewer}::uuid) AS asked_by_viewer
+      FROM employee_task_time_requests q
+      JOIN employee_tasks t ON t.id = q.task_id
+     WHERE q.id = ${requestId}::uuid
+       AND ${taskIdIs(taskId)}
+       AND q.closed_at IS NULL
+       AND ${visibleToSql(viewer)}
+     LIMIT 1`))[0];
+  if (!r) return null;
+  return { ...mapTimeRequest(r), askedByUserId: String(r.asked_by_user_id) };
+}
+
+/**
+ * DECIDE A REQUEST FOR MORE TIME: approve it, which sets what it asked for, or decline it, with a reason.
+ *
+ * Only somebody who governs the task (MANAGE) and did not ask it. Approving also needs the work to be still
+ * to be done, the task to carry what the request was asked against, and a due date asked for not to have
+ * passed. The approval is one statement: the request row locked, the task updated under the same guards,
+ * the request closed from the update's own RETURNING, and the record of the time allowed written when it
+ * moved, so a request is approved exactly when the task carries what it asked for.
+ */
+export async function decideTimeRequest(
+  taskId: string,
+  actorUserId: string,
+  requestId: string,
+  decision: 'approve' | 'decline',
+  opts: { note?: string | null; ipAddress?: string | null; todayIso?: string } = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  const reqId = String(requestId || '').trim();
+  if (!actor || !id || !reqId || !UUID_RE.test(actor) || !UUID_RE.test(id) || !UUID_RE.test(reqId)) {
+    return { ok: false, error: NOT_AVAILABLE };
+  }
+  if (decision !== 'approve' && decision !== 'decline') return { ok: false, error: NOT_AVAILABLE };
+  const noteRead = checkDecisionNote(decision, opts.note);
+  if (!noteRead.ok) return { ok: false, error: noteRead.error };
+  const note = noteRead.note;
+  const today = isoDay(opts.todayIso) || civilToday();
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskTimeRequestSchema();
+
+    const snap = await readRequestSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    if (!holdsAny(snap.roles, MANAGE)) return { ok: false, error: DECIDE_NOT_YOURS };
+    const req = await readOpenRequest(id, reqId, actor);
+    if (!req) return { ok: false, error: REQUEST_GONE };
+    if (req.askedByUserId === actor) return { ok: false, error: DECIDE_OWN };
+
+    if (decision === 'decline') {
+      const r = rows(await db.execute(sql`
+        UPDATE employee_task_time_requests AS q
+           SET outcome = 'declined', closed_by_user_id = ${actor}::uuid, closed_at = NOW(), closing_note = ${note}
+         WHERE q.id = ${reqId}::uuid
+           AND q.task_id = ${snap.id}::uuid
+           AND q.closed_at IS NULL
+           AND q.asked_by_user_id <> ${actor}::uuid
+           AND EXISTS (SELECT 1 FROM employee_tasks t WHERE t.id = q.task_id AND ${actorHasAnyRoleSql(actor, MANAGE)})
+        RETURNING q.id`))[0];
+      if (!r?.id) return { ok: false, error: REQUEST_GONE };
+      await logAudit({
+        userId: actor,
+        action: 'task.time.decline',
+        entity: 'employee_task',
+        entityId: snap.id,
+        diff: {
+          requestId: reqId,
+          title: snap.title,
+          asked: auditPoint(req.askedUs, req.askedDueOn),
+          from: auditPoint(req.from.us, req.from.dueOn),
+          roles: snap.roles,
+        },
+        ipAddress: opts.ipAddress || undefined,
+      });
+      return { ok: true };
+    }
+
+    if (TIME_ASKABLE_STATUSES.indexOf(snap.status) < 0) return { ok: false, error: APPROVE_LOCKED };
+    if (!baselineMatches(snap.now, req.from)) return { ok: false, error: REQUEST_STALE };
+    if (req.askedDueOn !== null && req.askedDueOn < today) return { ok: false, error: APPROVE_DATE_PASSED };
+
+    const r = rows(await db.execute(sql`
+      WITH lk AS (
+        SELECT q.id, q.task_id, q.asked_us, q.asked_due_on, q.from_us, q.from_exception, q.from_due_on
+          FROM employee_task_time_requests q
+         WHERE q.id = ${reqId}::uuid
+           AND q.task_id = ${snap.id}::uuid
+           AND q.closed_at IS NULL
+           AND q.asked_by_user_id <> ${actor}::uuid
+         FOR UPDATE
+      ), upd AS (
+        UPDATE employee_tasks AS t
+           SET allocated_us = CASE WHEN lk.asked_us IS NULL THEN t.allocated_us ELSE lk.asked_us END,
+               duration_exception = CASE WHEN lk.asked_us IS NULL THEN t.duration_exception ELSE NULL END,
+               duration_set_by_user_id = CASE WHEN lk.asked_us IS NULL THEN t.duration_set_by_user_id ELSE ${actor}::uuid END,
+               duration_set_at = CASE WHEN lk.asked_us IS NULL THEN t.duration_set_at ELSE NOW() END,
+               due_on = CASE WHEN lk.asked_due_on IS NULL THEN t.due_on ELSE lk.asked_due_on END,
+               updated_at = NOW()
+          FROM lk
+         WHERE t.id = lk.task_id
+           AND ${CANON} IN (${statusList(TIME_ASKABLE_STATUSES)})
+           AND ${actorHasAnyRoleSql(actor, MANAGE)}
+           AND t.allocated_us IS NOT DISTINCT FROM lk.from_us
+           AND t.duration_exception IS NOT DISTINCT FROM lk.from_exception
+           AND t.due_on IS NOT DISTINCT FROM lk.from_due_on
+        RETURNING t.id, t.allocated_us, t.duration_exception, t.duration_set_at, lk.id AS request_id, lk.asked_us
+      ), dec AS (
+        UPDATE employee_task_time_requests AS q
+           SET outcome = 'approved', closed_by_user_id = ${actor}::uuid, closed_at = NOW(), closing_note = ${note}
+          FROM upd
+         WHERE q.id = upd.request_id
+        RETURNING q.id
+      ), rec AS (
+        INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)
+        SELECT upd.id, upd.allocated_us, upd.duration_exception, ${APPROVED_CHANGE_REASON}, ${actor}::uuid, upd.duration_set_at
+          FROM upd
+         WHERE upd.asked_us IS NOT NULL
+        RETURNING task_id
+      )
+      SELECT upd.id, upd.request_id, (SELECT COUNT(*)::int FROM dec) AS closed FROM upd`))[0];
+
+    // Zero rows after the checks passed: the request was decided or withdrawn, the task moved or changed,
+    // or a role went, in between.
+    if (!r?.id) return { ok: false, error: TIME_CHANGED_UNDERNEATH };
+
+    await logAudit({
+      userId: actor,
+      action: 'task.time.approve',
+      entity: 'employee_task',
+      entityId: snap.id,
+      diff: {
+        requestId: reqId,
+        title: snap.title,
+        asked: auditPoint(req.askedUs, req.askedDueOn),
+        from: auditPoint(req.from.us, req.from.dueOn),
+        roles: snap.roles,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: REQUESTS_NOT_SET_UP };
+    logFail('decideTimeRequest', e);
+    return { ok: false, error: WRITE_FAILED };
+  }
+}
+
+/** WITHDRAW A REQUEST FOR MORE TIME, by the person who asked it, while it is open. */
+export async function withdrawTimeRequest(
+  taskId: string,
+  actorUserId: string,
+  requestId: string,
+  opts: { ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; error?: string }> {
+  const actor = String(actorUserId || '').trim();
+  const id = String(taskId || '').trim();
+  const reqId = String(requestId || '').trim();
+  if (!actor || !id || !reqId || !UUID_RE.test(actor) || !UUID_RE.test(id) || !UUID_RE.test(reqId)) {
+    return { ok: false, error: NOT_AVAILABLE };
+  }
+
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskTimeRequestSchema();
+
+    const snap = await readRequestSnapshot(id, actor);
+    if (!snap) return { ok: false, error: NOT_AVAILABLE };
+    const req = await readOpenRequest(id, reqId, actor);
+    if (!req) return { ok: false, error: REQUEST_GONE };
+    if (req.askedByUserId !== actor) return { ok: false, error: 'Only the person who asked for more time can withdraw the request.' };
+
+    const r = rows(await db.execute(sql`
+      UPDATE employee_task_time_requests AS q
+         SET outcome = 'withdrawn', closed_by_user_id = ${actor}::uuid, closed_at = NOW()
+       WHERE q.id = ${reqId}::uuid
+         AND q.task_id = ${snap.id}::uuid
+         AND q.closed_at IS NULL
+         AND q.asked_by_user_id = ${actor}::uuid
+         AND EXISTS (SELECT 1 FROM employee_tasks t WHERE t.id = q.task_id AND ${visibleToSql(actor)})
+      RETURNING q.id`))[0];
+    if (!r?.id) return { ok: false, error: REQUEST_GONE };
+
+    await logAudit({
+      userId: actor,
+      action: 'task.time.withdraw',
+      entity: 'employee_task',
+      entityId: snap.id,
+      diff: {
+        requestId: reqId,
+        title: snap.title,
+        asked: auditPoint(req.askedUs, req.askedDueOn),
+        from: auditPoint(req.from.us, req.from.dueOn),
+        roles: snap.roles,
+      },
+      ipAddress: opts.ipAddress || undefined,
+    });
+    return { ok: true };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { ok: false, error: REQUESTS_NOT_SET_UP };
+    logFail('withdrawTimeRequest', e);
     return { ok: false, error: WRITE_FAILED };
   }
 }
