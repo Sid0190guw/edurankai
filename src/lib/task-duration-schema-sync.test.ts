@@ -86,8 +86,10 @@ describe('time allowed schema', () => {
     expect(create).toContain('allocated_us BIGINT,');
     expect(create).toContain('set_by_user_id UUID NOT NULL');
     const engine = read(resolve(here, 'employee-tasks.ts'));
-    // Both writers name the record's columns in this order: the creators' WITH, and setTaskTime().
-    expect(engine.split('INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)').length - 1).toBe(2);
+    // Every writer names the record's columns in this order: the creators' WITH, setTaskTime(), and the
+    // approval of a request for more time (decideTimeRequest()).
+    expect(engine.split('INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)').length - 1).toBe(3);
+    expect(engine.split('INSERT INTO employee_task_duration_changes').length - 1).toBe(3);
     expect(engine).toContain('INSERT INTO employee_tasks (${columns}, allocated_us, duration_exception, duration_set_by_user_id, duration_set_at)');
     // The readiness check names every column it will later depend on.
     expect(engine).toContain('SELECT t.allocated_us, t.duration_exception, t.duration_set_by_user_id, t.duration_set_at,');

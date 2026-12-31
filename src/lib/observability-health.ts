@@ -507,6 +507,8 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Mail log (arrivals that reached nobody)', table: 'mail_inbound_unrouted', owner: 'src/lib/mail-log-schema.ts' },
   // Absent, the board creates tasks without a time allowed and every task page says it is not switched on.
   { module: 'Task time allowed (record of settings)', table: 'employee_task_duration_changes', owner: 'src/lib/task-duration-schema.ts' },
+  // Absent, every task page says asking for more time is not switched on, and nothing else changes.
+  { module: 'Task requests for more time', table: 'employee_task_time_requests', owner: 'src/lib/task-time-request-schema.ts' },
 
   // PRESENT, AND LISTED ANYWAY. application_stage_events exists — it carries the funnel history the
   // hiring decision report reads — but it was unmonitored, and /api/health reports four suppressed

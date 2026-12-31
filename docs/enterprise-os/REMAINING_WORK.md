@@ -158,6 +158,16 @@ In the order it will be done. Each item names what proves it finished.
   FILTER (WHERE duration_exception IS NOT NULL) AS no_set_time, COUNT(*) AS tasks FROM employee_tasks;` The undo is
   `db/task-durations-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every time
   allowed and its record, and no task.
+- For asking for more time on a task (the owner's report of 2026-12-30): pressing **Create module tables** (the
+  `task-time-requests` module, which runs after `task-durations`), or pasting `db/task-time-requests.sql` into the
+  Supabase SQL editor after `db/task-durations.sql`. It creates one empty table, `employee_task_time_requests`, with
+  two indexes, one of which lets a task have only one open request. Then it switches row security on for that
+  table and takes every privilege on it away from the `anon` and `authenticated` roles. No existing table changes.
+  Until then nobody can ask for more time: a task's page says it is not switched on yet, or, while the time
+  allowed is not set up either, says that instead. To check it afterwards, counts only:
+  `SELECT outcome, COUNT(*) FROM employee_task_time_requests GROUP BY outcome;` The undo is
+  `db/task-time-requests-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every
+  request, and keeps what approvals already set on the tasks and in the record of the time allowed.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -357,11 +367,27 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From asking for more time (2026-12-31).
+
+- Nobody is told a request is waiting except on the board, which lists what waits on its viewer: the task
+  engine sends no notifications, by mail or otherwise. The person who asked learns the outcome on the
+  task's page.
+- The board's cards do not show that a request is open; the task's page does.
+- Only a task with a time allowed can be asked for a longer one, and only one with a due date for a later
+  date. A task with neither has nothing to extend: the person who assigned it sets the time allowed.
+- A request open when the work is handed in or closed can be declined or withdrawn, not approved. Nothing
+  closes it on its own.
+- A request is decided by the person who assigned the task or the department lead. If neither is there
+  (an inactive account, no lead), the request is refused and the page says to ask HR; nobody else can
+  decide it.
+- Nothing reports requests that waited long without an answer (directive II, manager intelligence).
+- A task's page lists its 50 newest requests; the activity trail keeps every one.
+
 From the time allowed for each task (2026-12-31).
 
-- Only the time allowed is recorded. Nothing records the time worked or the time left (D3), asks for more
-  time (D2) or estimates it (D4), and nothing compares the time allowed with anything, so nothing follows
-  from it for anybody (directive I.11.3).
+- Only the time allowed is recorded, and more time can be asked for (D2). Nothing records the time worked
+  or the time left (D3) or estimates it (D4), and nothing compares the time allowed with anything, so
+  nothing follows from it for anybody (directive I.11.3).
 - Tasks made before the columns exist, or while a form said a time allowed is not switched on, have none:
   their page says "Not set yet" until the person who assigned the task or the department lead sets it,
   which needs no reason the first time. Nothing asks them to.

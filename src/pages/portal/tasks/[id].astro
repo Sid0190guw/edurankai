@@ -38,6 +38,7 @@ import CommentThread from '@/components/workforce/CommentThread.astro';
 import Dialog from '@/components/workforce/Dialog.astro';
 import PermissionGate from '@/components/workforce/PermissionGate.astro';
 import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
+import MoreTimeFields from '@/components/workforce/MoreTimeFields.astro';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
 import { civilToday } from '@/lib/page-safety';
@@ -59,12 +60,18 @@ import {
   mayRemoveOtherCollaborators,
   getTaskTimeView,
   setTaskTime,
+  getTaskTimeRequests,
+  askForMoreTime,
+  decideTimeRequest,
+  withdrawTimeRequest,
   type TaskStatus,
   type TaskActorRole,
   type TaskCollaboratorRole,
   type TaskDetail,
   type TaskActivityEntry,
   type TaskTimeView,
+  type TaskTimeRequestsView,
+  type TimeRequest,
 } from '@/lib/employee-tasks';
 import {
   readTimeChoice,
@@ -73,6 +80,12 @@ import {
   emptyTimeValues,
   TIME_FIELDS,
 } from '@/lib/task-duration-rule';
+import {
+  readTimeAskForm,
+  askWords,
+  addDays,
+  ASK_FIELDS,
+} from '@/lib/task-time-request-rule';
 import { shortInstant } from '@/lib/workforce/task-card-chips';
 
 const user = Astro.locals.user as any;
@@ -148,7 +161,7 @@ const detailUrl = (over: any = {}): string => {
 const selfUrl = basePath;
 
 // ---------------------------------------------------------------------------------------------
-// THE WRITES. Seven actions, every one of them a plain form POST, every one of them re-authorised by
+// THE WRITES. Eleven actions, every one of them a plain form POST, every one of them re-authorised by
 // the engine inside the statement that performs it. An action the viewer cannot take is not
 // rendered — and would be refused here anyway, which is the half that actually matters.
 // ---------------------------------------------------------------------------------------------
@@ -282,6 +295,42 @@ if (Astro.request.method === 'POST') {
           msg = res.error || 'Could not save the time allowed.';
         }
       }
+    } else if (action === 'time_ask') {
+      // ASKING FOR MORE TIME. readTimeAskForm() reads the form; the engine judges it against what the task
+      // carries now, checks who may ask, and writes it under the same guards.
+      const get = (n: string) => String(fd.get(n) || '');
+      const read = readTimeAskForm(get);
+      if (!read.ok) {
+        msg = read.error;
+      } else {
+        const res = await askForMoreTime(taskId, viewerUserId, read.ask, { ipAddress: ip });
+        if (res.ok) {
+          bad = 0;
+          msg = 'Your request for more time was sent. The person who assigned this task or the department lead decides it.';
+        } else {
+          msg = res.error || 'Could not send that request.';
+        }
+      }
+    } else if (action === 'time_withdraw') {
+      const res = await withdrawTimeRequest(taskId, viewerUserId, String(fd.get(ASK_FIELDS.requestId) || ''), { ipAddress: ip });
+      if (res.ok) { bad = 0; msg = 'Your request for more time was withdrawn.'; }
+      else { msg = res.error || 'Could not withdraw that request.'; }
+    } else if (action === 'time_approve' || action === 'time_decline') {
+      const res = await decideTimeRequest(
+        taskId,
+        viewerUserId,
+        String(fd.get(ASK_FIELDS.requestId) || ''),
+        action === 'time_approve' ? 'approve' : 'decline',
+        { note: String(fd.get(ASK_FIELDS.note) || ''), ipAddress: ip },
+      );
+      if (res.ok) {
+        bad = 0;
+        msg = action === 'time_approve'
+          ? 'Approved. The task now carries the time it asked for.'
+          : 'Declined. The person who asked will see your reason.';
+      } else {
+        msg = res.error || 'Could not record that decision.';
+      }
     } else if (action === 'collab_add') {
       const targetUserId = String(fd.get('user_id') || '').trim();
       const role = String(fd.get('role') || '').trim();
@@ -366,6 +415,10 @@ if (detail) {
 // the same reason. Its own failure is its own sentence: the rest of the page does not depend on it.
 let timeView: TaskTimeView | null = null;
 if (detail) timeView = await getTaskTimeView(taskId, viewerUserId);
+
+// ASKING FOR MORE TIME (the fifth pass). Read once the task resolved; its own failure is its own sentence.
+let timeAsks: TaskTimeRequestsView | null = null;
+if (detail) timeAsks = await getTaskTimeRequests(taskId, viewerUserId);
 
 // ---------------------------------------------------------------------------------------------
 // WHAT THIS VIEWER MAY DO. Every one of these comes from the engine — from the transitions it
@@ -546,6 +599,50 @@ const timeChanges = (timeState === 'ok' && timeView ? timeView.changes : []).map
 }));
 const showTimeLog = timeChanges.length > 1;
 const timeLogUnread = timeState === 'ok' && !!timeView && !timeView.changesOk;
+
+// What the More time part says, worked out here so the markup below only renders it. The engine decides
+// who may ask, withdraw, approve or decline, and returns a request's reason and note only to the person who
+// asked and the people who decide; this only words what it returned.
+const askState: 'ok' | 'off' | 'failed' = !timeAsks
+  ? 'failed'
+  : (timeAsks.ok && timeAsks.reason === 'ok' ? 'ok' : (timeAsks.reason === 'not-set-up' ? 'off' : 'failed'));
+const asks: TaskTimeRequestsView | null = askState === 'ok' ? timeAsks : null;
+const askWhen = (iso: string): string => shortInstant(iso, todayIso) || iso.slice(0, 10);
+const askWho = (q: TimeRequest): string => (q.askedByViewer ? 'You' : (q.askedByName || 'Someone whose name is not on record'));
+const askLine = (q: TimeRequest): string =>
+  askWho(q) + ' asked for ' + askWords({ us: q.askedUs, dueOn: q.askedDueOn }, q.from) + ', ' + askWhen(q.askedAt) + '.';
+const askOutcome = (q: TimeRequest): string => {
+  const who = q.closedByName || 'Someone whose name is not on record';
+  const when = q.closedAt ? ', ' + askWhen(q.closedAt) : '';
+  if (q.outcome === 'approved') return 'Approved by ' + who + when + '.';
+  if (q.outcome === 'declined') return 'Declined by ' + who + when + '.';
+  if (q.outcome === 'withdrawn') return 'Withdrawn' + when + '.';
+  return '';
+};
+const openAsk: TimeRequest | null = asks ? asks.open : null;
+const openAskLine = openAsk ? askLine(openAsk) : '';
+const openAskReason = openAsk && openAsk.reason ? openAsk.reason : '';
+const pastAsks = (asks ? asks.past : []).map((q) => ({
+  id: q.id,
+  line: askLine(q),
+  reason: q.reason || '',
+  outcome: askOutcome(q),
+  note: q.note || '',
+}));
+const mayAskMore = !!asks && asks.mayAsk;
+const askRefusalNote = asks ? asks.askNote : null;
+const mayWithdrawAsk = !!asks && !!openAsk && asks.mayWithdraw;
+const mayApproveAsk = !!asks && !!openAsk && asks.mayApprove;
+const mayDeclineAsk = !!asks && !!openAsk && asks.mayDecline;
+const approveAskNote = asks ? asks.approveNote : null;
+const askNowUs = asks && asks.now ? asks.now.us : null;
+const askNowDue = asks && asks.now ? asks.now.dueOn : null;
+const askDayAfterDue = askNowDue ? addDays(askNowDue, 1) : null;
+const askMinDue = askDayAfterDue ? (askDayAfterDue > todayIso ? askDayAfterDue : todayIso) : null;
+const askMaxDue = asks ? asks.latestDueOn : null;
+const showAsks = !!asks && (!!openAsk || mayAskMore || !!askRefusalNote || pastAsks.length > 0);
+// "Not switched on" and "could not be read" are said only to the people who would ask or decide.
+const asksConcernViewer = viewerRoles.some((r) => r === 'assignee' || r === 'co_assignee' || r === 'assigner' || r === 'lead');
 
 const pageTitle = task
   ? (task.title || 'Untitled task') + ' - EduRankAI'
@@ -851,6 +948,114 @@ const pageTitle = task
                 )}
                 {timeLogUnread && (
                   <p class="quiet">The record of earlier settings could not be read just now.</p>
+                )}
+
+                {/* MORE TIME (the fifth pass). Who may ask, withdraw, approve or decline is the engine's
+                    answer; a request's reason and note arrive only for the person who asked and the
+                    people who decide. */}
+                {askState === 'off' && asksConcernViewer && (
+                  <p class="quiet">Asking for more time is not switched on yet.</p>
+                )}
+                {askState === 'failed' && asksConcernViewer && (
+                  <p class="quiet">Requests for more time could not be read just now. Nothing has been lost.</p>
+                )}
+                {showAsks && (
+                  <div class="ask form--sep" id="more-time">
+                    <h3 class="ask__h">More time</h3>
+
+                    {openAsk && (
+                      <div class="ask__open">
+                        <p class="ask__line">{openAskLine}</p>
+                        {openAskReason && (
+                          <p class="time__because"><span class="time__label">Why</span> {openAskReason}</p>
+                        )}
+                        {!mayDeclineAsk && (
+                          <p class="quiet">Waiting for the person who assigned this task or the department lead to decide.</p>
+                        )}
+
+                        {mayWithdrawAsk && (
+                          <form method="POST" action={selfUrl} class="form">
+                            <input type="hidden" name="action" value="time_withdraw"/>
+                            <input type="hidden" name="task_id" value={task.id}/>
+                            <input type="hidden" name={ASK_FIELDS.requestId} value={openAsk.id}/>
+                            <button class="btn wf-focusable" type="submit">Withdraw my request</button>
+                          </form>
+                        )}
+
+                        {approveAskNote && <p class="quiet">{approveAskNote}</p>}
+
+                        {mayApproveAsk && (
+                          <form method="POST" action={selfUrl} class="form form--sep">
+                            <input type="hidden" name="action" value="time_approve"/>
+                            <input type="hidden" name="task_id" value={task.id}/>
+                            <input type="hidden" name={ASK_FIELDS.requestId} value={openAsk.id}/>
+                            <label class="form__label" for="ask-approve-note">Approve it</label>
+                            <textarea class="form__field" id="ask-approve-note" name={ASK_FIELDS.note} rows="2"
+                              maxlength="2000" placeholder="Optional note. Only the person who asked and the people who decide see it"></textarea>
+                            <p class="form__hint">The task takes the time allowed and the due date it asked for.</p>
+                            <button class="btn btn--primary wf-focusable" type="submit">Approve</button>
+                          </form>
+                        )}
+
+                        {mayDeclineAsk && (
+                          <details class="time__edit">
+                            <summary class="btn wf-focusable">Decline</summary>
+                            <form method="POST" action={selfUrl} class="form">
+                              <input type="hidden" name="action" value="time_decline"/>
+                              <input type="hidden" name="task_id" value={task.id}/>
+                              <input type="hidden" name={ASK_FIELDS.requestId} value={openAsk.id}/>
+                              <label class="form__label" for="ask-decline-note">Why it is declined</label>
+                              <textarea class="form__field" id="ask-decline-note" name={ASK_FIELDS.note} rows="2"
+                                maxlength="2000" required placeholder="The person who asked will read this"></textarea>
+                              <button class="btn wf-focusable" type="submit">Decline the request</button>
+                            </form>
+                          </details>
+                        )}
+                      </div>
+                    )}
+
+                    {askRefusalNote && <p class="quiet">{askRefusalNote}</p>}
+
+                    {mayAskMore && (
+                      <details class="time__edit">
+                        <summary class="btn wf-focusable">Ask for more time</summary>
+                        <form method="POST" action={selfUrl} class="form">
+                          <input type="hidden" name="action" value="time_ask"/>
+                          <input type="hidden" name="task_id" value={task.id}/>
+                          <MoreTimeFields
+                            idPrefix="ask"
+                            nowUs={askNowUs}
+                            nowDueOn={askNowDue}
+                            minDueOn={askMinDue}
+                            maxDueOn={askMaxDue}
+                          />
+                          <p class="form__hint">
+                            The person who assigned this task or the department lead decides. Asking is never held
+                            against you.
+                          </p>
+                          <button class="btn btn--primary wf-focusable" type="submit">Send the request</button>
+                        </form>
+                      </details>
+                    )}
+
+                    {pastAsks.length > 0 && (
+                      <details class="time__log">
+                        <summary class="time__logsummary wf-focusable">
+                          {'Earlier requests (' + pastAsks.length + ')'}
+                        </summary>
+                        <ol class="time__list">
+                          {pastAsks.map((q) => (
+                            <li class="time__item">
+                              <span class="time__what">{q.line}</span>
+                              {q.reason && <span class="time__note">{'Why: ' + q.reason}</span>}
+                              <span class="time__who">{q.outcome}</span>
+                              {q.note && <span class="time__note">{'Note: ' + q.note}</span>}
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -1333,6 +1538,24 @@ const pageTitle = task
 
   .time__note { color: var(--wf-ink-2); white-space: pre-wrap; }
   .time__who { color: var(--wf-ink-3); }
+
+  /* More time: the request part of the Time allowed block. */
+  .ask { min-width: 0; }
+
+  .ask__h {
+    margin: 0 0 var(--wf-s-2);
+    font-size: var(--wf-t-meta);
+    font-weight: 700;
+    color: var(--wf-ink);
+  }
+
+  .ask__open { min-width: 0; }
+
+  .ask__line {
+    margin: 0 0 var(--wf-s-2);
+    color: var(--wf-ink);
+    overflow-wrap: anywhere;
+  }
 
   /* ------------------------------- the columns ----------------------------- */
 

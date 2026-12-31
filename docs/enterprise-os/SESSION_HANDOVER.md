@@ -281,7 +281,7 @@ Last updated: 2026-12-31.
   of every list. Both inbound doors now record a message for an address nobody holds in `mail_inbound_unrouted`
   (180 days), which exists once the owner presses Create module tables. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md)
   ("A log of the mail that passes through the site"). The four scheduled polls after it all succeeded.
-- The time allowed for each task (this pull request; the owner's report of 2026-12-30, directive I.4, II.4 and
+- The time allowed for each task (#101, checked live; the owner's report of 2026-12-30, directive I.4, II.4 and
   III.5). Every task can carry the working time it is expected to take, apart from its due date: a duration from
   days down to microseconds, at most 365 days, or No set time with a reason. The board's Assign a task and a
   project's assign form ask for it whenever it can be recorded. The task's page shows it, who set it and when, and
@@ -289,6 +289,13 @@ Last updated: 2026-12-31.
   the work is still to be done. Each setting is written with its record in one statement
   (`employee_task_duration_changes`). Nothing compares it with the time taken. It needs Create module tables (the
   `task-durations` module). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The time allowed for each task").
+- Asking for more time (this pull request; the owner's report of 2026-12-30, directive I.6.2, I.9.2, I.11.4 and
+  II.5). The person doing a task asks for a longer time allowed, a later due date or both, with a reason, while the
+  work is still to be done; one request is open per task, and the asker can withdraw it. The person who assigned
+  the task or the department lead approves it, which sets what it asked for in the same statement that closes it
+  and writes the record of the time allowed, or declines it with a reason. The reason and the note are read only
+  by the asker and the deciders. The board lists what waits on its viewer. It needs Create module tables (the
+  `task-time-requests` module). See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Asking for more time").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -296,8 +303,8 @@ Last updated: 2026-12-31.
   - switching off a sign-in after three working days of unexplained absence, with reactivation by the
     person's lead or above (#98);
   - a log of the mail people send from the company's addresses (#100);
-  - the task-wise durations: the time allowed for each task (D1, this pull request), then asking for more time
-    (D2), the time worked and the time left (D3) and estimates (D4).
+  - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, this pull
+    request), then the time worked and the time left (D3) and estimates (D4).
 
 ## How to resume
 
