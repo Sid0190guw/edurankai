@@ -37,6 +37,8 @@ import { transportStatus } from '@/lib/mail-transport';
 import { getMailPolicy } from '@/lib/mail-policy';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
+import { copiesSwitchState } from '@/lib/mail-copies';
+import { COPIES_PAGE } from '@/lib/mail-copies-rule';
 
 // Declared before anything that uses them: `const` is not hoisted, and a handler reaching a later
 // declaration has taken pages down on this project.
@@ -83,6 +85,18 @@ if (access.allowed) {
     logFail('archive check', e);
   }
 }
+
+// Copies of this mailbox's mail to a personal address (src/lib/mail-copies.ts). With the owner's switch on, the
+// page is offered from the bar and opening the mailbox asks for the copies that are due; off, or unreadable,
+// neither happens. The copies page itself still opens from its address, so anyone can turn their copies off.
+let copiesOn = false;
+if (access.allowed) {
+  try {
+    copiesOn = (await copiesSwitchState()) === true;
+  } catch (e: any) {
+    logFail('copies switch', e);
+  }
+}
 ---
 <BaseLayout title="Mail" description="Your work mailbox." showNav={false} showFooter={false} noindex={true}>
   {!access.allowed && (
@@ -95,13 +109,14 @@ if (access.allowed) {
   )}
 
   {access.allowed && (
-    <div class="empm">
+    <div class="empm" data-copies={copiesOn ? 'on' : undefined}>
       <div class="empm-bar">
         <a class="empm-back" href="/portal/employee" aria-label="Back to your workspace">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
           <span>Workspace</span>
         </a>
         <span class="empm-links">
+          {copiesOn && <a class="empm-alt" href={COPIES_PAGE}>Copies to your email</a>}
           {hasArchive && <a class="empm-alt" href="/portal/mail">Older messages</a>}
           <a class="empm-alt" href="/portal/notifications">Notifications</a>
         </span>
@@ -130,7 +145,7 @@ if (access.allowed) {
         <button type="button" id="empmNewShow">Show it</button>
       </p>
 
-      <MailClient user={user} basePath={HERE} />
+      <MailClient user={user} basePath={HERE} pokeCopies={copiesOn} />
     </div>
   )}
 </BaseLayout>
@@ -139,11 +154,20 @@ if (access.allowed) {
   // Ask for new mail once when the mailbox opens (/api/mail/refresh polls the company inbox at most
   // every three minutes for everyone). Nothing reloads on its own: a reload could throw away a
   // message being written, so new mail is announced and the person chooses when to show it.
+  // Then, with copies to personal addresses switched on (data-copies), ask for the copies that are
+  // due, after the refresh so the mail it fetched goes too. Only counts come back; none are shown.
   (function () {
-    if (!document.querySelector('.empm')) return;
+    var root = document.querySelector('.empm');
+    if (!root) return;
     var bar = document.getElementById('empmNew');
     var text = document.getElementById('empmNewText');
     var show = document.getElementById('empmNewShow');
+    var copies = root.getAttribute('data-copies') === 'on';
+    function askForCopies() {
+      if (!copies) return;
+      fetch('/api/mail/copies/flush', { method: 'POST', credentials: 'same-origin', keepalive: true })
+        .catch(function (err) { console.error('[mail] copies were not asked for:', (err && err.message) || err); });
+    }
     if (show) show.addEventListener('click', function () { window.location.reload(); });
     fetch('/api/mail/refresh', { method: 'POST', credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
@@ -153,7 +177,8 @@ if (access.allowed) {
           bar.hidden = false;
         }
       })
-      .catch(function () {});
+      .catch(function () {})
+      .then(askForCopies);
   })();
 </script>
 

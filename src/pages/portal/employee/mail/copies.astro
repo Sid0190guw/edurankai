@@ -1,0 +1,427 @@
+---
+// /portal/employee/mail/copies — A COPY OF YOUR EDURANKAI MAIL IN YOUR PERSONAL EMAIL.
+//
+// The owner, 2027-01-01: people receive their mail in EduRankAI, late and where they do not look, and should
+// receive it in their personal mailbox as well, sent by the company's own mail server under the EduRankAI name.
+// Here a person gives a personal address, confirms it with a code sent to it, chooses whole copies or notices
+// only, and turns copies off or forgets the address. The engine is src/lib/mail-copies.ts, its rules
+// src/lib/mail-copies-rule.ts; the owner's side is /admin/mail/copies.
+//
+// THE GATE is canUseMailbox(), the mailbox's own, and it DENIES IN PLACE: no redirect to /admin, ever (that loop
+// took /portal down before). Only the person's own row is read or written: every engine call takes user.id.
+//
+// THE SWITCH. Off, nothing is sent, the mailbox does not offer this page, and here nothing can START copies:
+// giving an address, confirming it and turning copies on are refused. Turning copies off, choosing notices only,
+// cancelling a code and forgetting the address always work, so nobody is ever stuck receiving copies.
+//
+// Every write is a real <form method="post"> handled here; success redirects back (so a refresh does not send
+// a second code), a refusal is shown on the page with what was typed kept. No script on this page.
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { canUseMailbox } from '@/lib/auth/mail-access';
+import { getMailboxAddress } from '@/lib/mail';
+import {
+  readMyCopies, readCopySettings, copiesSwitchState, startCopyCode, confirmCopyCode, setCopyMode, turnCopiesOff,
+  turnCopiesOn, cancelCopyCode, forgetCopyAddress, type MyCopies, type Outcome,
+} from '@/lib/mail-copies';
+import {
+  COPIES_PAGE, MAILBOX_PAGE, CODE_TTL_MINUTES, COPY_WINDOW_DAYS, PER_PERSON_DAILY_CAP,
+  copyStatusWording, istStamp, kindWording,
+} from '@/lib/mail-copies-rule';
+
+// Declared before anything that uses them: `const` is not hoisted.
+const HERE = COPIES_PAGE;
+const logFail = (tag: string, e: any) => console.error('[portal/employee/mail/copies] ' + tag, e?.cause?.message || e?.message);
+/** What starts or restarts copies. Refused while the owner's switch is off; stopping them never is. */
+const STARTS_COPIES = ['start', 'resend', 'confirm', 'on'];
+const ACTIONS = ['start', 'resend', 'confirm', 'cancel', 'mode', 'on', 'off', 'forget'];
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent(HERE));
+
+const access = await canUseMailbox(user as any);
+
+let switchOn: boolean | null = false;
+let mailbox = '';
+if (access.allowed) {
+  try { switchOn = await copiesSwitchState(); } catch (e: any) { logFail('switch', e); switchOn = null; }
+  // The mailbox's own address, as the mailbox page shows it (and assigns it, the first time, as that page does).
+  try { mailbox = String((await getMailboxAddress(user.id)) || '').trim().toLowerCase(); } catch (e: any) { logFail('mailbox address', e); }
+}
+
+async function act(action: string, fd: FormData): Promise<Outcome> {
+  if (ACTIONS.indexOf(action) < 0) return { ok: false, problem: 'That request was not understood. Nothing was changed.' };
+  if (STARTS_COPIES.indexOf(action) >= 0 && switchOn !== true) {
+    return {
+      ok: false,
+      problem: switchOn === null
+        ? 'Whether copies are switched on for this site could not be read just now, so nothing was changed. Try again in a moment.'
+        : 'Copies to a personal address are not switched on for this site, so nothing was changed.',
+    };
+  }
+  if (action === 'start' || action === 'resend') {
+    if (!mailbox) return { ok: false, problem: 'Your EduRankAI address could not be read just now, so no code was sent. Try again in a moment.' };
+    return startCopyCode({ userId: user!.id, mailbox, address: fd.get('address') });
+  }
+  if (action === 'confirm') return confirmCopyCode({ userId: user!.id, code: fd.get('code') });
+  if (action === 'mode') return setCopyMode(user!.id, String(fd.get('mode') || ''));
+  if (action === 'on') return turnCopiesOn(user!.id);
+  if (action === 'off') return turnCopiesOff(user!.id);
+  if (action === 'cancel') return cancelCopyCode(user!.id);
+  return forgetCopyAddress(user!.id);
+}
+
+let problem = '';
+let typedAddress = '';
+// Where a change that worked sends the person: back here, saying what it did, so a refresh repeats nothing.
+// Built outside the `return`, where astro check reads it: it does not look inside a top-level return statement.
+let doneAt = '';
+if (access.allowed && Astro.request.method === 'POST') {
+  let action = '';
+  let out: Outcome;
+  try {
+    const fd = await Astro.request.formData();
+    action = String(fd.get('action') || '');
+    typedAddress = String(fd.get('address') || '').trim().slice(0, 254);
+    out = await act(action, fd);
+  } catch (e: any) {
+    logFail('POST ' + action, e);
+    out = { ok: false, problem: 'That could not be done just now, so nothing was changed. Try again in a moment.' };
+  }
+  if (out.ok) doneAt = HERE + '?done=' + encodeURIComponent(action);
+  else problem = out.problem;
+}
+if (doneAt) return Astro.redirect(doneAt, 303);
+
+let mine: MyCopies | null = null;
+let outsideAsNotice = false;
+if (access.allowed) {
+  mine = await readMyCopies(user.id);
+  try { outsideAsNotice = (await readCopySettings()).outsideMode === 'notice'; } catch (e: any) { logFail('settings', e); }
+}
+
+const dest = mine ? mine.destination : null;
+const ready = !!mine && mine.readiness === 'ready';
+const mode = dest ? dest.mode : 'full';
+const confirmed = dest && dest.address ? dest.address : '';
+const pending = dest && dest.pendingAddress ? dest.pendingAddress : '';
+const codeExpired = !!(dest && dest.codeExpiresAt && new Date(dest.codeExpiresAt).getTime() <= Date.now());
+const codeSentAt = dest && dest.codeSentAt ? istStamp(dest.codeSentAt) : '';
+const onSince = dest && dest.enabledAt ? istStamp(dest.enabledAt) : '';
+const closedOn = dest && dest.closedAt ? istStamp(dest.closedAt) : '';
+const mayStart = switchOn === true;
+const boxName = mailbox || 'your EduRankAI address';
+
+// After a change, what it did, said from what is now stored.
+function doneSentence(key: string): string {
+  if ((key === 'start' || key === 'resend') && pending) {
+    return 'A code has been sent to ' + pending + '. It works for ' + CODE_TTL_MINUTES + ' minutes. If it has not arrived in a few minutes, look in that mailbox\'s spam folder.';
+  }
+  if (key === 'confirm' && confirmed) return 'Confirmed. Mail that reaches your EduRankAI inbox from now on is sent to ' + confirmed + ' as well.';
+  if (key === 'mode') return mode === 'notice'
+    ? 'Notices only from now on: who wrote, and a link, never what the message says.'
+    : 'Whole copies from now on: each message as it was written.';
+  if (key === 'on') return 'Copies are on again, for mail that arrives from now on. Nothing that arrived while they were off is sent.';
+  if (key === 'off') return 'Copies are off. Nothing more is sent to your personal address until you turn them on again.';
+  if (key === 'cancel') return 'The code was cancelled. Nothing else changed.';
+  if (key === 'forget') return 'Your personal address is forgotten and copies have stopped.';
+  return '';
+}
+const doneText = access.allowed && !problem ? doneSentence(String(Astro.url.searchParams.get('done') || '')) : '';
+
+// The confirmed address's own standing, apart from any code waiting for a new one.
+const cardState: '' | 'on' | 'off' | 'closed' = !confirmed || !(dest && dest.verifiedAt)
+  ? ''
+  : dest && dest.closedAt ? 'closed' : dest && dest.enabled ? 'on' : 'off';
+const stateLabel = cardState === 'on' ? 'On' : cardState === 'closed' ? 'Stopped' : 'Off';
+const stateClass = cardState === 'on' ? 'cp-pill cp-on' : cardState === 'closed' ? 'cp-pill cp-bad' : 'cp-pill cp-off';
+
+// Where to type a personal address, and what it is for, in the state the person is in.
+const showStart = ready && mayStart;
+const startTitle = pending
+  ? 'Use a different address instead'
+  : !cardState ? 'Where should copies go?' : cardState === 'closed' ? 'Start copies again' : 'Send copies to a different address';
+const startLede = pending
+  ? 'A new code is sent to it, and the code sent before stops working.'
+  : !cardState
+    ? 'Type a personal email address of yours, such as the one on your phone. A six-digit code is sent to it, and copies start once you type the code here.'
+    : cardState === 'closed'
+      ? 'Confirm the address again with a new code, and copies start again from then.'
+      : 'A code is sent to the new address. Until it is confirmed, copies keep going where they go now.';
+const startValue = typedAddress || (cardState === 'closed' && !pending ? confirmed : '');
+// Off, with nothing of the person's to stop: the page has nothing to offer yet. Unreadable is said on its own, above.
+const notAvailable = ready && !cardState && !pending && switchOn === false;
+// Something of the person's that can be stopped or changed whatever the switch says.
+const hasSomething = !!cardState || !!pending;
+
+const recent = (mine ? mine.recent : []).map((l) => {
+  const w = copyStatusWording(l.status, l.reason);
+  let detail = '';
+  if (l.status === 'sent' && l.sentAt) detail = istStamp(l.sentAt);
+  else if (l.status === 'retry' && l.nextAttemptAt) detail = 'Next try ' + istStamp(l.nextAttemptAt);
+  else if (l.status === 'failed') detail = 'Tried ' + l.attempts + (l.attempts === 1 ? ' time' : ' times');
+  return {
+    at: istStamp(l.at),
+    // Only once it is known whether the message went as a copy or a notice.
+    kind: l.status === 'skipped' || !l.kind ? '' : kindWording(l.kind),
+    label: w.label,
+    tone: 'cp-tone-' + w.tone,
+    detail,
+  };
+});
+---
+<BaseLayout title="Copies of your mail" description="Receive a copy of your EduRankAI mail in your personal email." noindex={true}>
+  <style>
+    .cp-wrap { padding: 28px 16px 64px; max-width: 660px; margin: 0 auto; color: #111; }
+    .cp-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: #57534e; text-decoration: none; font-size: 14px; font-weight: 700; }
+    .cp-eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.15em; color: #9a3412; margin: 8px 0 8px; }
+    .cp-h1 { font-size: 25px; line-height: 1.25; font-weight: 700; margin: 0 0 8px; }
+    .cp-p { font-size: 14px; color: #57534e; line-height: 1.65; margin: 0 0 14px; }
+    .cp-card { background: #fff; border: 1px solid rgba(0,0,0,0.1); border-radius: 16px; padding: 20px; margin-bottom: 18px; }
+    .cp-h2 { font-size: 17px; font-weight: 700; margin: 0 0 6px; }
+    .cp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+    .cp-head .cp-h2 { margin: 0; }
+    .cp-pill { display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 100px; }
+    .cp-on { background: rgba(16,129,80,0.1); color: #0f7a4a; }
+    .cp-off { background: rgba(107,114,128,0.1); color: #4b5563; }
+    .cp-bad { background: rgba(220,38,38,0.08); color: #b91c1c; }
+    .cp-addr { font-family: ui-monospace, Menlo, monospace; font-size: 15px; background: #f6f5f3; border: 1px solid rgba(0,0,0,0.08); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; word-break: break-all; }
+    .cp-form { margin: 0 0 12px; }
+    .cp-row { display: flex; flex-wrap: wrap; gap: 10px; }
+    .cp-row .cp-form { margin: 0; flex: 1 1 200px; }
+    .cp-lab { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #57534e; margin-bottom: 6px; }
+    .cp-input { width: 100%; min-height: 48px; padding: 12px 14px; border: 1px solid rgba(0,0,0,0.15); border-radius: 8px; font-size: 16px; background: #fafaf9; margin-bottom: 10px; box-sizing: border-box; }
+    .cp-code { font-family: ui-monospace, Menlo, monospace; letter-spacing: 0.3em; }
+    .cp-btn { width: 100%; min-height: 48px; border: none; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; padding: 12px 18px; }
+    .cp-primary { background: #121211; color: #fff; }
+    .cp-quiet { background: #fff; color: #111; border: 1px solid rgba(0,0,0,0.18); }
+    .cp-danger { background: #fff; color: #b91c1c; border: 1px solid rgba(220,38,38,0.35); }
+    .cp-choice { border: 0; padding: 0; margin: 0 0 12px; }
+    .cp-radio { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.55; color: #3f3c36; padding: 10px 0; }
+    .cp-radio input { margin-top: 4px; width: 18px; height: 18px; flex: none; }
+    .cp-flash { font-size: 13.5px; line-height: 1.6; padding: 12px 14px; border-radius: 10px; margin: 0 0 16px; }
+    .cp-good { background: rgba(16,129,80,0.07); border: 1px solid rgba(16,129,80,0.25); color: #0f5f3b; }
+    .cp-warn { background: rgba(180,83,9,0.08); border: 1px solid rgba(180,83,9,0.25); color: #92400e; }
+    .cp-err { background: rgba(220,38,38,0.06); border: 1px solid rgba(220,38,38,0.2); color: #b91c1c; }
+    .cp-list { list-style: none; padding: 0; margin: 0; }
+    .cp-list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid rgba(0,0,0,0.07); font-size: 13.5px; }
+    .cp-list li:first-child { border-top: 0; }
+    .cp-when { color: #57534e; }
+    .cp-what { text-align: right; }
+    .cp-detail { display: block; font-size: 12px; color: #78716c; }
+    .cp-tone-ok { color: #0f7a4a; font-weight: 700; }
+    .cp-tone-warn { color: #92400e; font-weight: 700; }
+    .cp-tone-bad { color: #b91c1c; font-weight: 700; }
+    .cp-tone-muted { color: #57534e; }
+    .cp-steps { margin: 0 0 12px; padding-left: 20px; font-size: 14px; line-height: 1.65; color: #3f3c36; }
+    .cp-steps li { margin-bottom: 6px; }
+    .cp-facts { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.65; color: #3f3c36; }
+    .cp-facts li { margin-bottom: 6px; }
+    .cp-input:focus-visible, .cp-btn:focus-visible, .cp-wrap a:focus-visible, .cp-radio input:focus-visible { outline: 3px solid #7c2d12; outline-offset: 2px; }
+  </style>
+
+  {!access.allowed && (
+    <section class="cp-wrap">
+      <h1 class="cp-h1">{access.denial ? access.denial.title : 'This mailbox is not open to this account'}</h1>
+      <p class="cp-p">{access.denial ? access.denial.reason : 'Ask HR to check the record linked to the address you signed in with.'}</p>
+      <a class="cp-back" href="/portal/employee">Back to your workspace</a>
+    </section>
+  )}
+
+  {access.allowed && (
+    <section class="cp-wrap">
+      <a class="cp-back" href={MAILBOX_PAGE}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        <span>Back to your mailbox</span>
+      </a>
+      <p class="cp-eyebrow">Mail</p>
+      <h1 class="cp-h1">Copies of your mail in your personal email</h1>
+      <p class="cp-p">
+        Each message that reaches your EduRankAI mailbox ({boxName}) can be sent to a personal email address of yours
+        as well. The EduRankAI mail server sends it, under the EduRankAI name. Nothing here reads your personal mailbox,
+        asks for its password, or sends anything as you.
+      </p>
+
+      {doneText && <p class="cp-flash cp-good" role="status">{doneText}</p>}
+      {problem && <p class="cp-flash cp-err" role="alert">{problem}</p>}
+
+      {switchOn === false && (
+        <p class="cp-flash cp-warn">
+          Copies to a personal address are not switched on for this site, so nothing is being sent.{hasSomething ? ' You can still turn yours off, change what is sent, or forget your address.' : ''}
+        </p>
+      )}
+      {switchOn === null && (
+        <p class="cp-flash cp-warn">
+          Whether copies are switched on for this site could not be read just now, so nothing can be started. Try again in
+          a moment.{hasSomething ? ' Turning yours off, changing what is sent and forgetting your address still work.' : ''}
+        </p>
+      )}
+
+      {mine && mine.readiness === 'not-set-up' && (
+        <p class="cp-flash cp-warn">Copies to a personal address are not set up on this site yet. Nothing is sent, and there is nothing to change here.</p>
+      )}
+      {mine && mine.readiness === 'unknown' && (
+        <p class="cp-flash cp-err">
+          Your copy settings could not be read just now, so nothing is shown. That is not the same as having none. Try
+          again in a moment.
+        </p>
+      )}
+
+      {ready && pending && (
+        <div class="cp-card">
+          <h2 class="cp-h2">Type the code</h2>
+          {codeExpired
+            ? <p class="cp-p">The code sent to {pending} has expired. Send a new one.</p>
+            : <p class="cp-p">A six-digit code was sent to {pending} at {codeSentAt}. Type it here within {CODE_TTL_MINUTES} minutes of when it was sent. If it has not arrived, look in that mailbox's spam folder.</p>}
+          {!codeExpired && (
+            <form method="post" class="cp-form">
+              <input type="hidden" name="action" value="confirm" />
+              <label class="cp-lab" for="cpCode">Code</label>
+              <input class="cp-input cp-code" id="cpCode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required />
+              <button class="cp-btn cp-primary" type="submit" disabled={!mayStart}>Confirm</button>
+            </form>
+          )}
+          <div class="cp-row">
+            <form method="post" class="cp-form">
+              <input type="hidden" name="action" value="resend" />
+              <input type="hidden" name="address" value={pending} />
+              <button class="cp-btn cp-quiet" type="submit" disabled={!mayStart}>Send a new code</button>
+            </form>
+            <form method="post" class="cp-form">
+              <input type="hidden" name="action" value="cancel" />
+              <button class="cp-btn cp-quiet" type="submit">Cancel</button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {ready && cardState && (
+        <div class="cp-card">
+          <div class="cp-head">
+            <h2 class="cp-h2">Your copies</h2>
+            <span class={stateClass}>{stateLabel}</span>
+          </div>
+          <p class="cp-addr">{confirmed}</p>
+          {cardState === 'on' && <p class="cp-p">Copies go to this address, for mail that reached your inbox from {onSince}.</p>}
+          {cardState === 'off' && <p class="cp-p">This address is confirmed, and nothing is being sent to it.</p>}
+          {cardState === 'closed' && (
+            <p class="cp-p">
+              Copies stopped on {closedOn}, when your mailbox closed. To start them again, confirm an address again below.
+            </p>
+          )}
+
+          {cardState !== 'closed' && (
+            <form method="post" class="cp-form">
+              <input type="hidden" name="action" value="mode" />
+              <fieldset class="cp-choice">
+                <legend class="cp-lab">What is sent</legend>
+                <label class="cp-radio">
+                  <input type="radio" name="mode" value="full" checked={mode === 'full'} />
+                  <span><strong>Whole copies.</strong> Each message as it was written, with a link to it in EduRankAI. Attachments stay in EduRankAI.</span>
+                </label>
+                <label class="cp-radio">
+                  <input type="radio" name="mode" value="notice" checked={mode === 'notice'} />
+                  <span><strong>Notices only.</strong> Who wrote, and a link to the message. Never what it says.</span>
+                </label>
+              </fieldset>
+              <button class="cp-btn cp-quiet" type="submit">Save</button>
+            </form>
+          )}
+
+          <div class="cp-row">
+            {cardState === 'on' && (
+              <form method="post" class="cp-form">
+                <input type="hidden" name="action" value="off" />
+                <button class="cp-btn cp-quiet" type="submit">Turn copies off</button>
+              </form>
+            )}
+            {cardState === 'off' && (
+              <form method="post" class="cp-form">
+                <input type="hidden" name="action" value="on" />
+                <button class="cp-btn cp-primary" type="submit" disabled={!mayStart}>Turn copies on</button>
+              </form>
+            )}
+            <form method="post" class="cp-form">
+              <input type="hidden" name="action" value="forget" />
+              <button class="cp-btn cp-danger" type="submit">Forget this address</button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showStart && (
+        <div class="cp-card">
+          <h2 class="cp-h2">{startTitle}</h2>
+          <p class="cp-p">{startLede}</p>
+          <form method="post" class="cp-form">
+            <input type="hidden" name="action" value="start" />
+            <label class="cp-lab" for="cpAddress">Personal email address</label>
+            <input class="cp-input" id="cpAddress" name="address" type="email" inputmode="email" autocomplete="email" maxlength="254" required value={startValue} />
+            <button class="cp-btn cp-primary" type="submit">Send a code</button>
+          </form>
+        </div>
+      )}
+
+      {notAvailable && (
+        <div class="cp-card">
+          <h2 class="cp-h2">Not available yet</h2>
+          <p class="cp-p">Copies to a personal address can be set up here once they are switched on for this site.</p>
+        </div>
+      )}
+
+      {ready && !notAvailable && (
+        <div class="cp-card">
+          <h2 class="cp-h2">What is copied, and when</h2>
+          <ul class="cp-facts">
+            <li>Mail that reaches your EduRankAI inbox after you confirm an address. Nothing that arrived earlier, nothing older than {COPY_WINDOW_DAYS} days, and not your own messages.</li>
+            <li>Mail a colleague sends you from their EduRankAI mailbox usually follows within a minute. Mail from outside EduRankAI reaches your mailbox when the company mailbox is next checked, which can take an hour or more, and is copied then.</li>
+            <li>Messages to or from the confidential counselling service are never copied. You get a notice that a message is waiting, with nothing about it.</li>
+            {outsideAsNotice && <li>Mail from outside EduRankAI is sent as a notice only, with a link: the owner has set it so.</li>}
+            <li>At most {PER_PERSON_DAILY_CAP} copies go to you in a day; more wait for the next. A message you delete, or move to spam, before its copy goes is not copied.</li>
+            <li>If the first copies land in your spam folder, mark them as not spam.</li>
+          </ul>
+        </div>
+      )}
+
+      {ready && recent.length > 0 && (
+        <div class="cp-card">
+          <h2 class="cp-h2">Your last copies</h2>
+          <p class="cp-p">When each was made and what became of it. What the messages said is not kept here.</p>
+          <ul class="cp-list">
+            {recent.map((r) => (
+              <li>
+                <span class="cp-when">{r.at}{r.kind ? ' - ' + r.kind : ''}</span>
+                <span class="cp-what">
+                  <span class={r.tone}>{r.label}</span>
+                  {r.detail && <span class="cp-detail">{r.detail}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {ready && (cardState === 'on' || cardState === 'off') && (
+        <div class="cp-card">
+          <h2 class="cp-h2">Replying from your personal email</h2>
+          <p class="cp-p">
+            A reply written in your personal mailbox goes from your personal address, and whoever you reply to sees that
+            address. To answer as {boxName}, open the message in EduRankAI (every copy has the link) and reply there. Or set
+            your personal mailbox up to send as {boxName}:
+          </p>
+          <ol class="cp-steps">
+            <li>In your personal mailbox's settings, find the setting that adds another address you can send mail from.</li>
+            <li>Add {boxName}. If it asks whether to treat the address as an alias, say yes.</li>
+            <li>When it asks for an outgoing mail server, give your personal mail service's own: its outgoing server name, port 587 with TLS, your personal address as the user name, and an app password made for this in your personal account's security settings.</li>
+            <li>It sends a confirmation to {boxName}. That arrives in your EduRankAI mailbox, and as a copy in your personal one.</li>
+          </ol>
+          <p class="cp-p">
+            Nobody at EduRankAI will ever ask for a password. Replies sent this way leave through your personal mail
+            service, so they are not kept in your EduRankAI Sent folder, and some mail services may treat them with
+            suspicion. Copies are marked as automatic mail, which most automatic replies respect; if your personal mailbox
+            answers one anyway, that answer goes to the writer from your personal address.
+          </p>
+        </div>
+      )}
+    </section>
+  )}
+</BaseLayout>

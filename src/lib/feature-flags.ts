@@ -63,6 +63,15 @@ export const FLAG_CATALOG: FlagDef[] = [
   // careers page, and Apply stores applications as before. Off until the owner decides, because many
   // roles carry a seat number nobody has reviewed (src/lib/recruitment/public-seats.ts).
   { key: 'recruitmentPublicSeats', env: 'RECRUITMENT_PUBLIC_SEATS', label: 'Recruitment: seats on the careers pages', desc: 'Show a live role\'s seats on its careers page and in the opportunities list: how many in all and how many are available, never who holds them. Only when every part of the count was read, for a role with seats recorded (approved, or a number set on it) and no joiner who has finished; a seat held by a joiner and one held by a live offer both count as held. When every seat is held, an application made through Apply is stored as usual and also given a place on the role\'s waitlist, decided again when it is submitted, and the candidate is told on the confirmation page and in their thread. That needs Create module tables on /admin/setup to have brought the waitlist up to date; until then no place is promised or written. Off: no seat numbers are shown, and Apply stores applications as before.', def: false, group: 'Recruitment' },
+  // Read by src/lib/mail-copies.ts (featureSwitchState: a switch that cannot be read sends nothing), by the
+  // person's page /portal/employee/mail/copies, the mailbox /portal/employee/mail (which then offers the page
+  // and asks for copies to be sent when it opens and after a send) and the owner's /admin/mail/copies. On:
+  // anybody with a mailbox may give a personal address, confirm it with a code sent to it, and have each
+  // message that reaches their EduRankAI inbox sent there too, through the company's own mail server, under
+  // the caps the owner sets on /admin/mail/copies. Off, the default: nothing is sent, the page is not offered,
+  // and the owner's page shows how many copies would have gone. Off until the owner decides, because copies
+  // share the company mail account's daily sending limit with every other message the site sends.
+  { key: 'mailPersonalCopies', env: 'MAIL_PERSONAL_COPIES', label: 'Mail: copies to personal addresses', desc: 'Let each person with a mailbox give a personal email address, confirm it with a code sent to it, and receive there a copy of every message that reaches their EduRankAI inbox, sent through the company mail server under the EduRankAI name. Mail to or from the counselling address goes only as a notice that a message is waiting. The owner sets the daily number and whether mail from outside goes as a notice on /admin/mail/copies. Off: nothing is sent and the page is not offered; /admin/mail/copies shows how many copies would have gone.', def: false, group: 'Mail' },
   { key: 'samarthEngagementCheckout', env: 'SAMARTH_ENGAGEMENT_CHECKOUT', label: 'SAMARTH engagement checkout', desc: 'Online payment of accepted SAMARTH quotations whose payment method is online. Off: engagements are invoiced.', def: true, group: 'SAMARTH' },
 ];
 

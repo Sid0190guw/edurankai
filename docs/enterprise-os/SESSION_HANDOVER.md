@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 ## Where things stand
 
@@ -305,7 +305,7 @@ Last updated: 2026-12-31.
   person who recorded them and the people who govern the task. The board shows a running timer with its own
   Stop, and each card the time recorded. It needs Create module tables (the `task-work-time` module). See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Time worked on a task").
-- A suggested time from finished work (this pull request; the owner's report of 2026-12-30, directive I.11.1,
+- A suggested time from finished work (#104, checked live; the owner's report of 2026-12-30, directive I.11.1,
   I.11.2, III.5.3 and III.5.4). Whoever sets a task's time allowed is shown how long finished work in the same
   department took: the median of the time recorded on at least 5 approved or completed tasks from the last
   year that they can see, with the range most of them fell in (method `finished-work-v1`). When nothing is set
@@ -314,6 +314,15 @@ Last updated: 2026-12-31.
   writes nothing; a refused form comes back with everything typed. Every setting made with a suggestion
   records it. It needs Create module tables (the `task-estimates` module). See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("A suggested time from finished work").
+- Copies of EduRankAI mail in personal mailboxes (this pull request; the owner, 2027-01-01, and directive XXIV
+  sections 36 to 40). Each person turns copies on for themselves at `/portal/employee/mail/copies` with a code
+  sent to the personal address they give; every message that reaches their inbox from then is sent there as
+  well, through the company mail server under the EduRankAI name, as a whole copy or, if they choose, a notice.
+  Counselling mail is announced, never copied. Failed sends are kept and tried again, never marked sent. The
+  owner's page is `/admin/mail/copies` (the daily number, mail from outside as notices, who has copies on with
+  addresses mostly hidden, every copy). It needs Create module tables (the `mail-personal-copies` module) and
+  the switch **Mail: copies to personal addresses**. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Copies of
+  EduRankAI mail in personal mailboxes").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -322,7 +331,9 @@ Last updated: 2026-12-31.
     person's lead or above (#98);
   - a log of the mail people send from the company's addresses (#100);
   - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, #102), the
-    time worked and the time left (D3, #103), and a suggested time from finished work (D4, this pull request).
+    time worked and the time left (D3, #103), and a suggested time from finished work (D4, #104).
+  Then the owner's request of 2027-01-01, mail in personal mailboxes: copies (this pull request), then the rest
+  in the order of item 8 of [REMAINING_WORK.md](REMAINING_WORK.md).
 
 ## How to resume
 

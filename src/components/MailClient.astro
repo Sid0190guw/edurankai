@@ -26,7 +26,10 @@ import { assembleConversation, flattenConversation, summarizeConversation, split
 import { classifyAttachment } from '@/lib/mail-attachments';
 import { snoozePresets, maybeWakeDue } from '@/lib/mail-snooze';
 
-const { user, basePath = '/admin/mail' } = Astro.props as { user: any; basePath?: string };
+// pokeCopies: the page has found the switch for copies to personal addresses on (src/lib/mail-copies.ts), so a
+// message sent from here asks for the copies that are due at once, and a colleague's copy arrives in seconds
+// rather than at the next scheduled run. It carries no data; the flush endpoint checks the switch again.
+const { user, basePath = '/admin/mail', pokeCopies = false } = Astro.props as { user: any; basePath?: string; pokeCopies?: boolean };
 
 const url = new URL(Astro.request.url);
 const folderParam = url.searchParams.get('folder') || 'inbox';
@@ -247,7 +250,7 @@ const folderLinks = [
 ];
 ---
 
-<div class="mailc" data-base={basePath}>
+<div class="mailc" data-base={basePath} data-copies={pokeCopies ? 'on' : undefined}>
   {/* This banner used to read "Mailboxes are being set up. Once the database migration runs, your
       inbox will appear here." for EVERY failure — a dropped connection, a bad query, a permission
       error — which told people to wait for a migration that was not pending and would never come.
@@ -1069,6 +1072,18 @@ const folderLinks = [
     a.hidden = false;
     a.scrollIntoView({ block: 'nearest' });
   }
+  // Copies to personal addresses (see pokeCopies above). keepalive, because the page moves to Sent half a second
+  // after a send and the request must outlive it. Its answer is not needed; a refusal is logged, not shown.
+  function askForCopies(){
+    var root = document.querySelector('.mailc');
+    if (!root || root.getAttribute('data-copies') !== 'on') return;
+    try {
+      fetch('/api/mail/copies/flush', { method: 'POST', credentials: 'same-origin', keepalive: true })
+        .catch(function (err) { console.error('[MailClient] copies were not asked for:', (err && err.message) || err); });
+    } catch (err) {
+      console.error('[MailClient] copies were not asked for:', (err && err.message) || err);
+    }
+  }
   const sendBtn = $('mcSend');
   if (sendBtn) sendBtn.addEventListener('click', async function(){
     const p = payload();
@@ -1078,6 +1093,7 @@ const folderLinks = [
       const res = await post('/api/mail/send', p);
       if(res.ok){
         if (res.scheduled) { $('mcStatus').textContent = 'Scheduled for ' + new Date(res.scheduledAt).toLocaleString(); sendBtn.disabled = false; setTimeout(closeModal, 900); return; }
+        askForCopies();
         // A distribution list that resolved to nobody is reported by /api/mail/send in
         // `groupWarning`. It is not a failure - the message went to everyone else named - but it
         // must be visible, because "it went to the list" is what the sender otherwise assumes.

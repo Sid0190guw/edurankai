@@ -505,6 +505,11 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   // Absent, a message that arrives for an address nobody holds is still not recorded, and /admin/mail/log
   // says its list of them is not set up.
   { module: 'Mail log (arrivals that reached nobody)', table: 'mail_inbound_unrouted', owner: 'src/lib/mail-log-schema.ts' },
+  // Absent, nobody can give a personal address for copies of their mail, nothing is copied, and
+  // /portal/employee/mail/copies and /admin/mail/copies say copies are not set up.
+  { module: 'Mail copies (personal addresses)', table: 'mail_personal_destinations', owner: 'src/lib/mail-copies-schema.ts' },
+  { module: 'Mail copies (record of copies)', table: 'mail_personal_copies', owner: 'src/lib/mail-copies-schema.ts' },
+  { module: 'Mail copies (settings)', table: 'mail_personal_copy_settings', owner: 'src/lib/mail-copies-schema.ts' },
   // Absent, the board creates tasks without a time allowed and every task page says it is not switched on.
   { module: 'Task time allowed (record of settings)', table: 'employee_task_duration_changes', owner: 'src/lib/task-duration-schema.ts' },
   // Absent, every task page says asking for more time is not switched on, and nothing else changes.

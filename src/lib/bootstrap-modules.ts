@@ -172,6 +172,14 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // and the page says the list is not set up. Also db/mail-inbound-unrouted.sql for a hand run, and
   // db/mail-inbound-unrouted-rollback.sql to undo it.
   { name: 'mail-inbound-unrouted', run: async () => (await import('@/lib/mail-log-schema')).ensureMailUnroutedSchema() },
+  // COPIES OF EACH PERSON'S MAIL IN THEIR PERSONAL MAILBOX (the owner, 2027-01-01): mail_personal_destinations,
+  // mail_personal_copies and mail_personal_copy_settings, with their indexes, CREATE TABLE/INDEX IF NOT EXISTS, then
+  // one DO block that keeps the three private, as the mail log does. After 'mail' on purpose: the copies refer to
+  // mail_messages. Read and written by /portal/employee/mail/copies, /admin/mail/copies, the inbound poll and
+  // /api/mail/copies/flush (src/lib/mail-copies.ts). Until it runs nobody can give a personal address and nothing is
+  // copied; even after, nothing is sent until the mailPersonalCopies switch is on. Also db/mail-personal-copies.sql
+  // for a hand run, and db/mail-personal-copies-rollback.sql to undo it.
+  { name: 'mail-personal-copies', run: async () => (await import('@/lib/mail-copies-schema')).ensureMailCopiesSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses

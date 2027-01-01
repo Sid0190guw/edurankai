@@ -1,0 +1,334 @@
+---
+// /admin/mail/copies — COPIES OF PEOPLE'S EDURANKAI MAIL IN THEIR PERSONAL EMAIL: THE OWNER'S PAGE.
+//
+// The owner, 2027-01-01, asked that people receive their mail in their personal mailbox as well as in EduRankAI.
+// Each person turns it on for themselves at /portal/employee/mail/copies, with a code sent to the address they
+// give; the engine is src/lib/mail-copies.ts and its rules src/lib/mail-copies-rule.ts. This page is where the
+// owner sees whether it is ready, how much it sends against the mail account's daily limit, who has it on (with
+// their addresses mostly hidden), and every copy and what became of it; and where the daily number and the
+// treatment of mail from outside are set. The switch itself is on /admin/feature-flags.
+//
+// WHO OPENS THIS. settings.edit: super_admin alone. LOAD-BEARING, as on /admin/mail/log: /admin/mail has no
+// PATH_SECTION entry in src/middleware.ts, so no section gate covers this path and this line is the only gate
+// after canOpenAdmin().
+//
+// THE VIEW IS AUDITED FIRST, AND NOTHING IS READ WHEN THAT FAILS. A setting saved is audited before it is
+// written, and not written when the audit line cannot be. Nothing here shows a subject, a body or a whole
+// personal address: a line says who, when, whether a copy or a notice, and what the mail server answered.
+import AdminLayout from '@/layouts/AdminLayout.astro';
+import { can } from '@/lib/auth/permissions';
+import { transportStatus } from '@/lib/mail-transport';
+import {
+  auditCopiesView, copiesSwitchState, readCopyLog, readCopyOverview, saveCopySettings, COPY_LOG_PAGE_SIZE,
+  type CopyOverview,
+} from '@/lib/mail-copies';
+import {
+  ACCOUNT_DAILY_LIMIT, COPIES_ADMIN_PAGE, COPIES_PAGE, DEFAULT_DAILY_CAP, MAX_DAILY_CAP, PER_PERSON_DAILY_CAP,
+  copyStatusWording, istStamp, kindWording,
+} from '@/lib/mail-copies-rule';
+
+const user = Astro.locals.user as any;
+if (!user) return Astro.redirect('/admin/login');
+if (!can(user, 'settings.edit')) return Astro.redirect('/admin/mail');
+
+// Everything the markup reads is declared here, before it. `const` is not hoisted.
+const logFail = (tag: string, e: any) => console.error('[admin/mail/copies] ' + tag, e?.cause?.message || e?.message);
+const before = String(Astro.url.searchParams.get('before') || '').slice(0, 80) || null;
+
+let saveProblem = '';
+let typedCap = '';
+let typedOutside = '';
+if (Astro.request.method === 'POST') {
+  let out: { ok: true; note: string } | { ok: false; problem: string };
+  try {
+    const fd = await Astro.request.formData();
+    typedCap = String(fd.get('daily_cap') || '').trim().slice(0, 12);
+    typedOutside = String(fd.get('outside_mode') || '');
+    out = await saveCopySettings({ actorId: String(user.id || ''), dailyCap: typedCap, outsideMode: typedOutside });
+  } catch (e: any) {
+    logFail('POST', e);
+    out = { ok: false, problem: 'The settings could not be saved just now, so nothing was changed. Try again in a moment.' };
+  }
+  if (out.ok) return Astro.redirect(COPIES_ADMIN_PAGE + '?saved=1', 303);
+  saveProblem = out.problem;
+}
+const saved = Astro.request.method === 'GET' && Astro.url.searchParams.get('saved') === '1';
+
+const audit = await auditCopiesView(String(user.id || ''), !!before);
+let switchOn: boolean | null = null;
+let transport: { mode: string; detail: string } | null = null;
+let overview: CopyOverview | null = null;
+let log: Awaited<ReturnType<typeof readCopyLog>> | null = null;
+if (audit.ok) {
+  try { switchOn = await copiesSwitchState(); } catch (e: any) { logFail('switch', e); switchOn = null; }
+  try { transport = await transportStatus(); } catch (e: any) { logFail('transport', e); transport = null; }
+  overview = await readCopyOverview();
+  log = await readCopyLog(before);
+}
+
+const settings = overview ? overview.settings : null;
+const ready = !!overview && overview.readiness === 'ready';
+const capValue = typedCap || (settings ? String(settings.dailyCap) : String(DEFAULT_DAILY_CAP));
+const outsideValue = typedOutside === 'full' || typedOutside === 'notice' ? typedOutside : settings ? settings.outsideMode : 'full';
+const capNote = settings && settings.capIsDefault
+  ? 'Not set yet, so the default of ' + DEFAULT_DAILY_CAP + ' applies.'
+  : settings && settings.updatedAt ? 'Last changed ' + istStamp(settings.updatedAt) + '.' : '';
+const lastRun = settings && settings.lastRunAt ? 'The last run started at ' + istStamp(settings.lastRunAt) + '.' : 'No run has started yet.';
+
+const switchText = switchOn === true
+  ? (!overview || overview.readiness === 'unknown'
+    ? 'On.'
+    : overview.readiness === 'not-set-up'
+      ? 'On, but nothing can be given or sent until the tables are set up (below).'
+      : transport && transport.mode === 'none'
+        ? 'On, but nothing can be sent until the mail server is set up (below).'
+        : 'On. People can give a personal address, and copies go to everyone who has confirmed one.')
+  : switchOn === false
+    ? 'Off. Nothing is sent, and the mailbox does not offer the page. People who already have copies can still turn them off.'
+    : 'The switch could not be read just now, so nothing is being sent.';
+const sendingReady = switchOn === true && !!overview && overview.readiness === 'ready' && !!transport && transport.mode !== 'none';
+const switchClass = 'flash ' + (sendingReady ? 'good' : switchOn === null ? 'bad' : 'warn');
+const transportText = !transport
+  ? 'Whether the mail server is set up could not be read just now.'
+  : transport.mode === 'none'
+    ? 'The mail server is not set up, so nothing can be sent. Set it up on Mail settings.'
+    : 'Copies go through the company mail server (' + transport.detail + '), from the company\'s sending address, under the EduRankAI name.';
+
+// What copies for everyone would cost, against the account's limit.
+const arrivals = overview && overview.arrivals24h != null ? overview.arrivals24h : null;
+const siteSends = overview && overview.siteSends24h != null ? overview.siteSends24h : null;
+const costLine = arrivals == null
+  ? 'How many messages reached mailboxes in the last 24 hours could not be read just now.'
+  : arrivals + (arrivals === 1 ? ' message' : ' messages') + ' reached someone\'s mailbox here in the last 24 hours, not counting their own. That is about how many copies a day would go if everyone turned copies on.';
+const limitLine = 'The company mail account can send about ' + ACCOUNT_DAILY_LIMIT + ' messages a day in all, and copies share that with everything else the site sends'
+  + (siteSends == null ? '.' : ': ' + siteSends + ' other ' + (siteSends === 1 ? 'message was' : 'messages were') + ' sent in the last 24 hours.')
+  + ' The daily number below keeps copies inside it.';
+
+const people = overview ? overview.people : { on: 0, off: 0, pending: 0, closed: 0 };
+const counts = overview ? overview.copies : { sent24h: 0, failed7d: 0, retrying: 0, sending: 0, skipped24h: 0 };
+const waitingText = overview
+  ? (overview.waitingCapped ? 'More than 1,000' : String(overview.waiting))
+  : '0';
+
+const stateWording = (s: string): string => s === 'on' ? 'On' : s === 'off' ? 'Off' : s === 'closed' ? 'Stopped: the mailbox closed' : s === 'pending' ? 'Waiting for the code' : 'Not set up';
+const personLines = (overview ? overview.list : []).map((p) => ({
+  name: p.name,
+  address: p.address,
+  state: stateWording(p.state),
+  mode: p.mode === 'notice' ? 'Notices only' : 'Whole copies',
+  since: p.verifiedAt ? istStamp(p.verifiedAt) : '',
+  last: p.lastSentAt ? istStamp(p.lastSentAt) : 'None yet',
+  failed: p.failed,
+}));
+const logLines = (log ? log.lines : []).map((l) => {
+  const w = copyStatusWording(l.status, l.reason);
+  let detail = '';
+  if (l.status === 'sent' && l.sentAt) detail = istStamp(l.sentAt);
+  else if (l.status === 'retry' && l.nextAttemptAt) detail = 'Next try ' + istStamp(l.nextAttemptAt);
+  return {
+    at: istStamp(l.at),
+    person: l.person,
+    // Only once it is known whether the message went as a copy or a notice.
+    kind: l.status === 'skipped' || !l.kind ? '' : kindWording(l.kind),
+    label: w.label,
+    tone: 'pill ' + w.tone,
+    detail,
+    tries: l.attempts,
+    error: l.status === 'sent' ? '' : (l.error || ''),
+  };
+});
+const olderHref = log && log.older ? COPIES_ADMIN_PAGE + '?before=' + encodeURIComponent(log.older) : null;
+const newestHref = before ? COPIES_ADMIN_PAGE : null;
+---
+<AdminLayout title="Copies to personal addresses" activeNav="mail-log">
+<div class="wrap">
+  <p class="eyebrow">Mail administration</p>
+  <h1>Copies to personal addresses</h1>
+  <p class="lede">
+    Each person with a mailbox can have every message that reaches their EduRankAI inbox sent to a personal email
+    address as well, once they confirm it with a code sent to it. They set it up at
+    <a href={COPIES_PAGE}>Copies to your email</a>. Nothing reads a personal mailbox or sends as anyone. Each view of
+    this page is written to the audit log. <a href="/admin/mail/log">Mail log</a> &middot;
+    <a href="/admin/mail/settings">Mail settings</a> &middot; <a href="/admin/feature-flags">Switches</a>
+  </p>
+
+  {!audit.ok && (
+    <p class="flash bad">
+      This view could not be written to the audit log, so nothing was read. The audit log said: {audit.error}. Try again in a moment.
+    </p>
+  )}
+
+  {audit.ok && (
+    <div>
+      {saved && <p class="flash good" role="status">Saved.</p>}
+      {saveProblem && <p class="flash bad" role="alert">{saveProblem}</p>}
+
+      <h2>Ready to send</h2>
+      <p class={switchClass}><strong>The switch, Mail: copies to personal addresses.</strong> {switchText}</p>
+      <p class={transport && transport.mode !== 'none' ? 'flash good' : 'flash warn'}>{transportText}</p>
+      {overview && overview.readiness === 'not-set-up' && (
+        <p class="flash warn">
+          The tables are not set up yet, so nobody can give an address and nothing is sent. Press Create module tables on
+          <a href="/admin/setup">Platform setup</a> (the mail-personal-copies row creates them).
+        </p>
+      )}
+      {overview && overview.readiness === 'unknown' && (
+        <p class="flash bad">This page could not be read, so nothing is shown. That is not the same as nothing sent. The database said: {overview.error}</p>
+      )}
+
+      <h2>What it would cost</h2>
+      <p class="sub">{costLine}</p>
+      <p class="sub">{limitLine}</p>
+
+      {ready && (
+        <div>
+          <h2>Now</h2>
+          <div class="tiles">
+            <div class="tile"><span class="n">{people.on}</span><span class="t">people with copies on</span></div>
+            <div class="tile"><span class="n">{people.off}</span><span class="t">turned off</span></div>
+            <div class="tile"><span class="n">{people.pending}</span><span class="t">waiting for a code</span></div>
+            <div class="tile"><span class="n">{people.closed}</span><span class="t">stopped: mailbox closed</span></div>
+            <div class="tile"><span class="n">{counts.sent24h}</span><span class="t">copies sent, last 24 hours</span></div>
+            <div class="tile"><span class="n">{waitingText}</span><span class="t">waiting to be sent</span></div>
+            <div class="tile"><span class="n">{counts.retrying}</span><span class="t">failed, to be tried again</span></div>
+            <div class="tile"><span class="n">{counts.failed7d}</span><span class="t">not sent, last 7 days</span></div>
+          </div>
+          <p class="small">{lastRun} A run goes after each scheduled check of the company mailbox, when a mailbox opens, and after a message is sent from one.</p>
+
+          <h2>Settings</h2>
+          <form class="settings" method="post" action={COPIES_ADMIN_PAGE}>
+            <label>Copies a day, for everyone together
+              <input type="number" name="daily_cap" min="0" max={String(MAX_DAILY_CAP)} step="1" value={capValue} required />
+            </label>
+            <fieldset>
+              <legend>Mail from outside EduRankAI</legend>
+              <label class="radio"><input type="radio" name="outside_mode" value="full" checked={outsideValue === 'full'} /> Sent as a whole copy, like any other message</label>
+              <label class="radio"><input type="radio" name="outside_mode" value="notice" checked={outsideValue === 'notice'} /> Sent as a notice only: who wrote, and a link</label>
+            </fieldset>
+            <button type="submit">Save</button>
+          </form>
+          <p class="small">
+            {capNote} Counted over any 24 hours. At most {PER_PERSON_DAILY_CAP} go to one person in a day; the rest of
+            theirs wait. 0 stops copies for everyone without turning the switch off. A person can always choose notices
+            only for themselves.
+          </p>
+
+          <h2>People</h2>
+          {personLines.length === 0 && <p class="empty">Nobody has given a personal address yet.</p>}
+          {personLines.length > 0 && (
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr><th>Person</th><th>Address</th><th>Copies</th><th>What is sent</th><th>Confirmed</th><th>Last copy</th><th>Not sent</th></tr>
+                </thead>
+                <tbody>
+                  {personLines.map((p) => (
+                    <tr>
+                      <td>{p.name}</td>
+                      <td class="mono">{p.address}</td>
+                      <td>{p.state}</td>
+                      <td>{p.mode}</td>
+                      <td class="mono">{p.since}</td>
+                      <td class="mono">{p.last}</td>
+                      <td>{p.failed}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h2>Every copy</h2>
+          {log && log.error && <p class="flash bad">The record of copies could not be read, so it is not shown. The database said: {log.error}</p>}
+          {log && !log.error && logLines.length === 0 && <p class="empty">No copy has been made yet.</p>}
+          {logLines.length > 0 && (
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr><th>When</th><th>Person</th><th>Sent as</th><th>What became of it</th><th>Tries</th><th>Mail server said</th></tr>
+                </thead>
+                <tbody>
+                  {logLines.map((l) => (
+                    <tr>
+                      <td class="mono">{l.at}</td>
+                      <td>{l.person}</td>
+                      <td>{l.kind}</td>
+                      <td>
+                        <span class={l.tone}>{l.label}</span>
+                        {l.detail && <span class="rm">{l.detail}</span>}
+                      </td>
+                      <td>{l.tries}</td>
+                      <td class="err">{l.error}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {(olderHref || newestHref) && (
+            <p class="pager">
+              {newestHref && <a href={newestHref}>Back to the newest</a>}
+              {olderHref && <a href={olderHref}>Older copies</a>}
+            </p>
+          )}
+          {logLines.length > 0 && <p class="small">Up to {COPY_LOG_PAGE_SIZE} lines a page, newest first. Days and times are India time.</p>}
+        </div>
+      )}
+
+      <div class="notes">
+        <p>
+          A message to or from the confidential counselling address is never copied: the person is sent a notice that a
+          message is waiting, with nothing about it. It is recorded as a notice like any other, so this page cannot tell
+          which messages those were.
+        </p>
+        <p>
+          Addresses are shown mostly hidden. A mail server's answer is kept with every address in it taken out. Copies are
+          not listed in the mail log, which shows addresses in full.
+        </p>
+      </div>
+    </div>
+  )}
+</div>
+
+<style>
+  .wrap { padding: 14px 16px 90px; max-width: 1200px; margin: 0 auto; }
+  .eyebrow { font-size: 11px; color: var(--o-accent); letter-spacing: 0.04em; text-transform: uppercase; margin: 0; font-weight: 700; }
+  h1 { font-size: 23px; color: var(--o-hi); margin: 6px 0 4px; font-weight: 700; }
+  h2 { font-size: 15px; color: var(--o-hi); margin: 20px 0 8px; font-weight: 700; }
+  a { color: var(--o-accent); }
+  .lede { font-size: 13px; color: var(--o-mid); margin: 0 0 12px; line-height: 1.6; max-width: 95ch; }
+  .sub { font-size: 13px; color: var(--o-mid); margin: 0 0 8px; line-height: 1.55; max-width: 95ch; }
+  .small { font-size: 11.5px; color: var(--o-low); margin: 0 0 12px; line-height: 1.5; max-width: 95ch; }
+  .flash { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 10px; line-height: 1.5; }
+  .flash.bad { background: var(--o-bad-soft); border: 1px solid var(--o-bad-line); color: var(--o-bad); }
+  .flash.warn { background: var(--o-warn-soft); border: 1px solid var(--o-warn-line); color: var(--o-warn); }
+  .flash.good { background: var(--o-good-soft, var(--o-bg2)); border: 1px solid var(--o-good-line); color: var(--o-good); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 0 0 8px; }
+  .tile { border: 1px solid var(--o-stroke); border-radius: 10px; padding: 10px 12px; background: var(--o-bg2); }
+  .tile .n { display: block; font-size: 20px; font-weight: 700; color: var(--o-hi); }
+  .tile .t { display: block; font-size: 12px; color: var(--o-mid); }
+  .settings { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin: 0 0 6px; }
+  .settings label { display: grid; gap: 4px; font-size: 12px; color: var(--o-soft); }
+  .settings fieldset { border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 10px; margin: 0; }
+  .settings legend { font-size: 12px; color: var(--o-soft); padding: 0 4px; }
+  .settings .radio { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--o-hi); }
+  input { background: var(--o-field); color: var(--o-hi); border: 1px solid var(--o-stroke); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px; min-height: 32px; }
+  input[type="radio"] { min-height: 0; }
+  button { background: var(--o-brand); color: var(--o-on); border: 0; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; min-height: 32px; }
+  .empty { font-size: 13px; color: var(--o-mid); margin: 0 0 12px; }
+  .tablewrap { overflow-x: auto; border: 1px solid var(--o-stroke); border-radius: 10px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; color: var(--o-soft); background: var(--o-bg2); padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); white-space: nowrap; }
+  td { padding: 7px 9px; border-bottom: 1px solid var(--o-stroke); color: var(--o-hi); vertical-align: top; overflow-wrap: anywhere; }
+  .mono { font-family: var(--o-font-mono); white-space: nowrap; }
+  .err { font-size: 11.5px; color: var(--o-mid); max-width: 40ch; }
+  .rm { display: block; font-size: 11.5px; color: var(--o-low); margin-top: 2px; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--o-stroke); color: var(--o-soft); white-space: nowrap; }
+  .pill.ok { color: var(--o-good); border-color: var(--o-good-line); }
+  .pill.warn { color: var(--o-warn); border-color: var(--o-warn-line); }
+  .pill.bad { color: var(--o-bad); border-color: var(--o-bad-line); }
+  .pager { display: flex; gap: 16px; font-size: 13px; margin: 0 0 6px; }
+  .notes { margin-top: 18px; border-top: 1px solid var(--o-stroke); padding-top: 10px; }
+  .notes p { font-size: 12px; color: var(--o-mid); line-height: 1.55; margin: 0 0 8px; max-width: 95ch; }
+</style>
+</AdminLayout>
