@@ -58,10 +58,25 @@ import {
   moveTask,
   taskTimeReadiness,
   readTaskTimes,
+  suggestTimeForAssignee,
   STATUS_LABELS,
   type TaskTimeReadiness,
 } from '@/lib/employee-tasks';
-import { readTimeChoice, formatTimeAllowed } from '@/lib/task-duration-rule';
+import {
+  readTimeChoice,
+  formatTimeAllowed,
+  timeFormValues,
+  emptyTimeValues,
+  type TimeFormValues,
+} from '@/lib/task-duration-rule';
+import {
+  ESTIMATE_FIELDS,
+  noSuggestionWords,
+  prefillWithSuggestion,
+  readOverrideReason,
+  wantsSuggestion,
+  type TimeSuggestion,
+} from '@/lib/task-estimate-rule';
 import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 
 // THE DOCUMENT, ONCE. This page used to write its own doctype, head, favicon, title and top
@@ -78,6 +93,32 @@ if (!user) return Astro.redirect('/portal/login?next=/portal/employee/projects/'
 // on that handler's first line while the page still reports success.
 // -------------------------------------------------------------------------------------------------
 const PAGE = '/portal/employee/projects/' + projectId;
+
+// "PUT WORK ON SOMEBODY'S LIST", AS TYPED. That form renders the page again instead of redirecting whenever
+// nothing was written: a refusal, or "Suggest a time" (the seventh pass of src/lib/employee-tasks.ts), which
+// writes nothing at all. Everything typed comes back in the fields, so a refusal that asks why a first time
+// allowed is outside the suggested range does not throw the brief away. It posts to its own anchor, so the page
+// comes back at the form rather than at the top of a long page; a redirect from it says #top, so the message at
+// the top is what shows.
+const ASSIGN_ANCHOR = 'assign-work';
+const PRIORITY_OPTIONS = [
+  { value: 'low', label: 'Low' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'high', label: 'High' },
+  { value: 'urgent', label: 'Urgent' },
+];
+let assignRender = false;
+let assignError = '';
+let assignTitle = '';
+let assignDescription = '';
+let assignWho = '';
+let assignPriority = 'normal';
+let assignDue = '';
+let assignTime: TimeFormValues = emptyTimeValues();
+let assignOverride = '';
+let assignSuggestion: TimeSuggestion | null = null;
+let assignSuggestionDept: string | null = null;
+let assignSuggestionNote = '';
 
 const fmtDate = (d: string | null) => {
   if (!d) return '';
@@ -241,27 +282,74 @@ if (Astro.request.method === 'POST') {
     ok = r.ok;
     flash = r.ok ? 'Project status updated.' : (r.error || 'That could not be saved.');
   } else if (action === 'assign-task') {
+    // Everything typed, kept for the form in case nothing is written.
+    const get = (n: string) => String(fd.get(n) || '');
+    assignTitle = get('title').trim().slice(0, 300);
+    assignDescription = get('description').slice(0, 4000);
+    assignWho = get('employee_id').trim().slice(0, 64);
+    assignDue = get('due_on').trim().slice(0, 20);
+    const wantedPrio = get('priority').trim().toLowerCase();
+    assignPriority = PRIORITY_OPTIONS.some((p) => p.value === wantedPrio) ? wantedPrio : 'normal';
+    assignTime = timeFormValues(get);
+    assignOverride = readOverrideReason(get);
     // The time allowed (directive I.4.1), whenever it can be recorded: asked here, at the write.
     const timeReady = (await taskTimeReadiness()) === 'ready';
-    const timeChoice = timeReady ? readTimeChoice((n) => String(fd.get(n) || '')) : null;
-    if (timeChoice && !timeChoice.ok) {
-      ok = false;
-      flash = timeChoice.error;
+    const timeChoice = timeReady ? readTimeChoice(get) : null;
+    if (wantsSuggestion(get)) {
+      // SUGGEST A TIME: nothing is written. The suggestion is read under exactly the scope createProjectTask()
+      // inserts under, so somebody this person may not give project work to yields none, not even a department.
+      assignRender = true;
+      if (!timeReady) {
+        assignError = 'Recording a time allowed is not switched on yet, so there is no time to suggest.';
+      } else if (!assignWho) {
+        assignError = 'Choose who the task is for, then press Suggest a time.';
+      } else {
+        const sv = await suggestTimeForAssignee({
+          employeeId: assignWho,
+          assignedByUserId: String(user.id),
+          scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null,
+          projectId,
+        });
+        if (sv.reason === 'not-available') {
+          assignError = 'You cannot give that person work from this project, so there is no time to suggest.';
+        } else if (sv.suggestion) {
+          assignSuggestion = sv.suggestion;
+          assignSuggestionDept = sv.departmentName;
+          assignTime = prefillWithSuggestion(assignTime, sv.suggestion);
+        } else if (sv.reason !== 'ok') {
+          assignSuggestionNote = noSuggestionWords(sv.reason, sv.tasks, sv.departmentName);
+        }
+      }
+    } else if (timeChoice && !timeChoice.ok) {
+      assignRender = true;
+      assignError = timeChoice.error;
     } else {
       const r = await createProjectTask({
         projectId,
-        employeeId: String(fd.get('employee_id') || ''),
+        employeeId: assignWho,
         assignedByUserId: String(user.id),
-        title: String(fd.get('title') || ''),
-        description: String(fd.get('description') || ''),
-        priority: String(fd.get('priority') || 'normal') as any,
-        dueOn: String(fd.get('due_on') || ''),
+        title: assignTitle,
+        description: assignDescription,
+        priority: assignPriority as any,
+        dueOn: assignDue,
         scopeDepartmentId: gate.ok ? gate.scopeDepartmentId : null,
         ipAddress: ip,
         time: timeChoice && timeChoice.ok ? timeChoice.choice : null,
+        // Why the time is outside the range suggested from finished work. The engine stores it only when it is,
+        // and refuses a first time outside the range without it.
+        overrideReason: assignOverride,
       });
-      ok = r.ok;
-      flash = r.ok ? 'Task assigned.' : (r.error || 'That could not be saved.');
+      if (r.ok) {
+        flash = 'Task assigned.';
+      } else {
+        assignRender = true;
+        assignError = r.error || 'That could not be saved.';
+        // Refused for a first time outside the suggested range: show the suggestion and the box for the reason.
+        if (r.suggestion) {
+          assignSuggestion = r.suggestion;
+          assignSuggestionDept = r.departmentName || null;
+        }
+      }
     }
   } else if (action === 'move-task') {
     const r = await moveTask(String(fd.get('task_id') || ''), String(user.id), String(fd.get('to') || ''), {
@@ -275,7 +363,10 @@ if (Astro.request.method === 'POST') {
     flash = 'That action is not one this page performs.';
   }
 
-  return Astro.redirect(PAGE + '?' + (ok ? 'msg=' : 'err=') + encodeURIComponent(flash));
+  // A refused or suggest-only assignment renders the page below with the form as typed; everything else redirects.
+  if (!assignRender) {
+    return Astro.redirect(PAGE + '?' + (ok ? 'msg=' : 'err=') + encodeURIComponent(flash) + (action === 'assign-task' ? '#top' : ''));
+  }
 }
 
 const msg = Astro.url.searchParams.get('msg') || '';
@@ -671,36 +762,40 @@ const onwardStatuses = detail ? allowedProjectStatuses(detail.project.status) : 
       ))}
 
       {mayEdit && (
-        <details>
+        <details id={ASSIGN_ANCHOR} open={assignRender}>
           <summary>Put work on somebody's list</summary>
-          <form method="POST">
+          <form method="POST" action={PAGE + '#' + ASSIGN_ANCHOR}>
+            {assignError && <div class="bad" role="alert">{assignError}</div>}
             <input type="hidden" name="action" value="assign-task"/>
             <label for="t-who">Who</label>
             <select id="t-who" name="employee_id" required>
               <option value="">Choose a person</option>
-              {detail.members.map((m) => (<option value={m.employeeId}>{m.fullName || m.employeeId}</option>))}
+              {detail.members.map((m) => (<option value={m.employeeId} selected={m.employeeId === assignWho}>{m.fullName || m.employeeId}</option>))}
             </select>
             <label for="t-title">Task</label>
-            <input id="t-title" type="text" name="title" required minlength="3" maxlength="300"/>
+            <input id="t-title" type="text" name="title" required minlength="3" maxlength="300" value={assignTitle}/>
             <div class="row2">
               <div>
                 <label for="t-due">Due date</label>
-                <input id="t-due" type="date" name="due_on"/>
+                <input id="t-due" type="date" name="due_on" value={assignDue}/>
               </div>
               <div>
                 <label for="t-pri">Priority</label>
                 <select id="t-pri" name="priority">
-                  <option value="low">Low</option>
-                  <option value="normal" selected>Normal</option>
-                  <option value="high">High</option>
-                  <option value="urgent">Urgent</option>
+                  {PRIORITY_OPTIONS.map((p) => (<option value={p.value} selected={p.value === assignPriority}>{p.label}</option>))}
                 </select>
               </div>
             </div>
             {timeReadiness === 'ready' ? (
               <TimeAllowedFields
                 idPrefix="t-time"
-                hint="The working time you expect it to take, kept apart from the due date."
+                values={assignTime}
+                hint="The working time you expect it to take, kept apart from the due date. Suggest a time, below, works one out from finished work in that person's department."
+                suggestion={assignSuggestion}
+                suggestionDepartment={assignSuggestionDept}
+                suggestionNote={assignSuggestionNote || null}
+                askOverride={!!assignSuggestion}
+                overrideReason={assignOverride}
               />
             ) : (
               <p class="note">
@@ -710,8 +805,13 @@ const onwardStatuses = detail ? allowedProjectStatuses(detail.project.status) : 
               </p>
             )}
             <label for="t-desc">Detail</label>
-            <textarea id="t-desc" name="description"></textarea>
+            <textarea id="t-desc" name="description">{assignDescription}</textarea>
             <button class="btn" type="submit">Assign</button>
+            {/* After Assign on purpose: Enter in a field sends the form with its first button, and that has to be the
+                one that assigns. This one writes nothing; formnovalidate lets it be pressed before the title is written. */}
+            {timeReadiness === 'ready' && (
+              <button class="btn btn-thin" type="submit" name={ESTIMATE_FIELDS.suggest} value="1" formnovalidate>Suggest a time</button>
+            )}
           </form>
           <p class="note">
             This creates an ordinary task on that person's own list, in the same system as every other

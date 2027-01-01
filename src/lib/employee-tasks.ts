@@ -70,6 +70,7 @@ import { logAudit } from '@/lib/audit';
 import { ensureTaskTimeSchema } from '@/lib/task-duration-schema';
 import { ensureTaskTimeRequestSchema } from '@/lib/task-time-request-schema';
 import { ensureTaskWorkTimeSchema } from '@/lib/task-work-time-schema';
+import { ensureTaskEstimateSchema } from '@/lib/task-estimate-schema';
 import { civilToday } from '@/lib/page-safety';
 import {
   changeReasonError,
@@ -102,6 +103,16 @@ import {
   type HandSpan,
   type WorkSource,
 } from '@/lib/task-work-time-rule';
+import {
+  ESTIMATE_METHOD,
+  HISTORY_DAYS,
+  HISTORY_LIMIT,
+  buildSuggestion,
+  overrideReasonError,
+  storedOverrideReason,
+  type NoSuggestionReason,
+  type TimeSuggestion,
+} from '@/lib/task-estimate-rule';
 
 // postgres-js resolves to a plain array, never a { rows } object. Declared before everything that
 // uses it: `const` is not hoisted, and a handler reaching a later declaration has taken pages down
@@ -1956,6 +1967,41 @@ export async function listBoard(
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * WHO `assigner` MAY PUT WORK ON, as the predicate over hr_employees e that createTask() and
+ * createProjectTask() insert under and that the suggestion for an assignee is read under. One function, so the
+ * three cannot drift apart.
+ *
+ * Without a project: the people-under scope (src/lib/workforce/people-under.ts), across the whole organisation
+ * when the SESSION user is the assigner and may manage employee records (`actor`, ignored unless its id is the
+ * assigner's). With a project: that scope without the organisation-wide arm, or anybody when the assigner runs
+ * that project, as createProjectTask() has always allowed.
+ */
+async function assignScope(input: {
+  assigner: string;
+  actor?: any;
+  scopeDepartmentId?: string | null;
+  projectId?: string | null;
+}) {
+  const { assignableScopeSql, engagedSql, orgGraphReady, endedEngagements } = await import('@/lib/workforce/people-under');
+  const assigner = input.assigner;
+  const project = String(input.projectId || '').trim();
+  let orgWide = false;
+  if (!project && input.actor && String(input.actor.id || '').trim() === assigner) {
+    const { can } = await import('@/lib/auth/permissions');
+    orgWide = can(input.actor, 'employee.manage');
+  }
+  const graphReady = await orgGraphReady();
+  const under = assignableScopeSql({ viewerUserId: assigner, scopeDepartmentId: input.scopeDepartmentId || null, orgWide, graphReady });
+  const scopeSql = project
+    ? sql`(
+           ${under}
+           OR ${runsProjectSql(assigner, project)}
+         )`
+    : under;
+  return { scopeSql, engagedSql, endedEngagements };
+}
+
+/**
  * Put a task on someone's list.
  *
  * The INSERT is written as INSERT ... SELECT so that the right to assign is evaluated by the
@@ -1990,7 +2036,12 @@ export async function createTask(input: {
    * exactly as before, with nothing set.
    */
   time?: TimeChoice | null;
-}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  /**
+   * Why the time allowed is outside the range suggested from finished work (the seventh pass). Read only when
+   * it is: a reason typed for a time inside the range is not stored.
+   */
+  overrideReason?: string | null;
+}): Promise<{ ok: boolean; id?: string; error?: string; suggestion?: TimeSuggestion | null; departmentName?: string | null }> {
   const title = (input.title || '').trim();
   const assigner = String(input.assignedByUserId || '').trim();
   const employeeId = String(input.employeeId || '').trim();
@@ -2029,14 +2080,11 @@ export async function createTask(input: {
     // be its own narrower clause — yourself, the reporting_manager_id column, your department — while
     // the board offered the whole company to anybody who manages employee records and everybody under
     // them through the Organization Graph. Every one of those picks came back "not available".
-    const { assignableScopeSql, engagedSql, orgGraphReady, endedEngagements } = await import('@/lib/workforce/people-under');
-    let orgWide = false;
-    if (input.actor && String(input.actor.id || '').trim() === assigner) {
-      const { can } = await import('@/lib/auth/permissions');
-      orgWide = can(input.actor, 'employee.manage');
-    }
-    const graphReady = await orgGraphReady();
-    const scopeSql = assignableScopeSql({ viewerUserId: assigner, scopeDepartmentId: scope || null, orgWide, graphReady });
+    const { scopeSql, engagedSql, endedEngagements } = await assignScope({
+      assigner,
+      actor: input.actor,
+      scopeDepartmentId: scope || null,
+    });
 
     // An internship that has ended (certificate issued, or its end date passed) still has an open
     // record until somebody closes it. Work is not put on it.
@@ -2046,6 +2094,19 @@ export async function createTask(input: {
     }
 
     if (time) await ensureTaskTimeSchema();
+
+    // THE SUGGESTION FROM FINISHED WORK (the seventh pass), read under the same scope as the INSERT below, so a
+    // person this assigner may not put work on yields no suggestion and the INSERT refuses them as before. A
+    // first time allowed outside its range needs a reason; nothing is written without one.
+    let estimate: EstimateRecord | null = null;
+    let override: string | null = null;
+    if (time) {
+      estimate = await estimateForWrite(assigner, (narrow) => assigneeTargetSql(employeeId, engagedSql(narrow), scopeSql));
+      const s = estimate ? estimate.suggestion : null;
+      const why = overrideReasonError(nothingSet(), time, s, input.overrideReason);
+      if (why) return { ok: false, error: why, suggestion: s, departmentName: await departmentNameOf(estimate ? estimate.departmentId : null) };
+      override = storedOverrideReason(nothingSet(), time, s, input.overrideReason);
+    }
 
     const insert = async (narrow: boolean) => rows(await db.execute(insertTaskSql(
       sql`employee_id, assigned_by_user_id, title, description, priority, status, due_on`,
@@ -2058,6 +2119,8 @@ export async function createTask(input: {
          AND ${scopeSql}`,
       time,
       assigner,
+      estimate,
+      override,
     )))[0];
 
     let r: any;
@@ -2077,7 +2140,7 @@ export async function createTask(input: {
       action: 'task.assign',
       entity: 'employee_task',
       entityId: String(r.id),
-      diff: { employeeId: r.employee_id, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time) },
+      diff: { employeeId: r.employee_id, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time), ...estimateDiff(estimate, override) },
       ipAddress: input.ipAddress || undefined,
     });
 
@@ -2737,7 +2800,9 @@ export async function createProjectTask(input: {
   ipAddress?: string | null;
   /** As createTask()'s: pass it only after taskTimeReadiness() answered 'ready'. */
   time?: TimeChoice | null;
-}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  /** As createTask()'s: why the time allowed is outside the range suggested from finished work. */
+  overrideReason?: string | null;
+}): Promise<{ ok: boolean; id?: string; error?: string; suggestion?: TimeSuggestion | null; departmentName?: string | null }> {
   const title = (input.title || '').trim();
   const assigner = String(input.assignedByUserId || '').trim();
   const employeeId = String(input.employeeId || '').trim();
@@ -2772,12 +2837,25 @@ export async function createProjectTask(input: {
     if (time) await ensureTaskTimeSchema();
 
     // The same people createTask() accepts — yourself, everyone under you by either kind of reporting
-    // line, the departments you head — plus anybody, when you run this project.
-    const { assignableScopeSql, engagedSql, orgGraphReady, endedEngagements } = await import('@/lib/workforce/people-under');
-    const graphReady = await orgGraphReady();
-    const scopeSql = assignableScopeSql({ viewerUserId: assigner, scopeDepartmentId: scope || null, orgWide: false, graphReady });
+    // line, the departments you head — plus anybody, when you run this project (assignScope()).
+    const { scopeSql, engagedSql, endedEngagements } = await assignScope({
+      assigner,
+      scopeDepartmentId: scope || null,
+      projectId,
+    });
     const ended = await endedEngagements(employeeId);
     if (ended.ok && ended.ended.has(employeeId)) return { ok: false, error: ENGAGEMENT_ENDED };
+
+    // The suggestion from finished work, under the same scope as the INSERT, as in createTask().
+    let estimate: EstimateRecord | null = null;
+    let override: string | null = null;
+    if (time) {
+      estimate = await estimateForWrite(assigner, (narrow) => assigneeTargetSql(employeeId, engagedSql(narrow), scopeSql));
+      const s = estimate ? estimate.suggestion : null;
+      const why = overrideReasonError(nothingSet(), time, s, input.overrideReason);
+      if (why) return { ok: false, error: why, suggestion: s, departmentName: await departmentNameOf(estimate ? estimate.departmentId : null) };
+      override = storedOverrideReason(nothingSet(), time, s, input.overrideReason);
+    }
 
     const insert = async (narrow: boolean) => rows(await db.execute(insertTaskSql(
       sql`employee_id, assigned_by_user_id, title, description, priority, status, due_on, project_id`,
@@ -2787,12 +2865,11 @@ export async function createProjectTask(input: {
       sql`FROM hr_employees e
        WHERE e.id::text = ${employeeId}
          AND ${engagedSql(narrow)}
-         AND (
-           ${scopeSql}
-           OR ${runsProjectSql(assigner, projectId)}
-         )`,
+         AND ${scopeSql}`,
       time,
       assigner,
+      estimate,
+      override,
     )))[0];
 
     let r: any;
@@ -2810,7 +2887,7 @@ export async function createProjectTask(input: {
       action: 'task.assign',
       entity: 'employee_task',
       entityId: String(r.id),
-      diff: { employeeId: r.employee_id, projectId, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time) },
+      diff: { employeeId: r.employee_id, projectId, title: title.slice(0, 300), priority, dueOn, status, ...timeDiff(time), ...estimateDiff(estimate, override) },
       ipAddress: input.ipAddress || undefined,
     });
 
@@ -2949,6 +3026,16 @@ export interface TaskTimeChange {
   setByName: string | null;
   setBySelf: boolean;
   setAt: string;
+  /**
+   * The suggestion from finished work this setting was made with (the seventh pass), or nulls when it was made
+   * with none: before suggestions were set up, with too little history, or by the approval of a request.
+   */
+  suggestedUs: number | null;
+  suggestedLowUs: number | null;
+  suggestedHighUs: number | null;
+  suggestionTasks: number | null;
+  /** Why a first time allowed was set outside the suggested range. Null otherwise. */
+  overrideReason: string | null;
 }
 
 export interface TaskTimesView {
@@ -3026,8 +3113,20 @@ function timeDiff(time: TimeChoice | null): { allocatedUs?: number; timeExceptio
  * employee_task_duration_changes is written by the same statement, through a data-modifying WITH: both rows
  * are written or neither is, so no task exists with a time allowed and no record of who set it. When the
  * SELECT matches nothing (not theirs to assign), neither insert writes anything.
+ *
+ * With a suggestion from finished work (the seventh pass), the record carries it and the reason for leaving it,
+ * through estimateColumnsSql() and estimateValuesSql(); with none they add nothing, and the statement is
+ * exactly the one it was before suggestions existed.
  */
-function insertTaskSql(columns: SQL, values: SQL, source: SQL, time: TimeChoice | null, setBy: string): SQL {
+function insertTaskSql(
+  columns: SQL,
+  values: SQL,
+  source: SQL,
+  time: TimeChoice | null,
+  setBy: string,
+  estimate: EstimateRecord | null = null,
+  override: string | null = null,
+): SQL {
   if (!time) {
     return sql`INSERT INTO employee_tasks (${columns})
       SELECT ${values}
@@ -3042,8 +3141,8 @@ function insertTaskSql(columns: SQL, values: SQL, source: SQL, time: TimeChoice 
         ${source}
       RETURNING id, employee_id, allocated_us, duration_exception, duration_set_at
     ), rec AS (
-      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)
-      SELECT ins.id, ins.allocated_us, ins.duration_exception, NULL, ${setBy}::uuid, ins.duration_set_at
+      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at${estimateColumnsSql(estimate)})
+      SELECT ins.id, ins.allocated_us, ins.duration_exception, NULL, ${setBy}::uuid, ins.duration_set_at${estimateValuesSql(estimate, override)}
         FROM ins
       RETURNING task_id
     )
@@ -3153,23 +3252,42 @@ export async function getTaskTimeView(taskId: string, viewerUserId: string): Pro
 
     let changes: TaskTimeChange[] = [];
     let changesOk = true;
-    try {
-      changes = rows(await db.execute(sql`
+    // The record, with the suggestion each setting was made with (the seventh pass) when its columns are there.
+    // Without them, the read the fourth pass always made, so a database that has the time allowed and not yet
+    // the suggestions serves this page exactly as before.
+    const readChanges = async (withEstimates: boolean): Promise<any[]> => rows(await db.execute(sql`
         SELECT c.allocated_us, c.exception_reason, c.change_reason, c.set_at,
                ${nameOfUser(sql`c.set_by_user_id`)} AS set_by_name,
-               ${setBySelfSql(sql`c.set_by_user_id`)} AS set_by_self
+               ${setBySelfSql(sql`c.set_by_user_id`)} AS set_by_self${withEstimates
+                 ? sql`,
+               c.suggested_us, c.suggested_low_us, c.suggested_high_us, c.suggestion_tasks, c.override_reason`
+                 : sql``}
           FROM employee_task_duration_changes c
           JOIN employee_tasks t ON t.id = c.task_id
          WHERE ${taskIdIs(taskId)}
            AND ${visibleToSql(viewer)}
          ORDER BY c.set_at DESC, c.id DESC
-         LIMIT 50`)).map((r: any): TaskTimeChange => ({
+         LIMIT 50`));
+    try {
+      let list: any[];
+      try {
+        list = await readChanges(true);
+      } catch (e: any) {
+        if (!timeSchemaMissing(e)) throw e;
+        list = await readChanges(false);
+      }
+      changes = list.map((r: any): TaskTimeChange => ({
         allocatedUs: parseStoredUs(r.allocated_us),
         exception: cleanTimeReason(r.exception_reason) || null,
         changeReason: cleanTimeReason(r.change_reason) || null,
         setByName: r.set_by_name ? String(r.set_by_name) : null,
         setBySelf: r.set_by_self === true,
         setAt: instantOf(r.set_at) || '',
+        suggestedUs: parseStoredUs(r.suggested_us),
+        suggestedLowUs: parseStoredUs(r.suggested_low_us),
+        suggestedHighUs: parseStoredUs(r.suggested_high_us),
+        suggestionTasks: wholeCount(r.suggestion_tasks),
+        overrideReason: cleanTimeReason(r.override_reason) || null,
       }));
     } catch (e: any) {
       // The columns are there and the record is not: a half-applied setup. Say not set up, so nobody is
@@ -3243,13 +3361,17 @@ async function readTaskTimeSnapshot(taskId: string, viewer: string): Promise<Tas
  * against, so a concurrent change makes this write nothing rather than overwrite it unseen. The change
  * record is written by the same statement, from the UPDATE's own RETURNING: no update without its record,
  * no record without its update.
+ *
+ * THE SUGGESTION FROM FINISHED WORK (the seventh pass) is worked out after those checks and recorded with the
+ * setting. A FIRST time allowed outside its range needs `overrideReason`, and is refused without one, with the
+ * suggestion returned so the page can show it. A change already needs its reason, which is its justification.
  */
 export async function setTaskTime(
   taskId: string,
   actorUserId: string,
   choice: TimeChoice,
-  opts: { reason?: string | null; ipAddress?: string | null } = {},
-): Promise<{ ok: boolean; changed?: boolean; error?: string }> {
+  opts: { reason?: string | null; overrideReason?: string | null; ipAddress?: string | null } = {},
+): Promise<{ ok: boolean; changed?: boolean; error?: string; suggestion?: TimeSuggestion | null }> {
   const actor = String(actorUserId || '').trim();
   const id = String(taskId || '').trim();
   if (!actor || !id || !UUID_RE.test(actor) || !UUID_RE.test(id)) return { ok: false, error: NOT_AVAILABLE };
@@ -3273,6 +3395,14 @@ export async function setTaskTime(
     if (why) return { ok: false, error: why };
     const isChange = timeIsSet(snap.current);
 
+    // The suggestion for this task's assignee, read as this person sees the history. None when suggestions are
+    // not set up or the read failed, and then nothing is asked for and nothing extra is recorded.
+    const estimate = await estimateForWrite(actor, () => taskTargetSql(id, actor), false);
+    const suggestion = estimate ? estimate.suggestion : null;
+    const overrideWhy = overrideReasonError(snap.current, next, suggestion, opts.overrideReason);
+    if (overrideWhy) return { ok: false, error: overrideWhy, suggestion };
+    const override = storedOverrideReason(snap.current, next, suggestion, opts.overrideReason);
+
     const us = next.kind === 'duration' ? String(next.us) : null;
     const exception = next.kind === 'exception' ? next.reason : null;
 
@@ -3291,8 +3421,8 @@ export async function setTaskTime(
            AND t.duration_exception IS NOT DISTINCT FROM ${snap.storedException}::text
         RETURNING t.id, t.allocated_us, t.duration_exception, t.duration_set_at
       )
-      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)
-      SELECT upd.id, upd.allocated_us, upd.duration_exception, ${isChange ? reason : null}, ${actor}::uuid, upd.duration_set_at
+      INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at${estimateColumnsSql(estimate)})
+      SELECT upd.id, upd.allocated_us, upd.duration_exception, ${isChange ? reason : null}, ${actor}::uuid, upd.duration_set_at${estimateValuesSql(estimate, override)}
         FROM upd
       RETURNING task_id`))[0];
 
@@ -3313,6 +3443,7 @@ export async function setTaskTime(
           : { allocatedUs: null, exception: next.reason },
         reason: isChange ? reason : null,
         roles: snap.roles,
+        ...estimateDiff(estimate, override),
       },
       ipAddress: opts.ipAddress || undefined,
     });
@@ -4719,4 +4850,307 @@ export async function voidTimeEntry(
     logFail('voidTimeEntry', e);
     return { ok: false, error: WRITE_FAILED };
   }
+}
+
+// -------------------------------------------------------------------------------------------------
+// SEVENTH PASS — A SUGGESTED TIME FROM FINISHED WORK (the owner, 2026-12-30; directive I.11.1, I.11.2, III.5.3
+// and III.5.4).
+//
+// WHAT IT IS. When somebody sets a task's time allowed, they are shown how long finished work like it took,
+// and the suggestion is filled in. The method and every rule about the numbers and the words are in
+// src/lib/task-estimate-rule.ts (method finished-work-v1); this pass reads the history and records what was
+// suggested with each setting, in the same statement as the setting (task-estimate-schema.ts).
+//
+// WHOSE HISTORY. Tasks whose assignee is in the same department as the person the work is for, read under
+// visibleToSql() for the person setting the time: a suggestion is made only from tasks they can already see,
+// so it can tell them nothing they could not read themselves, and two people may be shown different
+// suggestions for the same task. Never the history of one person: this is not a measure of anybody's speed.
+//
+// THE OVERRIDE (I.11.2). A first time allowed outside the suggested range is refused without a reason, which is
+// then stored with the setting as override_reason. The refusal carries the suggestion so the form can show it.
+// Inside the range, a change (whose own reason is its justification), No set time, or no suggestion at all:
+// nothing more is asked. The approval of a request for more time records no suggestion: the request is the
+// proposal and the decision its approval (III.5.4).
+//
+// NOT A PENALTY (I.11.3). Nothing here compares a person with anybody, flags anybody or follows from a time
+// being outside the range on its own. The suggestion and the reason are recorded and shown, nothing more.
+//
+// NEW SCHEMA CANNOT TAKE DOWN OLD SURFACES. One statement reads the history and names every column this pass
+// adds in a subquery that reads nothing, so a database without them answers 42703 or 42P01 before anything
+// runs. That answer, a failed read, or an unconfirmed one all mean the same thing to a writer: no suggestion,
+// nothing asked for, and the statement it always sent. The record's reader falls back to the columns it always
+// read (getTaskTimeView()).
+// -------------------------------------------------------------------------------------------------
+
+/** The statuses whose work counts as finished: signed off by its approver, or done. */
+const FINISHED_STATUSES: TaskStatus[] = ['approved', 'completed'];
+
+/** When a task finished, for the window: when it was completed, else when it last moved, else when last touched. */
+const FINISHED_AT: SQL = sql`COALESCE(t.completed_at, t.status_changed_at, t.updated_at)`;
+
+/** What a writer records with a setting. Null in its place means no suggestion could be worked out at all. */
+interface EstimateRecord {
+  /** The suggestion, or null when there was too little history or no department. */
+  suggestion: TimeSuggestion | null;
+  /** How many finished tasks the history held; null when there was no department to read. */
+  tasks: number | null;
+  departmentId: string | null;
+}
+
+/** What one read of the history came to, before anybody words it. */
+type EstimateRead =
+  | { kind: 'read'; targets: number; departmentId: string | null; build: ReturnType<typeof buildSuggestion> }
+  | { kind: 'not-set-up' }
+  | { kind: 'unconfirmed' }
+  | { kind: 'failed' };
+
+/** A suggestion for the person setting a time, or the reason there is none. */
+export interface TimeSuggestionView {
+  ok: boolean;
+  reason: 'ok' | NoSuggestionReason;
+  suggestion: TimeSuggestion | null;
+  /** How many finished tasks the history held, when it was read: the count a too-few answer names. */
+  tasks: number | null;
+  departmentId: string | null;
+  /** The department's name, for suggestTimeForAssignee(). A task's own page already has it. */
+  departmentName: string | null;
+}
+
+/** A task with nothing set yet: the state a new task's first time allowed is judged against. */
+function nothingSet(): CurrentTime {
+  return { us: null, exception: null };
+}
+
+/** A count stored as an INTEGER, whichever way the driver handed it back. Null for anything but a whole number. */
+function wholeCount(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** The department of the task's assignee, when this person can see the task. At most one row. */
+function taskTargetSql(taskId: string, viewer: string): SQL {
+  return sql`SELECT (SELECT he.department_id::text FROM hr_employees he WHERE he.id = t.employee_id LIMIT 1) AS department_id
+      FROM employee_tasks t
+     WHERE ${taskIdIs(taskId)}
+       AND ${visibleToSql(viewer)}
+     LIMIT 1`;
+}
+
+/** The department of a person, when they are still engaged and within the assigner's scope. At most one row. */
+function assigneeTargetSql(employeeId: string, engaged: SQL, scope: SQL): SQL {
+  return sql`SELECT e.department_id::text AS department_id
+      FROM hr_employees e
+     WHERE e.id::text = ${String(employeeId || '').trim()}
+       AND ${engaged}
+       AND ${scope}
+     LIMIT 1`;
+}
+
+/**
+ * THE ONE STATEMENT A SUGGESTION IS MADE FROM. It answers three things at once, and always returns exactly one
+ * row:
+ *   probe          a subquery that names every column this pass adds and reads nothing (WHERE false). Postgres
+ *                  resolves every name before it runs anything, so without them this fails with 42703;
+ *   targets        whether the target (taskTargetSql or assigneeTargetSql) was found, and its department;
+ *   the history    the finished tasks of that department this person can see, from the last HISTORY_DAYS days,
+ *                  with time recorded on them, the HISTORY_LIMIT most recent: how many, and the 10th, 50th and
+ *                  90th percentiles of their totals, rounded to whole microseconds.
+ * Department ids are compared as text: a UUID in db/hr-schema.sql, a varchar slug in src/lib/db/schema.ts.
+ */
+function estimateSql(viewer: string, target: SQL): SQL {
+  return sql`SELECT (SELECT COUNT(*)::int FROM (
+           SELECT c.suggested_us, c.suggested_low_us, c.suggested_high_us, c.suggestion_tasks, c.suggestion_method,
+                  c.suggestion_department_id, c.override_reason
+             FROM employee_task_duration_changes c
+            WHERE false) probe) AS probe,
+         tg.targets, tg.department_id, h.tasks, h.p10, h.p50, h.p90
+    FROM (SELECT COUNT(*)::int AS targets, MAX(x.department_id) AS department_id
+            FROM (${target}) x) tg
+    CROSS JOIN LATERAL (
+      SELECT COUNT(*)::int AS tasks,
+             round(percentile_cont(0.1) WITHIN GROUP (ORDER BY hist.total_us))::bigint AS p10,
+             round(percentile_cont(0.5) WITHIN GROUP (ORDER BY hist.total_us))::bigint AS p50,
+             round(percentile_cont(0.9) WITHIN GROUP (ORDER BY hist.total_us))::bigint AS p90
+        FROM (
+          SELECT s.total_us
+            FROM employee_tasks t
+            JOIN hr_employees he ON he.id = t.employee_id
+            CROSS JOIN LATERAL (
+              SELECT COALESCE(SUM(w.worked_us), 0)::bigint AS total_us
+                FROM employee_task_time_entries w
+               WHERE w.task_id = t.id
+                 AND w.voided_at IS NULL
+                 AND w.ended_at IS NOT NULL
+            ) s
+           WHERE ${CANON} IN (${statusList(FINISHED_STATUSES)})
+             AND he.department_id IS NOT NULL
+             AND he.department_id::text = tg.department_id
+             AND ${FINISHED_AT} >= NOW() - (${HISTORY_DAYS}::int * INTERVAL '1 day')
+             AND s.total_us > 0
+             AND ${visibleToSql(viewer)}
+           ORDER BY ${FINISHED_AT} DESC, t.id DESC
+           LIMIT ${HISTORY_LIMIT}
+        ) hist
+    ) h`;
+}
+
+/**
+ * Read the history for one target. `narrowable` targets (a person) are asked again with is_active alone on a
+ * 42703, because their engagement clause names lifecycle columns that may never have been added, as
+ * createTask() does; a column this pass adds is missing from that second statement too, so it still reads as
+ * not set up.
+ */
+async function readEstimate(viewer: string, target: (narrow: boolean) => SQL, narrowable: boolean): Promise<EstimateRead> {
+  const run = async (narrow: boolean) => rows(await db.execute(estimateSql(viewer, target(narrow))))[0];
+  try {
+    await ensureTaskSchema();
+    await ensureTaskTimeSchema();
+    await ensureTaskWorkTimeSchema();
+    await ensureTaskEstimateSchema();
+    let r: any;
+    try {
+      r = await run(false);
+    } catch (e: any) {
+      if (!narrowable || String(e?.cause?.code || e?.code || '') !== '42703') throw e;
+      r = await run(true);
+    }
+    // Real Postgres always answers this statement with one row. None is an answer nobody confirmed.
+    if (!r) return { kind: 'unconfirmed' };
+    const raw = r.department_id === null || r.department_id === undefined ? '' : String(r.department_id).trim();
+    const build = buildSuggestion({ tasks: r.tasks, p10: r.p10, p50: r.p50, p90: r.p90 });
+    if (build.kind === 'unreadable') logFail('readEstimate', { message: 'the history read returned values that are not whole positive numbers in order' });
+    return { kind: 'read', targets: wholeCount(r.targets) || 0, departmentId: raw || null, build };
+  } catch (e: any) {
+    if (timeSchemaMissing(e)) return { kind: 'not-set-up' };
+    logFail('readEstimate', e);
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * What a writer records with a setting, or null when no suggestion could be worked out at all: not set up, a
+ * failed or unconfirmed read, or a target that is not there (the write then refuses it as it always did).
+ */
+async function estimateForWrite(viewer: string, target: (narrow: boolean) => SQL, narrowable = true): Promise<EstimateRecord | null> {
+  const read = await readEstimate(viewer, target, narrowable);
+  if (read.kind !== 'read' || read.targets === 0) return null;
+  if (!read.departmentId) return { suggestion: null, tasks: null, departmentId: null };
+  if (read.build.kind === 'ok') {
+    return { suggestion: read.build.suggestion, tasks: read.build.suggestion.tasks, departmentId: read.departmentId };
+  }
+  if (read.build.kind === 'too-few') return { suggestion: null, tasks: read.build.tasks, departmentId: read.departmentId };
+  return null;
+}
+
+/** The record's extra columns, in TASK_ESTIMATE_COLUMNS order, or nothing at all when there is no estimate. */
+function estimateColumnsSql(estimate: EstimateRecord | null): SQL {
+  if (!estimate) return sql``;
+  return sql`, suggested_us, suggested_low_us, suggested_high_us, suggestion_tasks, suggestion_method, suggestion_department_id, override_reason`;
+}
+
+/** The values for estimateColumnsSql(), in the same order. */
+function estimateValuesSql(estimate: EstimateRecord | null, override: string | null): SQL {
+  if (!estimate) return sql``;
+  const s = estimate.suggestion;
+  return sql`, ${s ? String(s.us) : null}::bigint, ${s ? String(s.lowUs) : null}::bigint, ${s ? String(s.highUs) : null}::bigint, ${estimate.tasks === null ? null : String(estimate.tasks)}::int, ${ESTIMATE_METHOD}, ${estimate.departmentId}, ${override}`;
+}
+
+/** The suggestion in a setting's audit record. Nothing at all when there was none to record. */
+function estimateDiff(estimate: EstimateRecord | null, override: string | null): { [key: string]: unknown } {
+  if (!estimate) return {};
+  const s = estimate.suggestion;
+  return {
+    suggestion: s ? { us: s.us, lowUs: s.lowUs, highUs: s.highUs, tasks: s.tasks } : null,
+    suggestionTasks: estimate.tasks,
+    suggestionMethod: ESTIMATE_METHOD,
+    overrideReason: override,
+  };
+}
+
+/** A department's name, for a sentence. Allowed to fail on its own: a name is a label, never a permission. */
+async function departmentNameOf(departmentId: string | null): Promise<string | null> {
+  if (!departmentId) return null;
+  try {
+    const d = rows(await db.execute(sql`SELECT name FROM departments WHERE id::text = ${departmentId} LIMIT 1`))[0];
+    return d?.name ? String(d.name).trim() || null : null;
+  } catch (e: any) {
+    logFail('departmentNameOf', e);
+    return null;
+  }
+}
+
+function suggestionView(read: EstimateRead, unseen: 'not-visible' | 'not-available'): TimeSuggestionView {
+  const none = { suggestion: null, tasks: null, departmentId: null, departmentName: null };
+  if (read.kind === 'not-set-up') return { ok: false, reason: 'not-set-up', ...none };
+  if (read.kind !== 'read') return { ok: false, reason: 'lookup-failed', ...none };
+  if (read.targets === 0) return { ok: true, reason: unseen, ...none };
+  if (!read.departmentId) return { ok: true, reason: 'no-department', ...none };
+  if (read.build.kind === 'too-few') {
+    return { ok: true, reason: 'too-few', ...none, tasks: read.build.tasks, departmentId: read.departmentId };
+  }
+  if (read.build.kind === 'unreadable') return { ok: false, reason: 'lookup-failed', ...none };
+  return {
+    ok: true,
+    reason: 'ok',
+    suggestion: read.build.suggestion,
+    tasks: read.build.suggestion.tasks,
+    departmentId: read.departmentId,
+    departmentName: null,
+  };
+}
+
+const NO_VIEWER_SUGGESTION: TimeSuggestionView = Object.freeze({
+  ok: false, reason: 'no-viewer', suggestion: null, tasks: null, departmentId: null, departmentName: null,
+}) as TimeSuggestionView;
+
+/**
+ * THE SUGGESTION FOR A TASK'S OWN PAGE: from the finished work of its assignee's department that this viewer
+ * can see. The page shows it to the people who may set the time. The department's name is not read here: the
+ * page already has it from getTaskView().
+ */
+export async function suggestTimeForTask(taskId: string, viewerUserId: string): Promise<TimeSuggestionView> {
+  const viewer = String(viewerUserId || '').trim();
+  if (!viewer || !UUID_RE.test(viewer)) return { ...NO_VIEWER_SUGGESTION };
+  const id = String(taskId || '').trim();
+  if (!UUID_RE.test(id)) return { ok: true, reason: 'not-visible', suggestion: null, tasks: null, departmentId: null, departmentName: null };
+  return suggestionView(await readEstimate(viewer, () => taskTargetSql(id, viewer), false), 'not-visible');
+}
+
+/**
+ * THE SUGGESTION FOR A PERSON WORK IS ABOUT TO BE PUT ON (the board's and a project's "Suggest a time"), read
+ * under exactly the scope createTask() (or, with projectId, createProjectTask()) inserts under. Somebody outside
+ * it gets 'not-available' and nothing else, not even their department.
+ */
+export async function suggestTimeForAssignee(input: {
+  employeeId: string;
+  assignedByUserId: string;
+  actor?: any;
+  scopeDepartmentId?: string | null;
+  projectId?: string | null;
+}): Promise<TimeSuggestionView> {
+  const viewer = String(input.assignedByUserId || '').trim();
+  if (!viewer || !UUID_RE.test(viewer)) return { ...NO_VIEWER_SUGGESTION };
+  const employeeId = String(input.employeeId || '').trim();
+  const projectId = String(input.projectId || '').trim();
+  const unavailable: TimeSuggestionView = { ok: true, reason: 'not-available', suggestion: null, tasks: null, departmentId: null, departmentName: null };
+  if (!employeeId || (projectId && !UUID_RE.test(projectId))) return unavailable;
+  let scope: Awaited<ReturnType<typeof assignScope>>;
+  try {
+    scope = await assignScope({
+      assigner: viewer,
+      actor: input.actor,
+      scopeDepartmentId: input.scopeDepartmentId || null,
+      projectId: projectId || null,
+    });
+  } catch (e: any) {
+    logFail('suggestTimeForAssignee scope', e);
+    return { ok: false, reason: 'lookup-failed', suggestion: null, tasks: null, departmentId: null, departmentName: null };
+  }
+  const view = suggestionView(
+    await readEstimate(viewer, (narrow) => assigneeTargetSql(employeeId, scope.engagedSql(narrow), scope.scopeSql), true),
+    'not-available',
+  );
+  if (view.departmentId) view.departmentName = await departmentNameOf(view.departmentId);
+  return view;
 }

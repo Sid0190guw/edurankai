@@ -696,6 +696,10 @@ export const BOOTSTRAP_COLUMNS: { module: string; table: string; column: string;
   // passes whatever happens to these columns; this is the only way to see whether they are there. Absent,
   // the board and the task page say the time allowed is not switched on, and nothing else changes.
   { module: 'Task time allowed', table: 'employee_tasks', column: 'allocated_us', owner: 'src/lib/task-duration-schema.ts' },
+  // A suggested time from finished work (the owner, 2026-12-30). Its columns are added to the record of the time
+  // allowed, so the table check above passes once that exists, whatever happens to these. Absent, the time allowed
+  // is set as before, with no suggestion shown or recorded.
+  { module: 'Task time suggestions', table: 'employee_task_duration_changes', column: 'suggested_us', owner: 'src/lib/task-estimate-schema.ts' },
 ];
 
 // ============================================================================================

@@ -177,6 +177,16 @@ In the order it will be done. Each item names what proves it finished.
   afterwards, counts only: `SELECT source, COUNT(*) FILTER (WHERE voided_at IS NULL) AS counting, COUNT(*) AS
   entries FROM employee_task_time_entries GROUP BY source;` The undo is `db/task-work-time-rollback.sql`, which
   does nothing until its `confirm` line is changed; it removes every entry of time worked, and no task.
+- For the suggested time from finished work (the owner's report of 2026-12-30): pressing **Create module
+  tables** (the `task-estimates` module, which runs after `task-durations` and `task-work-time`), or pasting
+  `db/task-estimates.sql` into the Supabase SQL editor after `db/task-durations.sql` and `db/task-work-time.sql`.
+  It adds seven empty columns to `employee_task_duration_changes`, the record of every setting of a time
+  allowed. No table is created and no existing value changes. Until then every time allowed is set exactly as
+  before, with no suggestion shown and none recorded. To check it afterwards, counts only: `SELECT
+  suggestion_method, COUNT(*) AS settings, COUNT(override_reason) AS with_reason FROM
+  employee_task_duration_changes GROUP BY suggestion_method;` The undo is `db/task-estimates-rollback.sql`, which
+  does nothing until its `confirm` line is changed; it removes the suggestion recorded with each setting and every
+  reason given for leaving one, and keeps every time allowed and its record.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -376,6 +386,30 @@ In the order it will be done. Each item names what proves it finished.
 
 ## Known limits, recorded and not yet fixed
 
+From the suggested time (2026-12-31).
+
+- A suggestion knows only how long finished work in the same department took. Nothing records how
+  big a task is, what it depends on, who is free to do it, or a standard for work of its kind, so none
+  of them is part of it (directive I.11.1 names all four). The forms say it does not know how big the
+  task is.
+- There is no versioned register of approved duration standards (directive I.11.6). Each suggestion
+  records the method that made it (`finished-work-v1`), so a later method can sit beside it, and the
+  record keeps what was suggested beside what was set, from which how good the suggestions are could
+  be worked out; nothing works that out yet.
+- A suggestion needs at least 5 approved or completed tasks with time recorded on them, from the last
+  365 days, and reads the 500 most recent. A department with fewer gets none, and the form says how
+  many there are. A task finished with no time recorded on it does not count.
+- It is worked out from the tasks the person setting the time can see, so two people may be shown
+  different suggestions for the same task, and somebody who sees little finished work gets none.
+- The board and a project's form show a suggestion only after Suggest a time, because who the work is
+  for is not known until the form is sent.
+- Only a first time allowed outside the range needs a reason for leaving it. A change needs its own
+  reason, which is its justification, and the approval of a request for more time records no
+  suggestion. The person doing the work cannot propose a different time before it is fixed; once the
+  work is given out, they can ask for more time (D2).
+- Nothing compares anybody with anybody, flags a time outside the range, or follows from one
+  (directive I.11.3): the reason is recorded and shown, nothing more.
+
 From the time worked on a task (2026-12-31).
 
 - A timer runs until its owner stops it. Nothing stops a timer left running, and nothing tells anybody
@@ -411,9 +445,9 @@ From asking for more time (2026-12-31).
 
 From the time allowed for each task (2026-12-31).
 
-- The time allowed is recorded, more time can be asked for (D2), and the people doing a task record the
-  time they worked, which its page takes from the time allowed (D3). Nothing estimates it yet (D4), and
-  nothing follows from any of it for anybody (directive I.11.3).
+- The time allowed is recorded, more time can be asked for (D2), the people doing a task record the time
+  they worked, which its page takes from the time allowed (D3), and whoever sets it is shown a time
+  suggested from finished work (D4). Nothing follows from any of it for anybody (directive I.11.3).
 - Tasks made before the columns exist, or while a form said a time allowed is not switched on, have none:
   their page says "Not set yet" until the person who assigned the task or the department lead sets it,
   which needs no reason the first time. Nothing asks them to.
