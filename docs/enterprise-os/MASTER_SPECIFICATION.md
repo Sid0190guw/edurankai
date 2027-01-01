@@ -24,8 +24,11 @@ open defects, the deployment state and the next action.
 | XXI | Workforce demand, intake from every source, HR-controlled onboarding, the visual assignment desk and team deployment | [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) |
 | XXII | Professional credentials, leadership recommendations, the universal decision log and founder governance | [22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md](22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). The order XXI and XXII are built in: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) |
 | XXIII | The employee journey, an HR partner for every person, people care, leave, the organisational needs engine, development, recognition and a respectful exit | [23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md](23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); its order is in the same build plan |
+| XXIV | Documents turned into teams, positions, tasks and onboarding forms; onboarding on the forms platform; the visual workforce desk and the people without a lead or a task; task notices by push and mail; founder attention | [24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md](24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); its order is in the same build plan |
+| XXV | A professional profile for every person; the receiving leader's assessment and acceptance; team induction and first responsibilities; screens on which every person can finish their work | [25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md](25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md), traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); its order is in the same build plan |
+| The personal mailbox specification (sent with XXIV and XXV) | Each person's EduRankAI mail and official notices in their personal mailbox too, under the EduRankAI name | [PERSONAL_MAILBOX_SPECIFICATION.md](PERSONAL_MAILBOX_SPECIFICATION.md), traced with XXIV and XXV |
 
-All twenty-three are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
+All twenty-five are one system: one identity, one hierarchy, one authorisation layer, one task engine, one
 notification system. Nothing is rebuilt beside something that exists.
 
 ## Rules every change follows
@@ -40,6 +43,9 @@ notification system. Nothing is rebuilt beside something that exists.
 - Automated detection and scoring advise; a person decides. Automatic employment, pay, disciplinary or
   surveillance actions stay off until the owner approves them.
 - Individual health data is never shown to an administrator; oversight is aggregate only.
+- Documents are links. A document read to make a proposal is read in the browser and kept as its text, never
+  as the file (AD-9), and nothing read from it acts by itself: a person confirms each item, and the writer that
+  owns the item checks their authority.
 - User-facing copy names no competitor or other real company, uses no emoji, and claims nothing that is
   not true (EduRankAI is the technology platform; accredited partners award credentials).
 - Reported success is not the same as an observable result: a change is verified on the deployed site

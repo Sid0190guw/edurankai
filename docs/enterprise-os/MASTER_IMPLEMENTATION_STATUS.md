@@ -3,7 +3,7 @@
 States: **Done** (verified live or by a named test), **Partial** (some parts verified, the rest listed
 in REMAINING_WORK.md), **Not started**, **Owner** (waits on a decision only the owner can make).
 
-Last updated: 2026-12-27.
+Last updated: 2027-01-02.
 
 | Phase | Scope | State | Evidence |
 |---|---|---|---|
@@ -79,7 +79,7 @@ finished. Parts exist across
 the person event log (`hr_events`), the onboarding journey, leave, the helpdesk, the skill matrix,
 development plans, separation and settlement. The HR partner register (J1, #94) records each person's primary,
 secondary and escalation HR partner, by department, team or person, as information only. The requirement registry
-(N1, in this pull request) is the one register of organisational requirements: 22 categories, about a person, a
+(N1, #95) is the one register of organisational requirements: 22 categories, about a person, a
 position, a team, a project, a department or the whole organisation, routed from the organisation graph, through
 fourteen states to a recorded outcome, and seen only by the people named on it. Requisitions, procurement requests,
 helpdesk tickets and development plans keep their own registers and link to it. Both need **Create module tables**
@@ -87,3 +87,59 @@ on `/admin/setup`; the proof is in [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("The HR
 requirement registry"). Two access defects found by the audit are held in the owner's
 private audit register and are fixed, with the owner's approval, before the slices that depend on them
 (L2 and E4). After N1 the three lists follow their own dependencies. Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directive XXIII".
+
+## Directive XXIV: documents into execution, onboarding forms, the workforce desk, notifications
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2027-01-01, from the
+repository only). Of 49 sections, 32 are partly built and 17 not started; none is finished.
+
+What exists is in pieces:
+
+- the forms platform;
+- the onboarding journey and packs;
+- the organisation structure's writers;
+- the task engine, with its time rules (#101 to #104);
+- Web Push and the portal notices;
+- the company's own mail server, with its credentials encrypted;
+- inbound polling and routing;
+- two reading tools that run in the browser.
+
+What is missing: nothing reads an organisational document into proposals; tasks send no notice of any kind; and
+nothing gathers the people without a lead or a task into a list someone works from.
+
+Copies of mail to a personal address (#105) and the question at sign-in (#106) meet XXIV-38 the way it asks when
+delivery is all that is needed: a verified address, and no mailbox permission.
+
+Order: [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md), "Directives XXIV and XXV".
+
+## Directive XXV: professional discovery, team readiness, workspaces people can finish their work in
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) (first audit 2027-01-01, from the
+repository only). Of 47 sections, 37 are partly built and 10 not started; none is finished.
+
+- **Profiles** are kept in several places: the person's own profile, the applicant profile, the skill matrix with its
+  sources, the self-view of the intelligence record, and the capability twin. None records interests, aspirations or
+  the person's own understanding of their role.
+- **Recruitment** is kept apart from placement. The receiving leader has no assessment, acceptance or induction of
+  their own.
+- **Navigation:** the console has a command palette that respects permissions; the portal does not.
+- **HR work:** the HR desk and the HR Workbench together cover part of what the directive lists.
+
+Order: the same section of the build plan.
+
+## The personal mailbox specification
+
+Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). Of 7 sections:
+
+- 5 are partly built;
+- 1 is deployed and not yet verified in use;
+- 1, the sending connection, is not started. It is owner decision 4 in the build plan, and AD-10 explains why.
+
+Built so far:
+
+- copies of each person's mail, sent to a personal address they prove with a code (#105);
+- a question at sign-in, with a way to say "none" (#106).
+
+Both are behind switches that ship off, and both were checked live while signed out.
+
+Next: MAIL2, which sends every official notice to the same address.

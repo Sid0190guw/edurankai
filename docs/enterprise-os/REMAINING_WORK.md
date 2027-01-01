@@ -77,24 +77,37 @@ In the order it will be done. Each item names what proves it finished.
    integrity (XXI slice 1) is done (#90). Directive XXIII is traced and planned in the same file. The
    decision registry's spine (B1, AD-6) is done (#92) and switched off. B2, which records the six
    decisions the AI boundary reserves for a person in it, is done (#93); nothing calls those guards yet.
-   XXIII's HR partner register (J1) is done (#94), and the requirement registry (N1) is built in this pull
-   request; both need Create module tables. Next the three lists in their own orders. Items 2 to 4 and 6
+   XXIII's HR partner register (J1) is done (#94), and the requirement registry (N1) is done (#95);
+   both need Create module tables. Next the three lists in their own orders. Items 2 to 4 and 6
    above fall inside them and are taken where the plan puts them. Each slice's owner decisions are listed
    at the end of its part of the plan.
-8. **Mail in personal mailboxes (the owner, 2027-01-01), before items 2 to 4 and 7.** Copies of each person's
-   EduRankAI mail in their personal mailbox, to an address they confirm with a code, are built (#105, checked live;
-   `src/lib/mail-copies.ts`, `/portal/employee/mail/copies`, `/admin/mail/copies`), behind the switch
-   `mailPersonalCopies` (off). Asking every person for a personal address at sign-in, and once a day while they
-   stay signed in, with a way to say they have none (the requirement the owner's specification of 2027-01-01
-   sets), is built in this pull request (`src/lib/mail-address-ask.ts`), behind the switch
-   `mailPersonalAddressAsk` (off). How fast mail from outside reaches EduRankAI is the owner's choice below. Next,
-   one pull request each: the sending connector the specification describes (a personal mailbox connected with
-   permission to send only), which directive XXIV section 38 says is not needed while delivery is all that is
-   asked for; then directives XXIV and XXV and the specification saved in this folder and traced. Proof for each:
-   tests, and the live page.
+8. **Mail in personal mailboxes (the owner, 2026-12-31), before items 2 to 4 and 7.**
+   - Built: copies of each person's EduRankAI mail in their personal mailbox, sent to an address they confirm with a
+     code (#105, checked live; `src/lib/mail-copies.ts`, `/portal/employee/mail/copies`, `/admin/mail/copies`).
+     Behind the switch `mailPersonalCopies` (off).
+   - Built: asking every person for a personal address at sign-in, and once a day while they stay signed in, with a
+     way to say they have none (#106, checked live; `src/lib/mail-address-ask.ts`). This is the requirement the
+     owner's specification of 2026-12-31 sets. Behind the switch `mailPersonalAddressAsk` (off).
+   - Done in this pull request: Directives XXIV and XXV and the specification, saved in this folder and traced. Their
+     order is in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and XXV").
+   - Next, one pull request each: MAIL2, which sends every official notice to the same personal address; then
+     Recruitment C3, then FORM1.
+   - Waiting on the owner (below):
+     - how fast mail from outside reaches EduRankAI;
+     - the sending connection the specification describes, a personal mailbox connected with permission to send
+       only.
+   - Proof for each: tests, and the live page.
 
 ## Waiting on the owner
 
+- The six decisions of Directives XXIV and XXV. Each is set out at the end of their part of
+  [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
+  1. Whether documents are uploaded, or read in the browser.
+  2. Whether document text may be sent to an outside model.
+  3. Whether finishing onboarding waits for a personal address or a "none".
+  4. The sending connection. Recommended: not built, for the four reasons given there and in AD-10.
+  5. Who may decline a person proposed to their team.
+  6. The portal command palette, which needs a change to `src/layouts/`.
 - Whether unpaid internships are lawful and correctly classified in each place they are offered (the
   pay rule itself is unchanged).
 - The internship week: the specification's exactly 40 hours including training, or the current 36
@@ -198,7 +211,7 @@ In the order it will be done. Each item names what proves it finished.
   employee_task_duration_changes GROUP BY suggestion_method;` The undo is `db/task-estimates-rollback.sql`, which
   does nothing until its `confirm` line is changed; it removes the suggestion recorded with each setting and every
   reason given for leaving one, and keeps every time allowed and its record.
-- For copies of EduRankAI mail in personal mailboxes (the owner, 2027-01-01): pressing **Create module tables**
+- For copies of EduRankAI mail in personal mailboxes (the owner, 2026-12-31): pressing **Create module tables**
   (the `mail-personal-copies` module), or pasting `db/mail-personal-copies.sql` into the Supabase SQL editor. It
   creates three empty tables, `mail_personal_destinations`, `mail_personal_copies` and
   `mail_personal_copy_settings`, and four indexes, then switches row security on for those three and takes every
@@ -209,7 +222,7 @@ In the order it will be done. Each item names what proves it finished.
   enabled) AS copies_on, COUNT(*) AS people FROM mail_personal_destinations;` The undo is
   `db/mail-personal-copies-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every
   personal address given for copies and the record of every copy, and no message.
-- For asking each person for a personal address at sign-in (the owner's specification of 2027-01-01): pressing
+- For asking each person for a personal address at sign-in (the owner's specification of 2026-12-31): pressing
   **Create module tables** again if it was pressed before this change, or pasting `db/mail-personal-copies.sql`
   again. It adds one empty column, `none_declared_at`, to `mail_personal_destinations`, which records "I have no
   personal email address"; nothing else changes, and a second press changes nothing. Then turning on **Mail: ask

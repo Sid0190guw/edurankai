@@ -1,9 +1,10 @@
-# Build plan for Directives XXI, XXII and XXIII
+# Build plan for Directives XXI to XXV
 
-The order the three directives are built in, one pull request per slice. Directive XXIII, added later
-the same day, has its own section at the end. Each slice is finished,
+The order the directives are built in, one pull request per slice. Directive XXIII, added later
+the same day, has its own section after XXII's. Directives XXIV and XXV, with the personal mailbox
+specification sent with them, have theirs at the end. Each slice is finished,
 reviewed, merged and checked on the live site before the next starts. Where each requirement stands is
-in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); the texts are
+in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md); the texts of XXI and XXII are
 [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md) and
 [22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md](22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md).
 
@@ -877,3 +878,275 @@ dependencies. Where a slice needs another directive's slice, it says so.
 10. **Domains and subdomains.** What the organisation's domains and subdomains are, with the businesses and legal
     entities of XXI owner decision 10. Until they are named, a requirement cannot be about one (N1), an HR partner
     cannot be assigned to one (J1), and N5 has no domain view.
+
+## Directives XXIV and XXV: build order
+
+Added 2027-01-01, from the repository only. Texts:
+[24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md](24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md),
+[25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md](25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md) and the
+personal mailbox specification the owner sent with them,
+[PERSONAL_MAILBOX_SPECIFICATION.md](PERSONAL_MAILBOX_SPECIFICATION.md). Where each section stands is in
+[REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). Twenty-one slices of their own, under the same rules as
+above and three more:
+
+- **A document is read, not kept (AD-9).**
+  - It is parsed in the browser of the person who opens it, by parsers the site serves itself.
+  - What is kept is its text, a hash, its name, its version and who gave it, never the file, unless owner decision 1
+    below says otherwise.
+  - Nothing read from a document acts by itself. Each item becomes a proposal that a person edits and confirms.
+  - A confirmed item is carried out by the writer that already owns it, which checks authority as it does for
+    anything typed.
+- **Models are governed.** Headings, lists and tables are read without a model. A language model is used only where
+  owner decision 2 allows, through the gateway (`src/lib/llm/gateway.ts`) and its usage log.
+- **A notice sent is not a notice read.** Four things are recorded separately, and none stands in for another:
+  - a portal notice;
+  - a push;
+  - a mail accepted by the server;
+  - a task accepted by a person.
+
+Much of XXIV and XXV asks again for work that XXI already plans: the assignment desk, proposals, acceptance,
+activation and transfers. They also ask again for XXII's and XXIII's registries, founder centres and needs engine.
+That work stays in its slices, and the list at the end of this section says where. The slices here are named by
+subject, not by letter, because XXIII already uses A, D, E, J, L, N and R.
+
+### Mail and notices
+
+1. **MAIL2. Official notices at the personal address (PM-3, XXIV-38).**
+   - The copies engine (`src/lib/mail-copies.ts`) also picks up each new row in `notifications`, which both
+     `notifyUser()` and `sendPushToUser()` write. It does this for a person whose copies are on, once per row, through
+     the same queue, daily number and per-person cap.
+   - Notices that announce mail are skipped, because the mail itself is copied.
+   - Confidential kinds (counselling, wellness, conduct, legal matters) carry only that something is waiting, and a
+     link that needs sign-in. Which kinds go whole and which only as a notice is data with a test, and a kind on
+     neither list goes only as a notice.
+   - It has its own switch, which ships off. The owner's copies page shows these sends with the copies.
+   - Tests: the kind rule pure, and the queue on PGlite.
+2. **TASK1. Task notices and acknowledgement (XXIV-31 to XXIV-34).**
+   - Each material change to a task notifies the people it concerns, through `sendPushToUser()`: given, reassigned,
+     retimed, due date changed, sent back, approved, more time decided. The task types go into the notification
+     catalogue.
+   - A task can be marked confidential. A confidential task's notice says only that a task was given.
+   - The assignee is asked to acknowledge within a set time, and may answer with the responses XXIV-34 lists.
+   - Delivery, acknowledgement and acceptance are kept apart.
+   - A portal preferences page, on the `notification_preferences` table, which only the console's preferences page
+     uses today.
+   - A `pushsubscriptionchange` handler in `public/sw.js`.
+   - Tests: the change-to-notice rule pure, and the acknowledgement on PGlite.
+3. **TASK2. Task reminders (XXIV-35).**
+   - On the hourly scheduled workflow, like the applicants' task reminders (`/api/hiring/task-reminders`).
+   - For tasks not acknowledged, starting, due, overdue, waiting for review or approval, or with more time asked.
+   - Each reminder goes once per task and kind, only within the person's working hours from the roster.
+   - Tests: the schedule rule pure.
+4. **MAIL1. The site's own mail, queued and watched (XXIV-36, 37 and 40, and PM-5's alert).**
+   - A send that still fails after its request goes into the job queue (`src/lib/job-queue.ts`), with a dedupe key per
+     message, and is retried with the queue's backoff.
+   - Failures are counted on the mail health page. Past a threshold, the owner is told.
+   - Each use of the mail server's secret is noted in the operations log, never its value, with a reminder to rotate it.
+   - A share of the account's daily limit is kept for copies and notices.
+
+### Forms and onboarding
+
+5. **FORM1. Onboarding on the forms platform (XXIV-8, 9, 11, 12 and 13, and XXV-2's questions).**
+   - An onboarding kind of form on the existing builder (AD-5), made from a template or an earlier onboarding form.
+   - A personal link for each joiner, tied to their account and expiring, sent as a portal notice and by mail.
+   - Answers are kept as they are typed, so a joiner can stop and come back.
+   - A submission opens an HR review of what is missing, inconsistent or possibly a duplicate. HR asks for corrections
+     field by field, and the rest of the answers are kept.
+   - Each verification becomes a journey item with its owner.
+   - Answers are written into the onboarding record through the writers that own it (`src/lib/hr-onboarding.ts`,
+     `src/lib/profile.ts`).
+   - Documents stay links, and finishing onboarding stays with `setOnboardingStatus()`.
+   - Behind a switch.
+   - Tests: the link rule and the review rule pure, the flow on PGlite, and the pages through the container render.
+6. **FORM2. Protected sections and versions (XXIV-9).**
+   - Sections that policy requires, which HR cannot remove.
+   - Versions by position and department. Each submission keeps the version it answered (XX-29).
+
+### Documents
+
+7. **DOC1. A document read in the browser (XXIV-1, 2, 7 and 41, with Recruitment D and XXI slice 9).**
+   - Today the tools pages load pdf.js and tesseract.js from public content networks. DOC1 has the site serve them
+     itself, and adds DOCX and XLSX readers.
+   - Reading happens on the person's device. What is sent goes into a document record: the text, a hash, the name, the
+     size, the version, and who gave it from which position.
+   - Formula cells are read as text, and links are listed, never followed. Nothing in a document is executed.
+   - The same reader serves Recruitment D's resume reading.
+   - Tests: each reader on fixtures made for the purpose, never real documents.
+8. **DOC2. Proposals from a document (XXIV-3 to 6, 41 and 46), after DOC1.**
+   - A suggested kind of document, which the person can change.
+   - Proposals for units, positions, people, responsibilities and tasks. Each gives its place in the text, whether it
+     was stated or inferred, a confidence, and what is missing.
+   - The document is read without a model first. A model is used only where owner decision 2 allows, through the
+     gateway.
+   - A preview to edit, merge, split, reorder and confirm.
+   - Each confirmed item is carried out one at a time, with an idempotency key, by the writer that owns it. Its outcome
+     is recorded against the document, and in the decision registry through XXII B3.
+   - The reader never fills in a deadline, pay, a person, a permission or a sum.
+9. **DOC3. An onboarding form from a document (XXIV-10), after FORM1 and DOC2.** A draft onboarding form made from
+   what a document asks for, opened in the builder for HR to correct and publish.
+10. **DOC4. Teams and positions from documents (XXIV-14 to 17 and 19), after XXI slices 18 and 19 and XXIII N4.**
+    - A proposed team, with its positions, responsibilities and reporting lines, from the builder or from a document.
+    - It is decided through the same proposal record as any other.
+    - Every person a document names is shown with the candidates for that name, and is never matched alone.
+11. **TASK3. Tasks from documents (XXIV-20 to 24), after DOC2.**
+    - The missing task fields, as additive columns: purpose, acceptance criteria, deliverable, start date,
+      dependencies, competency, resources, and the source document and place.
+    - An extracted task's time is a suggestion, which the assigner confirms.
+    - The preview shows the checks XXIV-23 lists. Only the authority check refuses.
+    - Calendar entries go through the calendar hub, reviewers are added as collaborators, and notices go through TASK1.
+
+### The workforce desk
+
+12. **DESK1. Attention baskets (XXIV-26, 27 and 28, and XXV-19).**
+    - On the HR desk and the organisation desk, one basket each for people with:
+      - no HR partner;
+      - no reporting lead;
+      - no team;
+      - no position;
+      - onboarding finished but no placement;
+      - no active task;
+      - a return from leave.
+    - Each basket is built from the records that answer it, paged on the server, and scoped as the directory is
+      (`resolveOrgViewerScope()`).
+    - Each row carries the action that resolves it, on the page that owns that action.
+    - Read-only.
+    - Tests: each basket's query on PGlite, and the scope.
+13. **DESK2. Asking for work (XXIV-28, and the task request XXI slice 22 names).**
+    - A person with working time and no active task asks for work from their portal.
+    - The request goes to their reporting lead. Without a lead, it goes to their HR partner and department head.
+    - It has a deadline and an escalation.
+    - It closes only with a task given or a recorded reason.
+    - Behind a switch.
+
+### Teams
+
+14. **TEAM1. The receiving leader's assessment and decision (XXV-5, 6, 9, 10, 13, 14 and 15), inside XXI slice 19.**
+    - The fifteen assessment methods are a choice on the acceptance record. Accepting on what is already known is one
+      of them.
+    - A quick conversation, now or at a time both are free, in a Meet room: 5, 10, 15 or 30 minutes, or a chosen
+      length.
+    - Compatibility is stated by the leader, factor by factor, with its evidence. It is never a score, and never read
+      from protected attributes.
+    - The twelve outcomes, each with a reason, and feedback the person sees where suitable.
+    - Conditional acceptance, with its conditions, reviewer and final date.
+    - A declined assignment goes back to the proposer and HR, and never touches employment.
+    - Waits on owner decision 5.
+15. **TEAM2. Assessments on the forms platform (XXV-7, 8 and 31), after XXIII D1.**
+    - An assessment kind of form, with evaluator fields, and scoring where suitable.
+    - Made from a template, from typed questions or from a document DOC1 read.
+    - Suggests questions only for what the evidence has not settled.
+16. **TEAM3. Team induction and the first responsibility (XXV-16 and 17).**
+    - A team's induction template on the journey engine, started by the acceptance.
+    - A first task proposed, with acceptance criteria and an evaluator.
+    - DESK1's "no active task" basket catches anyone accepted without one.
+
+### Profiles
+
+17. **PROF1. Interests, aspirations and understanding of the role (XXV-1, 2, 3 and 35).**
+    - Fields on the person's own profile, labelled as self-declared.
+    - Seen by their reporting line and HR, within the scope each already has.
+    - The questions about the role are asked in the onboarding form (FORM1), and again on a change of position.
+    - Facts from verified events are added with their date and evidence level.
+18. **PROF2. Discovery by verified skill (XXV-4).**
+    - Directory filters by verified skill level and by the PROF1 fields, within the same scope.
+    - Searching by meaning waits until owner decision 2 allows a model.
+
+### Working surfaces
+
+19. **UX1. A command palette in the portal (XXV-25 and 26).**
+    - The console's palette (`public/cmdk.js`), in the portal.
+    - It offers actions as well as pages, each only when the person may take it.
+    - It is loaded from `src/layouts/`, so owner decision 6 comes first.
+20. **UX2. Next actions, the HR inbox and communication from records (XXV-24, 27 to 30, 32 and 34, and XXIV-39).**
+    - One next-action rule for each kind of record.
+    - The HR action inbox, in list and detail, for the assigned HR partner.
+    - A shared drawer for short actions.
+    - A conversation started from a record is linked to it, and readable only by the people the record already allows.
+21. **UX3. No dead ends (XXV-22, 23, 41 and 45).**
+    - An inventory of every workspace page and its actions, checked by a test.
+    - An automated accessibility check in the gates.
+    - Each deficiency found is fixed in its own pull request.
+
+### Rows carried by other slices
+
+- XXIV-18, 19, 25, 29 and 30, and XXV-11, 18, 20 and 21: XXI slices 13 and 17 to 24.
+- XXIV-41 and XXV-38: XXII slice B3, once it records from every source.
+- XXIV-42 and XXV-39: XXII slice B15 and XXIII slice N5, with DESK1's baskets as their first panels.
+- XXIV-43 and XXV-36: XXIII slice N2, with the conditions of both sections among its detectors.
+- XXV-37: XXI slice 25 and XXIII slice A2, advisory only.
+- XXV-12: AD-4 and XXI owner decision 14.
+- XXIV-44 and XXV-43: XXI slice 28 and XXII slice B19.
+- XXIV-47 and XXV-44: XXI slice 29 and XXII slice B20, on the test database of XXIII owner decision 7.
+- XXV-40 to 42: kept by every slice.
+- XXIV-0, XXIV-48, XXV-0 and XXV-46: every slice updates the trackers, and nothing is claimed as done without a live
+  check.
+
+### The combined order from here
+
+XXIV-48 names ten priorities. This order takes them first, as far as their dependencies allow:
+
+1. MAIL2. It finishes the owner's request of 2026-12-31: mail and notices at the personal address.
+2. Recruitment C3, stored acknowledgements and pay sources. It was next before these directives arrived.
+3. FORM1: priority 1, the onboarding forms.
+4. DOC1, with Recruitment D's reading: priority 2, document processing.
+5. DESK1: priorities 4 and 5, people with no lead or no task.
+6. TASK1: priority 7, push for tasks.
+7. DESK2: priority 5.
+8. XXI slices 17 to 21, with TEAM1 inside slice 19: priority 3, the assignment desk.
+9. DOC2, TASK3, DOC3 and DOC4: priorities 2 and 6, teams and tasks from documents.
+10. TASK2 and MAIL1: priority 8, mail.
+11. XXII B3 and B15, and XXIII N2 and N5: priorities 9 and 10, traceability and founder oversight.
+12. PROF1, PROF2, TEAM2, TEAM3, and UX1 to UX3.
+
+The XXI, XXII and XXIII slices not named here keep their places, and are taken by dependency.
+
+## Directives XXIV and XXV: owner decisions needed
+
+1. **Documents: uploaded, or read in the browser.**
+   - XXIV asks for documents to be uploaded, with their original files and versions kept (XXIV-1, XXIV-2).
+   - The standing rule is that documents are links, and only a small photo is uploaded.
+   - This extends XXI's decision 5 from resumes and spreadsheets to every organisational document.
+   - Until it is answered, DOC1 reads a document in the person's browser and keeps what it read, never the file (AD-9).
+2. **Document text and outside models.**
+   - Whether the text of a document may be sent to an outside model provider, to read it (DOC2) or to search profiles
+     by meaning (PROF2), and which kinds of document never may.
+   - The gateway can use the platform's own model or an outside provider, and is off by default.
+   - One path already sends whole documents out. Questions made from a document for interviews send the PDF or image
+     itself to the outside provider, outside the gateway and its usage log (XXIV-46).
+   - Until it is answered, documents are read without a model.
+3. **Onboarding and the personal address.**
+   - PM-1 asks that onboarding cannot be finished until a personal mailbox is verified.
+   - Since #106, everyone with a mailbox is asked at sign-in and can say they have none. Nothing waits on the answer.
+   - The decision: whether finishing onboarding should wait for a confirmed address or a recorded "none".
+4. **The sending connection.**
+   - PM-2 and PM-4 ask for each person's personal account to be connected with permission to send only, keeping the
+     @edurankai.in sender.
+   - It is not built, because each way of building it breaks another rule of the same texts:
+     - Sending as the @edurankai.in address through a personal account needs a password for the company's mail server
+       entered into that account. XXIV-37 keeps that password on the server.
+     - Without that password, mail sent through the personal account leaves from the personal address. PM-4 forbids
+       that.
+     - The provider classes the send permission as sensitive. An application asking for it must be verified by the
+       provider before it can be offered beyond a small test group, with a published privacy policy and a review.
+     - Mail sent through a person's own account counts against that account's limits. PM-4 says those must not carry
+       organisational mail.
+   - XXIV-38 says that where delivery is all that is needed, the way is a verified address and no mailbox permission.
+     That is what is built (AD-10).
+   - Recommendation: leave it unbuilt, unless the owner still wants it after reading the points above.
+5. **Declining a proposed person.**
+   - Who may decline a person proposed to their team, and with what review.
+   - What happens to the person next. XXV-5 says employment is never affected.
+   - This extends XXI's decision 8.
+6. **The portal palette.** UX1 puts the command palette in the portal. The palette is loaded from `src/layouts/`, which
+   is not changed without the owner's approval.
+
+These directives also wait on decisions listed earlier:
+
+| Decision | Listed as | Waited on by |
+|---|---|---|
+| Recordings and transcripts | XXI decision 14, and AD-4 | XXV-12 |
+| The test database | XXIII decision 7 | XXIV-47 and XXV-44 |
+| Domains and subdomains | XXIII decision 10 | XXIV-25 |
+| Who approves a new position | XXIII decision 4 | XXIV-16 |
+| Whether the portal HR desk may work the applicant pool | XXI decision 7 | XXV-30 |
+| When the portal opens | XXI decision 3 | XXIV-13 |
