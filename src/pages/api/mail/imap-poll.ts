@@ -3,11 +3,13 @@
 //   1. Admin clicked "Check now" in the UI -> session cookie auth.
 //   2. Cron (Vercel cron / external scheduler) -> Authorization: Bearer <CRON_SECRET>
 //      env (or x-cron-secret header).
-// Returns { ok, fetched, delivered, detail|error }.
+// Returns { ok, fetched, delivered, detail|error, copies }: `copies` counts what the copies run after the poll did.
 import type { APIRoute } from 'astro';
 import { pollImapInbox } from '@/lib/mail-imap';
 import { can } from '@/lib/auth/permissions';
 import { diagnoseImapFailure, type MailConnectionDiagnostic } from '@/lib/mail-connection-diagnostics';
+import { runCopies, type CopyRun } from '@/lib/mail-copies';
+import { POLL_BUDGET_MS } from '@/lib/mail-copies-rule';
 
 function json(d: any, s = 200) {
   return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } });
@@ -66,17 +68,47 @@ async function safePollWithTimeout(limit: number) {
   }
 }
 
+// COPIES TO PERSONAL ADDRESSES, AFTER THE POLL (src/lib/mail-copies.ts). The mail this poll filed, and anything
+// else due, is sent on to the personal addresses people confirmed, when the owner's switch is on. It runs
+// whatever the poll's outcome, since mail between colleagues does not wait on the inbound poll, and it never
+// changes the status: the status is the poll's, and a scheduler reading it must see the poll. The scheduled
+// workflow waits 120 seconds for this whole answer, so the run gets what is left of COPIES_BY_MS after the
+// poll, at most POLL_BUDGET_MS, and none when too little is left; a run cut short leaves nothing half done.
+const COPIES_BY_MS = 90_000;
+const COPIES_MIN_MS = 3_000;
+
+async function copiesAfterPoll(startedAt: number): Promise<Pick<CopyRun, 'ran' | 'stopped' | 'sent' | 'skipped' | 'retrying' | 'failed' | 'deferred'>> {
+  const left = Math.min(POLL_BUDGET_MS, COPIES_BY_MS - (Date.now() - startedAt));
+  let run: CopyRun;
+  if (left < COPIES_MIN_MS) {
+    run = { ran: false, stopped: 'time', sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null };
+  } else {
+    try {
+      run = await runCopies({ budgetMs: left });
+    } catch (e: any) {
+      console.error('[api/mail/imap-poll] copies run failed:', e?.cause?.message || e?.message);
+      run = { ran: false, stopped: 'failed', sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null };
+    }
+  }
+  // Counts only: the engine logs its own reasons, and this answer reaches a scheduler.
+  return { ran: run.ran, stopped: run.stopped, sent: run.sent, skipped: run.skipped, retrying: run.retrying, failed: run.failed, deferred: run.deferred };
+}
+
+async function pollThenCopies() {
+  const startedAt = Date.now();
+  const result: any = await safePollWithTimeout(100);
+  const copies = await copiesAfterPoll(startedAt);
+  return json({ ...result, copies }, result.ok ? 200 : 503);
+}
+
 export const POST: APIRoute = async ({ request, locals }) => {
   // The CRON_SECRET arm is untouched: a shared secret is not a role and no capability replaces it.
   if (!mayManageMail((locals as any).user) && !cronAuthorized(request)) return json({ ok: false, error: 'unauthorized' }, 401);
-
-  const result = await safePollWithTimeout(100);
-  return json(result, result.ok ? 200 : 503);
+  return pollThenCopies();
 };
 
 // GET form so Vercel cron (which sends GET) also works.
 export const GET: APIRoute = async ({ request, locals }) => {
   if (!mayManageMail((locals as any).user) && !cronAuthorized(request)) return json({ ok: false, error: 'unauthorized' }, 401);
-  const result = await safePollWithTimeout(100);
-  return json(result, result.ok ? 200 : 503);
+  return pollThenCopies();
 };

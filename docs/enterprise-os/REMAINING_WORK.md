@@ -81,6 +81,15 @@ In the order it will be done. Each item names what proves it finished.
    request; both need Create module tables. Next the three lists in their own orders. Items 2 to 4 and 6
    above fall inside them and are taken where the plan puts them. Each slice's owner decisions are listed
    at the end of its part of the plan.
+8. **Mail in personal mailboxes (the owner, 2027-01-01), before items 2 to 4 and 7.** Copies of each person's
+   EduRankAI mail in their personal mailbox, to an address they confirm with a code, are built in this pull request
+   (`src/lib/mail-copies.ts`, `/portal/employee/mail/copies`, `/admin/mail/copies`), behind the switch
+   `mailPersonalCopies` (off). Next, one pull request each: how fast mail from outside reaches EduRankAI, which is
+   the owner's choice below; asking every person for a personal address at onboarding and at their next sign-in
+   (the requirement the owner's specification of 2027-01-01 sets), with a way to say they have none; the sending
+   connector the specification describes (a personal mailbox connected with permission to send only), which
+   directive XXIV section 38 says is not needed while delivery is all that is asked for; then directives XXIV and
+   XXV and the specification saved in this folder and traced. Proof for each: tests, and the live page.
 
 ## Waiting on the owner
 
@@ -187,6 +196,24 @@ In the order it will be done. Each item names what proves it finished.
   employee_task_duration_changes GROUP BY suggestion_method;` The undo is `db/task-estimates-rollback.sql`, which
   does nothing until its `confirm` line is changed; it removes the suggestion recorded with each setting and every
   reason given for leaving one, and keeps every time allowed and its record.
+- For copies of EduRankAI mail in personal mailboxes (the owner, 2027-01-01): pressing **Create module tables**
+  (the `mail-personal-copies` module), or pasting `db/mail-personal-copies.sql` into the Supabase SQL editor. It
+  creates three empty tables, `mail_personal_destinations`, `mail_personal_copies` and
+  `mail_personal_copy_settings`, and four indexes, then switches row security on for those three and takes every
+  privilege on them away from the `anon` and `authenticated` roles. No existing table changes. Then turning on
+  **Mail: copies to personal addresses** on `/admin/feature-flags`. Until both, nothing is copied, the mailboxes do
+  not offer the page, and `/admin/mail/copies` says which of the two is missing. To check it afterwards, counts
+  only: `SELECT status, COUNT(*) FROM mail_personal_copies GROUP BY status;` and `SELECT COUNT(*) FILTER (WHERE
+  enabled) AS copies_on, COUNT(*) AS people FROM mail_personal_destinations;` The undo is
+  `db/mail-personal-copies-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every
+  personal address given for copies and the record of every copy, and no message.
+- How fast mail from outside reaches EduRankAI, and so the personal mailboxes. Mail written in a mailbox here is
+  copied within seconds of being sent. Mail from outside is read from the company mailbox by the scheduled check, which the
+  repository's scheduled workflow asks for but which has run one to four hours apart, and when somebody opens
+  their mailbox (at most once every three minutes for everyone). Free: a free external scheduler calling
+  `/api/mail/imap-poll` with the `CRON_SECRET` every few minutes; or leaving it as it is. Paid: the hosting plan
+  with minute schedules (about 20 US dollars a month); or the mail provider forwarding each address to its
+  person directly, outside the site, which the site would then not see.
 - Whether the absence switch should also cover senior staff, leads and officers (left out: their engagements work
   core hours or have no attendance component).
 - Who answers for learning, recognition, security, compliance and executive requirements (XXIII owner decision
@@ -385,6 +412,32 @@ In the order it will be done. Each item names what proves it finished.
   if the provider issues fixed ones. Redeploy after setting them.
 
 ## Known limits, recorded and not yet fixed
+
+From copies to personal addresses (2027-01-01).
+
+- A copy goes when its run goes: after the scheduled check of the company mailbox, when a mailbox opens, and after
+  a message is sent from one. Mail from outside is copied only once it has reached the EduRankAI mailbox, which is
+  as late as the scheduled check (see "How fast mail from outside reaches EduRankAI" above). A message that reaches
+  a mailbox any other way (a scheduled message, or one the site sends itself) waits for the next run, as does
+  whatever a run had no time left for.
+- Copies share the company mail account's limit of about 500 messages a day with everything else the site sends.
+  The owner's daily number keeps them inside it (200 by default); one person receives at most 60 in a day, and
+  the rest wait for the next.
+- Attachments are not sent: a copy says there are some and links to the message. A message's sensitivity
+  marking is not read, because inbound mail keeps no headers; only the counselling address is treated as
+  confidential.
+- A reply from the personal mailbox goes from the personal address, and is not kept in EduRankAI. The page's
+  steps for sending as the EduRankAI address use the personal mail service's own outgoing server, which only works
+  while the company domain's mail policy does not ask receivers to reject such mail (it is set to report only).
+- An automatic reply from a personal mailbox that ignores the automatic-mail markings goes to the writer.
+- The first copies may land in a personal mailbox's spam folder; the page says to mark them as not spam.
+- Every send opens its own connection to the mail server, so a run of 40 is slower than it needs to be.
+- A run cut off between the mail server accepting a copy and the copy being marked sent sends it again, under
+  the same message id, after 10 minutes; most mailboxes show it once.
+- Anyone who may open a mailbox can ask for a run (`/api/mail/copies/flush`); it sends what is due for everyone,
+  one run at a time, and answers with counts only. There is no limit on how often it is asked, as for the other
+  mail endpoints.
+- Nobody is asked for a personal address yet: each person turns copies on for themselves.
 
 From the suggested time (2026-12-31).
 

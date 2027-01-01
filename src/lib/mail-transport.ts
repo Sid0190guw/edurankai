@@ -59,6 +59,19 @@ export interface SendExternalParams {
    * pass no headers produce byte-identical mail to before.
    */
   headers?: Record<string, string>;
+  /**
+   * WHO THE MESSAGE IS ACTUALLY DELIVERED TO, WHEN THAT IS NOT WHO THE HEADERS NAME. Added for copies of a
+   * person's mail to their personal address (src/lib/mail-copies.ts), and not optional for them.
+   *
+   * A copy names the person's EduRankAI address as To, so the personal mailbox shows where the mail was for,
+   * and its one real recipient is the personal address. Without this, nodemailer would deliver to every
+   * address in To/Cc/Bcc, the EduRankAI address included, and that address is delivered to the company
+   * mailbox the inbound poll reads: every copy would arrive back in EduRankAI. So when this is given it is
+   * the WHOLE list of recipients, the envelope sender is the company's sending address (nodemailer would
+   * otherwise send from the empty address a bounce uses), and an empty list sends nothing at all rather than
+   * falling back to the headers. Callers that do not pass it produce byte-identical mail to before.
+   */
+  envelopeTo?: string[];
 }
 
 export interface SendResult { ok: boolean; provider: 'smtp' | 'resend' | 'none'; id?: string; error?: string; }
@@ -175,6 +188,14 @@ export async function sendExternal(p: SendExternalParams): Promise<SendResult> {
     return { ok: false, provider: 'none', error: 'No SMTP transport configured (add your mail server in Mail Settings)' };
   }
 
+  // An envelope given with nobody in it sends nothing. Falling back to the headers would deliver to the
+  // address the headers name, which for a copy is the one address it must not reach. See `envelopeTo`.
+  const envelopeTo = p.envelopeTo === undefined ? null : p.envelopeTo.map((a) => String(a || '').trim()).filter(Boolean);
+  if (envelopeTo !== null && !envelopeTo.length) {
+    await logLine('failed', 'No envelope recipient was given; nothing was sent.');
+    return { ok: false, provider: 'none', error: 'No recipient was given, so nothing was sent.' };
+  }
+
   /**
  * The total time one SMTP send may take, including its retries.
  *
@@ -249,6 +270,9 @@ function sendBudgetMs(): number {
     })),
     // Undefined rather than {} when there are none, so an existing caller's message is unchanged.
     headers: p.headers && Object.keys(p.headers).length ? p.headers : undefined,
+    // Only when the caller names the recipients itself; see `envelopeTo`. The sender is the address the From
+    // line carries: the configured sending address, or the caller's own when none is configured.
+    envelope: envelopeTo ? { from: c.fromAddress || callerAddr || c.smtpUser, to: envelopeTo } : undefined,
   };
 
   // Retry transient failures (greylisting, timeouts, dropped connections).
