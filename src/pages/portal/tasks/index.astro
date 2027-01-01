@@ -94,6 +94,7 @@ import {
   getMyRunningTimer,
   readTaskWorkTotals,
   stopTaskTimer,
+  suggestTimeForAssignee,
   type TaskStatus,
   type TaskPriority,
   type BoardTask,
@@ -111,6 +112,14 @@ import {
   type TimeFormValues,
 } from '@/lib/task-duration-rule';
 import { WORK_FIELDS, workedWords, atWords } from '@/lib/task-work-time-rule';
+import {
+  ESTIMATE_FIELDS,
+  noSuggestionWords,
+  prefillWithSuggestion,
+  readOverrideReason,
+  wantsSuggestion,
+  type TimeSuggestion,
+} from '@/lib/task-estimate-rule';
 import WorkspaceNav from '@/components/workforce/WorkspaceNav.astro';
 import TimeAllowedFields from '@/components/workforce/TimeAllowedFields.astro';
 import FilterBar from '@/components/workforce/FilterBar.astro';
@@ -361,6 +370,17 @@ let assignTime: TimeFormValues = emptyTimeValues();
 // the time a required part of the form; anything else draws the form without it and says why, so a
 // database without the new columns never stops anybody handing out work.
 let timeReadiness: TaskTimeReadiness | null = null;
+// A SUGGESTED TIME FROM FINISHED WORK (the seventh pass of src/lib/employee-tasks.ts), for the person chosen in the
+// form. Worked out when the form is sent with "Suggest a time", or when an assignment is refused for a first time
+// allowed outside the suggested range; never on an ordinary load, because who the work is for is not known until
+// the form is sent. The reason for leaving the range is echoed back with everything else.
+let assignOverride = '';
+let assignSuggestion: TimeSuggestion | null = null;
+let assignSuggestionDept: string | null = null;
+let assignSuggestionNote = '';
+// Two sentences the handler says from more than one place. Declared before it: `const` is not hoisted.
+const cannotAssignWords = 'You cannot assign work to that person. You can assign to yourself, to anyone under you in the reporting line (at any level), and to a department you head.';
+const timeNotSetUpWords = 'Recording a time allowed is not switched on yet, so there is no time to suggest.';
 
 // ---------------------------------------------------------------------------------------------
 // THE WRITES. Four actions: assign a task, move a task, stop a running timer, or change a display
@@ -417,8 +437,36 @@ if (Astro.request.method === 'POST') {
       assignTime = timeFormValues((n) => String(fd.get(n) || ''));
       timeReadiness = await taskTimeReadiness();
       const timeChoice = timeReadiness === 'ready' ? readTimeChoice((n) => String(fd.get(n) || '')) : null;
+      assignOverride = readOverrideReason((n) => String(fd.get(n) || ''));
+      const suggestOnly = wantsSuggestion((n) => String(fd.get(n) || ''));
 
-      if (assignTitle.length < 3) {
+      if (suggestOnly) {
+        // SUGGEST A TIME: nothing is written. The form comes back with everything typed, the suggestion for the
+        // person chosen, and the time filled in with it where nothing was typed. The engine reads it under the
+        // same scope it assigns under, so somebody this person may not give work to yields no suggestion.
+        renderInstead = true;
+        if (timeReadiness !== 'ready') {
+          assignError = timeNotSetUpWords;
+        } else if (!assignWho) {
+          assignError = 'Choose who the task is for, then press Suggest a time.';
+        } else {
+          const sv = await suggestTimeForAssignee({
+            employeeId: assignWho,
+            assignedByUserId: viewerUserId,
+            actor: user,
+            scopeDepartmentId,
+          });
+          if (sv.reason === 'not-available') {
+            assignError = cannotAssignWords;
+          } else if (sv.suggestion) {
+            assignSuggestion = sv.suggestion;
+            assignSuggestionDept = sv.departmentName;
+            assignTime = prefillWithSuggestion(assignTime, sv.suggestion);
+          } else if (sv.reason !== 'ok') {
+            assignSuggestionNote = noSuggestionWords(sv.reason, sv.tasks, sv.departmentName);
+          }
+        }
+      } else if (assignTitle.length < 3) {
         // The engine refuses this too. It is checked here as well so the person is told before a
         // round trip, not instead of one.
         assignError = 'Give the task a title of at least three characters. It is the only thing the person picking this up will see first.';
@@ -449,7 +497,7 @@ if (Astro.request.method === 'POST') {
         } else if (!target.ok) {
           // One sentence whether the record does not exist, is closed, or is simply not theirs to
           // assign to. Probing ids must not be able to tell those apart.
-          assignError = 'You cannot assign work to that person. You can assign to yourself, to anyone under you in the reporting line (at any level), and to a department you head.';
+          assignError = cannotAssignWords;
           renderInstead = true;
           // A posted assignee outside the scope is worth a record. It is not proof of anything on
           // its own — a stale page reaches here honestly — but a change to who somebody can put
@@ -485,6 +533,9 @@ if (Astro.request.method === 'POST') {
             // Only when it can be recorded. The engine writes it and its first record in the same
             // statement as the task, or writes nothing.
             time: timeChoice && timeChoice.ok ? timeChoice.choice : null,
+            // Why the time is outside the range suggested from finished work. The engine stores it only when
+            // it is, and refuses a time outside the range without it.
+            overrideReason: assignOverride,
           });
 
           if (res.ok) {
@@ -505,6 +556,12 @@ if (Astro.request.method === 'POST') {
 
           assignError = res.error || 'Could not create that task.';
           renderInstead = true;
+          // Refused for a first time outside the suggested range: show the suggestion and the box for the
+          // reason, with everything typed still in place.
+          if (res.suggestion) {
+            assignSuggestion = res.suggestion;
+            assignSuggestionDept = res.departmentName || null;
+          }
         }
       }
     }
@@ -1177,7 +1234,12 @@ try {
               <TimeAllowedFields
                 idPrefix="asn-time"
                 values={assignTime}
-                hint="The working time you expect it to take. The due date is when it is wanted by; a task with three hours of work can be due in two days."
+                hint="The working time you expect it to take. The due date is when it is wanted by; a task with three hours of work can be due in two days. Suggest a time, below, works one out from finished work in that person's department."
+                suggestion={assignSuggestion}
+                suggestionDepartment={assignSuggestionDept}
+                suggestionNote={assignSuggestionNote || null}
+                askOverride={!!assignSuggestion}
+                overrideReason={assignOverride}
               />
             ) : (
               <p class="note" data-wf-tone="info">{timeNotice}</p>
@@ -1197,6 +1259,14 @@ try {
 
             <div class="asn__actions">
               <button class="asn__go wf-focusable" type="submit">Assign it</button>
+              {/* After Assign on purpose: Enter in a field sends the form with its first button, and that has
+                  to be the one that assigns. This one writes nothing; formnovalidate lets it be pressed before
+                  the title is written. */}
+              {timeReadiness === 'ready' && (
+                <button class="asn__suggest wf-focusable" type="submit" name={ESTIMATE_FIELDS.suggest} value="1" formnovalidate>
+                  Suggest a time
+                </button>
+              )}
               <p class="asn__hint">
                 It lands in Assigned on their board straight away, and you become its approver.
               </p>
@@ -1753,6 +1823,22 @@ try {
     cursor: pointer;
   }
   .asn__go:active { opacity: 0.8; }
+
+  /* Suggest a time: a second action that writes nothing, so it reads as secondary next to Assign. */
+  .asn__suggest {
+    flex: 0 0 auto;
+    min-height: var(--wf-touch);
+    padding: 0 var(--wf-s-4);
+    border: 1px solid var(--wf-line-strong);
+    border-radius: var(--wf-r-sm);
+    background: var(--wf-raised);
+    color: var(--wf-ink);
+    font-family: inherit;
+    font-size: var(--wf-t-body);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .asn__suggest:active { opacity: 0.8; }
 
   .asn__hint {
     flex: 1 1 180px;

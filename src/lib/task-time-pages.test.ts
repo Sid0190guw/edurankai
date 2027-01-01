@@ -79,7 +79,7 @@ describe('the task page: Set the time allowed', () => {
   it('reads the form with the one reader and lets the engine decide who may and when', () => {
     const action = at(f, "} else if (action === 'time') {");
     const reader = at(f, 'const read = readTimeChoice(get);');
-    const refused = at(f, 'if (!read.ok) {\n        msg = read.error;\n      } else {');
+    const refused = at(f, 'if (!read.ok) {\n        msg = read.error;\n        timeRender = true;\n      } else {');
     const write = at(f, 'const res = await setTaskTime(taskId, viewerUserId, read.choice, {\n          reason: get(TIME_FIELDS.reason),');
     expect(action).toBeLessThan(reader);
     expect(reader).toBeLessThan(refused);
@@ -94,7 +94,7 @@ describe('the task page: Set the time allowed', () => {
   it('offers the form only to someone the engine says may change it, and asks why once something is set', () => {
     at(f, "const mayChangeTime = timeState === 'ok' && !!timeView && timeView.mayChange;");
     const m = TASK.markup;
-    const gate = at(m, '{mayChangeTime && (\n                  <details class="time__edit">');
+    const gate = at(m, '{mayChangeTime && (\n                  <details class="time__edit" open={timeRender}>');
     const hidden = at(m, '<input type="hidden" name="action" value="time"/>');
     const fields = at(m, 'askChangeReason={timeAlreadySet}');
     expect(gate).toBeLessThan(hidden);
@@ -116,8 +116,8 @@ describe('a project page: Put work on somebody\'s list', () => {
 
   it('asks at the write, refuses in the reader\'s words, and hands the engine only an accepted time', () => {
     const ask = at(f, "const timeReady = (await taskTimeReadiness()) === 'ready';");
-    const choose = at(f, "const timeChoice = timeReady ? readTimeChoice((n) => String(fd.get(n) || '')) : null;");
-    const refuse = at(f, 'if (timeChoice && !timeChoice.ok) {\n      ok = false;\n      flash = timeChoice.error;\n    } else {');
+    const choose = at(f, 'const timeChoice = timeReady ? readTimeChoice(get) : null;');
+    const refuse = at(f, '} else if (timeChoice && !timeChoice.ok) {\n      assignRender = true;\n      assignError = timeChoice.error;\n    } else {');
     const create = at(f, 'const r = await createProjectTask({');
     const time = at(f, 'time: timeChoice && timeChoice.ok ? timeChoice.choice : null,');
     expect(ask).toBeLessThan(choose);

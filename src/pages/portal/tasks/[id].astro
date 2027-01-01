@@ -61,6 +61,7 @@ import {
   mayRemoveOtherCollaborators,
   getTaskTimeView,
   setTaskTime,
+  suggestTimeForTask,
   getTaskTimeRequests,
   askForMoreTime,
   decideTimeRequest,
@@ -86,10 +87,19 @@ import {
   readTimeChoice,
   formatTimeAllowed,
   timeValuesFrom,
+  timeFormValues,
   emptyTimeValues,
   TIME_FIELDS,
   TIME_REASON_MAX,
+  type TimeFormValues,
 } from '@/lib/task-duration-rule';
+import {
+  noSuggestionWords,
+  prefillWithSuggestion,
+  readOverrideReason,
+  recordedSuggestionWords,
+  type TimeSuggestion,
+} from '@/lib/task-estimate-rule';
 import {
   readTimeAskForm,
   askWords,
@@ -179,6 +189,17 @@ const detailUrl = (over: any = {}): string => {
 
 /** Where every form on this page posts. Declared before the handler and before the JSX. */
 const selfUrl = basePath;
+
+// "SET THE TIME ALLOWED", AS TYPED. A refused setting renders the page again instead of redirecting, with what
+// was typed still in the form and the refusal beside it: a first time allowed outside the range suggested from
+// finished work (the seventh pass of src/lib/employee-tasks.ts) is refused until it says why, and a redirect would
+// throw the reason box and everything in it away. The form posts to the block's own anchor, so the page comes
+// back there; the redirect after a setting says #top, so the message at the top is what shows.
+let timeRender = false;
+let timeError = '';
+let timeEcho: TimeFormValues | null = null;
+let timeOverrideEcho = '';
+let timeRefusedSuggestion: TimeSuggestion | null = null;
 
 // ---------------------------------------------------------------------------------------------
 // THE WRITES. Fifteen actions, every one of them a plain form POST, every one of them re-authorised by
@@ -297,11 +318,16 @@ if (Astro.request.method === 'POST') {
       // why, and writes the change and its record in one statement.
       const get = (n: string) => String(fd.get(n) || '');
       const read = readTimeChoice(get);
+      timeEcho = timeFormValues(get);
+      timeOverrideEcho = readOverrideReason(get);
       if (!read.ok) {
         msg = read.error;
+        timeRender = true;
       } else {
         const res = await setTaskTime(taskId, viewerUserId, read.choice, {
           reason: get(TIME_FIELDS.reason),
+          // Why a first time allowed is outside the suggested range. The engine stores it only when it is.
+          overrideReason: timeOverrideEcho,
           ipAddress: ip,
         });
         if (res.ok) {
@@ -313,8 +339,12 @@ if (Astro.request.method === 'POST') {
               : 'Recorded as no set time.');
         } else {
           msg = res.error || 'Could not save the time allowed.';
+          timeRender = true;
+          // Refused for a first time outside the suggested range: the suggestion it was judged against.
+          if (res.suggestion) timeRefusedSuggestion = res.suggestion;
         }
       }
+      if (timeRender) timeError = msg;
     } else if (action === 'time_ask') {
       // ASKING FOR MORE TIME. readTimeAskForm() reads the form; the engine judges it against what the task
       // carries now, checks who may ask, and writes it under the same guards.
@@ -427,9 +457,11 @@ if (Astro.request.method === 'POST') {
     // failed. A swallowed exception in a write path hid two of this project's outages for hours.
     console.error('[portal/tasks/id] post', e?.cause?.message || e?.message);
     msg = 'Something went wrong saving that. Nothing was changed. Try again in a moment.';
+    timeRender = false;
   }
 
-  return Astro.redirect(detailUrl({ msg, bad: bad ? 1 : 0 }));
+  // A refused time setting renders the page below with the form as typed; everything else redirects.
+  if (!timeRender) return Astro.redirect(detailUrl({ msg, bad: bad ? 1 : 0 }) + (timeEcho ? '#top' : ''));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -654,13 +686,40 @@ const timeSetLine = timeNow && timeAlreadySet && timeNow.setAt
   : '';
 const mayChangeTime = timeState === 'ok' && !!timeView && timeView.mayChange;
 const timeLocked = timeState === 'ok' && timeView ? timeView.lockedReason : null;
-const timeFormStart = timeNow
+
+// A SUGGESTED TIME FROM FINISHED WORK (the seventh pass of src/lib/employee-tasks.ts), read only for the people who
+// may set the time: from the finished work of the assignee's department that this viewer can see. After a refusal,
+// the suggestion the setting was judged against. The form starts with it when nothing is set yet, and then asks
+// why a time outside its range is right.
+const timeSuggestionView = mayChangeTime && !timeRefusedSuggestion ? await suggestTimeForTask(taskId, viewerUserId) : null;
+const timeSuggestion: TimeSuggestion | null = timeRefusedSuggestion || (timeSuggestionView ? timeSuggestionView.suggestion : null);
+const timeSuggestionDept = detail && detail.department ? (detail.department.name || null) : null;
+// Why there is none, said only for the reasons a person setting the time can use. 'not-visible' and 'no-viewer'
+// cannot happen to somebody this page is already showing the task to, and 'ok' always carries a suggestion.
+const noteReason = timeSuggestionView && !timeSuggestion ? timeSuggestionView.reason : 'ok';
+const timeSuggestionNote = noteReason === 'too-few' || noteReason === 'no-department' || noteReason === 'not-set-up' || noteReason === 'lookup-failed'
+  ? noSuggestionWords(noteReason, timeSuggestionView ? timeSuggestionView.tasks : null, timeSuggestionDept)
+  : '';
+const timeFormStart = timeEcho || (timeNow
   ? timeValuesFrom({ us: timeNow.allocatedUs, exception: timeNow.exception })
-  : emptyTimeValues();
+  : emptyTimeValues());
+const timeFormShown = !timeEcho && !timeAlreadySet ? prefillWithSuggestion(timeFormStart, timeSuggestion) : timeFormStart;
+const timeAskOverride = !timeAlreadySet && !!timeSuggestion;
+
+// What the current setting was made with: the newest record is the current setting, because every setting writes
+// one in the same statement. Its suggestion and the reason for leaving it are shown to everybody who can see the
+// task, the person doing the work included.
+const suggestedLine = (c: { suggestedUs: number | null; suggestedLowUs: number | null; suggestedHighUs: number | null; suggestionTasks: number | null }): string =>
+  recordedSuggestionWords({ suggestedUs: c.suggestedUs, lowUs: c.suggestedLowUs, highUs: c.suggestedHighUs, tasks: c.suggestionTasks });
+const timeLatest = timeState === 'ok' && timeView && timeAlreadySet && timeView.changes.length > 0 ? timeView.changes[0] : null;
+const timeSuggestedLine = timeLatest ? suggestedLine(timeLatest) : '';
+const timeOverrideLine = timeLatest && timeLatest.overrideReason ? timeLatest.overrideReason : '';
 const timeChanges = (timeState === 'ok' && timeView ? timeView.changes : []).map((c) => ({
   what: c.allocatedUs ? formatTimeAllowed(c.allocatedUs) : 'No set time',
   because: c.allocatedUs ? '' : (c.exception || ''),
   why: c.changeReason || '',
+  suggested: suggestedLine(c),
+  override: c.overrideReason || '',
   who: whoSetTime(c.setByName, c.setBySelf),
   when: shortInstant(c.setAt, todayIso) || c.setAt.slice(0, 10),
 }));
@@ -1022,6 +1081,14 @@ const pageTitle = task
           <section class="block" id="time">
             <h2 class="block__h">Time allowed</h2>
 
+            {/* A refused setting, when the page was rendered again instead of redirecting. Outside the states
+                below, so it shows whatever the block can read now. */}
+            {timeError && (
+              <p class="note note--warn" role="alert">
+                <span class="wf-sr-only">Not done. </span><span class="note__text">{timeError}</span>
+              </p>
+            )}
+
             {timeState === 'failed' && (
               <p class="quiet">
                 The time allowed could not be read just now. Nothing has been lost. Try again in a moment.
@@ -1049,6 +1116,10 @@ const pageTitle = task
                   </p>
                 )}
                 {timeSetLine && <p class="quiet">{timeSetLine}</p>}
+                {timeSuggestedLine && <p class="quiet">{timeSuggestedLine}</p>}
+                {timeOverrideLine && (
+                  <p class="time__because"><span class="time__label">Why not the suggested time</span> {timeOverrideLine}</p>
+                )}
                 <p class="quiet">
                   This is the working time the task is expected to take. The due date is separate: it is
                   the day the work is wanted by.
@@ -1056,18 +1127,23 @@ const pageTitle = task
                 {timeLocked && <p class="quiet">{timeLocked}</p>}
 
                 {mayChangeTime && (
-                  <details class="time__edit">
+                  <details class="time__edit" open={timeRender}>
                     <summary class="btn wf-focusable">
                       {timeAlreadySet ? 'Change the time allowed' : 'Set the time allowed'}
                     </summary>
-                    <form method="POST" action={selfUrl} class="form">
+                    <form method="POST" action={selfUrl + '#time'} class="form">
                       <input type="hidden" name="action" value="time"/>
                       <input type="hidden" name="task_id" value={task.id}/>
                       <TimeAllowedFields
                         idPrefix="time"
-                        values={timeFormStart}
+                        values={timeFormShown}
                         legend={timeAlreadySet ? 'New time allowed' : 'Time allowed'}
                         askChangeReason={timeAlreadySet}
+                        suggestion={timeSuggestion}
+                        suggestionDepartment={timeSuggestionDept}
+                        suggestionNote={timeSuggestionNote || null}
+                        askOverride={timeAskOverride}
+                        overrideReason={timeOverrideEcho}
                       />
                       <button class="btn btn--primary wf-focusable" type="submit">Save the time allowed</button>
                     </form>
@@ -1085,6 +1161,8 @@ const pageTitle = task
                           <span class="time__what">{c.what}</span>
                           {c.because && <span class="time__note">{'Because: ' + c.because}</span>}
                           {c.why && <span class="time__note">{'Why it changed: ' + c.why}</span>}
+                          {c.suggested && <span class="time__note">{c.suggested}</span>}
+                          {c.override && <span class="time__note">{'Why not the suggested time: ' + c.override}</span>}
                           <span class="time__who">{c.who + ', ' + c.when}</span>
                         </li>
                       ))}

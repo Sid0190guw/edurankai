@@ -350,6 +350,12 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // recording time worked is not switched on yet. Also db/task-work-time.sql for a hand run, and
   // db/task-work-time-rollback.sql.
   { name: 'task-work-time', run: async () => (await import('@/lib/task-work-time-schema')).ensureTaskWorkTimeSchema() },
+  // A SUGGESTED TIME FROM FINISHED WORK (the owner, 2026-12-30; directive I.11.1, I.11.2 and III.5.3): seven
+  // columns on employee_task_duration_changes, the suggestion each setting was made with and the reason for a
+  // first time allowed outside it. After task-durations on purpose, because it alters that record, and after
+  // task-work-time, whose entries a suggestion is worked out from. Until it runs the time allowed is set as
+  // before, with no suggestion. Also db/task-estimates.sql for a hand run, and db/task-estimates-rollback.sql.
+  { name: 'task-estimates', run: async () => (await import('@/lib/task-estimate-schema')).ensureTaskEstimateSchema() },
   { name: 'expenses', run: async () => (await import('@/lib/expenses')).ensureExpenseSchema() },
   { name: 'fee-waiver', run: async () => (await import('@/lib/fee-waiver')).ensureFeeWaiverSchema() },
   { name: 'fee-waiver-coupons', run: async () => (await import('@/lib/fee-waiver-coupons')).ensureCouponSchema() },

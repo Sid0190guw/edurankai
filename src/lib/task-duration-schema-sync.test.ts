@@ -87,8 +87,13 @@ describe('time allowed schema', () => {
     expect(create).toContain('set_by_user_id UUID NOT NULL');
     const engine = read(resolve(here, 'employee-tasks.ts'));
     // Every writer names the record's columns in this order: the creators' WITH, setTaskTime(), and the
-    // approval of a request for more time (decideTimeRequest()).
-    expect(engine.split('INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at)').length - 1).toBe(3);
+    // approval of a request for more time (decideTimeRequest()). The first two add the suggestion's columns after
+    // them when there is one (the seventh pass; src/lib/task-estimate-schema-sync.test.ts holds those), and add
+    // nothing when there is none.
+    const head = 'INSERT INTO employee_task_duration_changes (task_id, allocated_us, exception_reason, change_reason, set_by_user_id, set_at';
+    expect(engine.split(head).length - 1).toBe(3);
+    expect(engine.split(head + ')').length - 1).toBe(1);
+    expect(engine.split(head + '${estimateColumnsSql(estimate)})').length - 1).toBe(2);
     expect(engine.split('INSERT INTO employee_task_duration_changes').length - 1).toBe(3);
     expect(engine).toContain('INSERT INTO employee_tasks (${columns}, allocated_us, duration_exception, duration_set_by_user_id, duration_set_at)');
     // The readiness check names every column it will later depend on.
