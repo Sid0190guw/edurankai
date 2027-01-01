@@ -42,8 +42,9 @@ vi.mock('@/lib/audit', () => ({ logAudit: async (a: any) => { h.audits.push(a); 
 vi.mock('@/lib/public-origin', () => ({ publicUrl: (p: string) => 'https://www.edurankai.in' + p }));
 
 import {
-  confirmCopyCode, copiesSwitchState, forgetCopyAddress, mailboxAddressOf, readCopyLog, readCopyOverview, readMyCopies,
-  runCopies, saveCopySettings, sendDueCopies, setCopyMode, startCopyCode, turnCopiesOff, turnCopiesOn,
+  askSwitchState, confirmCopyCode, copiesSwitchState, declareNoPersonalAddress, forgetCopyAddress, mailboxAddressOf,
+  readCopyLog, readCopyOverview, readMyCopies, runCopies, saveCopySettings, sendDueCopies, setCopyMode, startCopyCode,
+  suggestedCopyAddress, turnCopiesOff, turnCopiesOn,
 } from './mail-copies';
 import { codeHash, COPY_LEASE_MINUTES, CODE_TTL_MINUTES, maskAddress, PER_PERSON_DAILY_CAP } from './mail-copies-rule';
 
@@ -727,6 +728,136 @@ describe('the owner\'s settings and log', () => {
     q = h.sent[0];
     expect(q.sql).toContain('WHERE TRUE');
     expect(q.params.join(' ')).not.toContain('DROP');
+  });
+});
+
+describe('saying there is no personal address', () => {
+  const NONE = /^INSERT INTO mail_personal_destinations AS d \(user_id, none_declared_at, updated_at\)/;
+
+  it('is recorded in one statement that also cancels a code waiting, and only while no address is on record', async () => {
+    h.answer = (q) => (NONE.test(q.sql) ? [{ user_id: ME }] : []);
+    expect(await declareNoPersonalAddress(ME)).toEqual({
+      ok: true,
+      note: 'Noted: you have no personal email address, so you will not be asked for one when you sign in. If you have one later, give it here.',
+    });
+    expect(h.sent).toHaveLength(1);
+    const q = h.sent[0];
+    expect(q.sql).toContain('VALUES ($1::uuid, NOW(), NOW()) ON CONFLICT (user_id) DO UPDATE SET none_declared_at = NOW(), pending_address = NULL, code_hash = NULL, code_salt = NULL, code_expires_at = NULL, code_tries = 0, updated_at = NOW() WHERE d.address IS NULL RETURNING d.user_id');
+    expect(q.params).toEqual([ME]);
+    expect(h.audits).toEqual([{ userId: ME, action: 'mail.copies.none_declared', entity: 'mail_personal_destination', entityId: ME, diff: {} }]);
+  });
+
+  it('with an address on record it changes nothing and says why; unset-up and failed writes say so', async () => {
+    h.answer = () => [];
+    expect(await declareNoPersonalAddress(ME)).toEqual({ ok: false, problem: 'Nothing was changed: an address is on record here. Forget it first if you have no personal email address.' });
+    h.answer = () => { throw Object.assign(new Error('insert failed'), { cause: { code: '42703', message: 'column "none_declared_at" does not exist' } }); };
+    expect(await declareNoPersonalAddress(ME)).toEqual({ ok: false, problem: 'Copies to a personal address are not set up on this site yet, so nothing was changed.' });
+    h.answer = () => { throw down(); };
+    expect(await declareNoPersonalAddress(ME)).toEqual({ ok: false, problem: 'That could not be saved just now, so nothing was changed. Try again in a moment.' });
+    expect(h.audits).toEqual([]);
+  });
+
+  it('confirming an address ends it, in its own statement after the confirmation, which a missing column does not undo', async () => {
+    const waiting = { pending_address: 'me@example.net', code_hash: codeHash('123456', 'salt', ME, 'me@example.net'), code_salt: 'salt', code_tries: 1, live: true };
+    const CLEAR = /^UPDATE mail_personal_destinations SET none_declared_at = NULL WHERE user_id = \$1::uuid AND none_declared_at IS NOT NULL$/;
+    for (const clearing of ['works', 'no-column', 'fails']) {
+      h.sent.length = 0;
+      h.audits.length = 0;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      h.answer = (q) => {
+        if (/SET code_tries = d.code_tries \+ 1/.test(q.sql)) return [waiting];
+        if (/SET address = d.pending_address/.test(q.sql)) return [{ address: 'me@example.net' }];
+        if (CLEAR.test(q.sql)) {
+          if (clearing === 'no-column') throw Object.assign(new Error('update failed'), { cause: { code: '42703', message: 'column "none_declared_at" does not exist' } });
+          if (clearing === 'fails') throw down();
+        }
+        return [];
+      };
+      const r = await confirmCopyCode({ userId: ME, code: '123456' });
+      expect(r.ok, clearing).toBe(true);
+      const at = h.sent.findIndex((q) => CLEAR.test(q.sql));
+      expect(at, clearing).toBeGreaterThan(h.sent.findIndex((q) => /SET address = d.pending_address/.test(q.sql)));
+      expect(h.sent[at].params, clearing).toEqual([ME]);
+      expect(h.audits.map((a) => a.action), clearing).toEqual(['mail.copies.confirmed']);
+      // Logged when it failed for a reason other than the column not being there yet.
+      expect(logged.mock.calls.some((c) => String(c[0]).includes('confirmCopyCode none')), clearing).toBe(clearing === 'fails');
+      logged.mockRestore();
+    }
+  });
+
+  it('the person\'s page reads when it was said, and before the column exists reads the row as before', async () => {
+    h.answer = (q) => (/^SELECT d.address, d.verified_at/.test(q.sql) ? [{ address: null, verified_at: null, mode: 'full', enabled: false, none_declared_at: '2027-01-01T04:30:00Z' }] : []);
+    let r = await readMyCopies(ME);
+    expect(r.readiness).toBe('ready');
+    expect(r.destination?.noneDeclaredAt).toBe('2027-01-01T04:30:00.000Z');
+    expect(h.sent[0].sql).toContain('d.closed_at, d.closed_reason, d.none_declared_at FROM mail_personal_destinations d');
+
+    h.sent.length = 0;
+    h.answer = (q) => {
+      if (/d\.none_declared_at/.test(q.sql)) throw Object.assign(new Error('select failed'), { cause: { code: '42703', message: 'column d.none_declared_at does not exist' } });
+      if (/^SELECT d.address, d.verified_at/.test(q.sql)) return [{ address: 'me@example.net', verified_at: '2027-01-01T04:30:00Z', mode: 'full', enabled: true }];
+      return [];
+    };
+    r = await readMyCopies(ME);
+    expect(r.readiness).toBe('ready');
+    expect(r.destination?.address).toBe('me@example.net');
+    expect(r.destination?.noneDeclaredAt).toBeNull();
+    expect(h.sent.map((q) => /none_declared_at/.test(q.sql))).toEqual([true, false, false]);
+    for (const q of h.sent) expect(q.params[0]).toBe(ME);
+
+    // Any other failure is not retried: it is unknown, as before.
+    h.sent.length = 0;
+    h.answer = () => { throw down(); };
+    expect((await readMyCopies(ME)).readiness).toBe('unknown');
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('the owner\'s page counts who said so, never who, and says when the column is not there yet', async () => {
+    const COUNT = /^SELECT COUNT\(\*\)::int AS n FROM mail_personal_destinations d WHERE d.none_declared_at IS NOT NULL AND d.address IS NULL AND d.pending_address IS NULL$/;
+    h.answer = (q) => (COUNT.test(q.sql) ? [{ n: 3 }] : []);
+    let o = await readCopyOverview();
+    expect(o.people.none).toBe(3);
+    expect(o.askReadiness).toBe('ready');
+    expect(has(COUNT)).toHaveLength(1);
+
+    h.answer = (q) => { if (COUNT.test(q.sql)) throw Object.assign(new Error('x'), { cause: { code: '42703', message: 'column d.none_declared_at does not exist' } }); return []; };
+    o = await readCopyOverview();
+    expect(o.readiness).toBe('ready');
+    expect(o.people.none).toBeNull();
+    expect(o.askReadiness).toBe('not-set-up');
+
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.answer = (q) => { if (COUNT.test(q.sql)) throw down(); return []; };
+    o = await readCopyOverview();
+    expect(o.readiness).toBe('ready');
+    expect(o.people.none).toBeNull();
+    expect(o.askReadiness).toBe('unknown');
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+
+    // Before the tables exist, neither works.
+    h.answer = () => { throw notSetUp(); };
+    o = await readCopyOverview();
+    expect(o.readiness).toBe('not-set-up');
+    expect(o.askReadiness).toBe('not-set-up');
+  });
+
+  it('the asking switch is read by its name in the catalogue', async () => {
+    h.switchState = null;
+    expect(await askSwitchState()).toBeNull();
+    expect(h.switchKeys).toEqual(['mailPersonalAddressAsk']);
+  });
+});
+
+describe('the address offered in the form', () => {
+  it('is the sign-in address when it could take copies, and nothing when it is a company or confidential one', () => {
+    expect(suggestedCopyAddress(' Asha.Home@Example.NET ')).toBe('asha.home@example.net');
+    expect(suggestedCopyAddress('asha@edurankai.in')).toBe('');
+    expect(suggestedCopyAddress('asha@mail.edurankai.in')).toBe('');
+    expect(suggestedCopyAddress('counsel@edurankai.in')).toBe('');
+    expect(suggestedCopyAddress('not an address')).toBe('');
+    expect(suggestedCopyAddress(null)).toBe('');
+    expect(suggestedCopyAddress(undefined)).toBe('');
   });
 });
 

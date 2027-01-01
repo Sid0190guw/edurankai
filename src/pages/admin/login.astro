@@ -31,6 +31,7 @@ import {
 // in the pool. withDbTimeout, never a retry, for anything that WRITES: a challenge, a session, a
 // rate-limit counter. See src/lib/db-timeout.ts for the measurement behind both.
 import { withDbRetry, withDbTimeout } from '@/lib/db-timeout';
+import { signInDestination } from '@/lib/mail-address-ask';
 
 // Every `const` this handler touches is declared BEFORE the handler — `const`
 // is not hoisted, and that has taken pages down here before.
@@ -190,7 +191,11 @@ if (Astro.request.method === 'POST') {
           // No second step on this account: one method signs you in, unchanged.
           await startSession(u.id, Astro.request, Astro.clientAddress, Astro.cookies);
           clearPendingCookies(Astro.cookies);
-          return Astro.redirect('/admin');
+          // The console, or first the copies page asking for a personal address (src/lib/mail-address-ask.ts),
+          // which is bounded and never throws. Said in the log when it asks, so a sign-in that lands there is traceable.
+          const landAt = await signInDestination(u.id, '/admin');
+          if (landAt !== '/admin') console.info('[admin/login password] signed in; asked for a personal address first');
+          return Astro.redirect(landAt);
         }
       } catch (e: any) {
         // Never swallow this. A bare catch here once hid a total sign-in outage.
@@ -232,7 +237,10 @@ if (Astro.request.method === 'POST') {
         await startSession(result.userId, Astro.request, Astro.clientAddress, Astro.cookies);
         await withDbTimeout(db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, result.userId)), 'adminLogin.lastLogin', 2000).catch(() => {});
         clearPendingCookies(Astro.cookies);
-        return Astro.redirect('/admin');
+        // As after a password alone: the console, or first the copies page asking for a personal address.
+        const landAt = await signInDestination(result.userId, '/admin');
+        if (landAt !== '/admin') console.info('[admin/login second_factor] signed in; asked for a personal address first');
+        return Astro.redirect(landAt);
       }
     } catch (e: any) {
       console.error('[admin/login second_factor]', e?.cause?.message || e?.message, e?.stack);

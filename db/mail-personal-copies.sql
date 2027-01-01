@@ -7,8 +7,10 @@
 -- per message copied or decided not to be, for one person (where it went, how many tries, when it was sent and
 -- the mail server's answer with every address taken out), unique per person and message; and
 -- mail_personal_copy_settings, one row with the owner's daily number, whether mail from outside goes as a
--- notice, and the lease that lets one run send at a time. Then it turns row security on for the three where it
--- is off and takes every privilege on them from the anon and authenticated roles, which the site does not use.
+-- notice, and the lease that lets one run send at a time. It adds none_declared_at to the first, where a
+-- person's saying they have no personal address is kept, if an earlier run of this file made the table without
+-- it. Then it turns row security on for the three where it is off and takes every privilege on them from the
+-- anon and authenticated roles, which the site does not use.
 --
 -- WHAT IT DOES NOT DO. It stores no message subject or body, changes no other table and writes no row. Nothing
 -- is sent because it has run: the switch "Mail: copies to personal addresses" on /admin/feature-flags is off
@@ -42,8 +44,10 @@ CREATE TABLE IF NOT EXISTS mail_personal_destinations (
   closed_at         TIMESTAMPTZ,
   closed_reason     TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  none_declared_at  TIMESTAMPTZ
 );
+ALTER TABLE mail_personal_destinations ADD COLUMN IF NOT EXISTS none_declared_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS mail_personal_copies (
   id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

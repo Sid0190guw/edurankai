@@ -32,7 +32,7 @@ describe('the person\'s page, /portal/employee/mail/copies', () => {
 
   it('acts only on the signed-in person\'s own record', () => {
     const act = fm.slice(fm.indexOf('async function act('), fm.indexOf('let problem'));
-    for (const call of ['startCopyCode({ userId: user!.id', 'confirmCopyCode({ userId: user!.id', 'setCopyMode(user!.id', 'turnCopiesOn(user!.id)', 'turnCopiesOff(user!.id)', 'cancelCopyCode(user!.id)', 'forgetCopyAddress(user!.id)']) {
+    for (const call of ['startCopyCode({ userId: user!.id', 'confirmCopyCode({ userId: user!.id', 'setCopyMode(user!.id', 'turnCopiesOn(user!.id)', 'turnCopiesOff(user!.id)', 'cancelCopyCode(user!.id)', 'forgetCopyAddress(user!.id)', 'declareNoPersonalAddress(user!.id)']) {
       expect(act, call).toContain(call);
     }
     expect(act).not.toMatch(/fd\.get\(['"](user|user_id|userId|id)['"]\)/);
@@ -40,12 +40,13 @@ describe('the person\'s page, /portal/employee/mail/copies', () => {
 
   it('with the switch off or unreadable, nothing can start copies; stopping them always works', () => {
     expect(fm).toContain("const STARTS_COPIES = ['start', 'resend', 'confirm', 'on'];");
-    expect(fm).toContain("const ACTIONS = ['start', 'resend', 'confirm', 'cancel', 'mode', 'on', 'off', 'forget'];");
+    // Saying there is no personal address starts nothing, so it is not among them.
+    expect(fm).toContain("const ACTIONS = ['start', 'resend', 'confirm', 'cancel', 'mode', 'on', 'off', 'forget', 'none'];");
     const act = fm.slice(fm.indexOf('async function act('), fm.indexOf('let problem'));
     const guard = act.indexOf('if (STARTS_COPIES.indexOf(action) >= 0 && switchOn !== true) {');
     expect(guard).toBeGreaterThan(0);
     expect(guard).toBeGreaterThan(act.indexOf('if (ACTIONS.indexOf(action) < 0)'));
-    for (const call of ['startCopyCode(', 'confirmCopyCode(', 'setCopyMode(', 'turnCopiesOn(', 'turnCopiesOff(', 'cancelCopyCode(', 'forgetCopyAddress(']) {
+    for (const call of ['startCopyCode(', 'confirmCopyCode(', 'setCopyMode(', 'turnCopiesOn(', 'turnCopiesOff(', 'cancelCopyCode(', 'forgetCopyAddress(', 'declareNoPersonalAddress(']) {
       expect(act.indexOf(call), call).toBeGreaterThan(guard);
     }
     // The buttons say the same as the server: each that starts copies is disabled while the switch is not on.
@@ -62,12 +63,53 @@ describe('the person\'s page, /portal/employee/mail/copies', () => {
       expect(f).not.toContain('action=');
     }
     const actions = [...page.matchAll(/<input type="hidden" name="action" value="([a-z]+)" \/>/g)].map((m) => m[1]).sort();
-    expect(actions).toEqual(['cancel', 'confirm', 'forget', 'mode', 'off', 'on', 'resend', 'start']);
-    expect(fm).toContain("  if (out.ok) doneAt = HERE + '?done=' + encodeURIComponent(action);\n  else problem = out.problem;\n}\nif (doneAt) return Astro.redirect(doneAt, 303);\n");
+    expect(actions).toEqual(['cancel', 'confirm', 'forget', 'mode', 'none', 'off', 'on', 'resend', 'start']);
+    expect(fm).toContain("  if (out.ok) doneAt = asking ? askPageAfter(action, askNext) : HERE + '?done=' + encodeURIComponent(action);\n  else problem = out.problem;\n}\nif (doneAt) return Astro.redirect(doneAt, 303);\n");
     // Declared before the form is handled, and the redirect made before anything else is read.
     expect(fm.indexOf("let doneAt = '';")).toBeLessThan(fm.indexOf("if (access.allowed && Astro.request.method === 'POST') {"));
     expect(fm.indexOf('if (doneAt) return Astro.redirect(doneAt, 303);')).toBeLessThan(fm.indexOf('mine = await readMyCopies(user.id);'));
     expect(page).not.toMatch(/<script/);
+  });
+
+  it('asked at sign-in: where the sign-in was going is kept on this site, and a refused mailbox goes straight on', () => {
+    const asking = "const asking = Astro.url.searchParams.get('ask') === '1';";
+    const next = "const askNext = asking ? safeNextPath(Astro.url.searchParams.get('next'), ASK_DEFAULT_NEXT) : '';";
+    const gate = 'const access = await canUseMailbox(user as any);';
+    const away = 'if (asking && !access.allowed) return Astro.redirect(askNext, 303);';
+    expect(fm).toContain(asking);
+    expect(fm).toContain(next);
+    expect(fm).toContain("import { safeNextPath } from '@/lib/auth/safe-next';");
+    // Declared before the gate, and the way onward taken straight after it, before anything is read.
+    expect(fm.indexOf(asking)).toBeLessThan(fm.indexOf(gate));
+    expect(fm.indexOf(next)).toBeLessThan(fm.indexOf(gate));
+    expect(fm).toContain(gate + '\n// A sign-in is sent here only for someone whose mailbox is open to them.');
+    expect(fm.indexOf(away)).toBeGreaterThan(fm.indexOf(gate));
+    expect(fm.indexOf(away)).toBeLessThan(fm.indexOf('copiesSwitchState()'));
+    expect(fm.indexOf(away)).toBeLessThan(fm.indexOf("if (access.allowed && Astro.request.method === 'POST') {"));
+  });
+
+  it('asked at sign-in: answered by the rule the sign-in asks by, and every way on leads where it was going', () => {
+    expect(fm).toContain("import { ASK_DEFAULT_NEXT, askPageAfter, needsAddressAsk } from '@/lib/mail-address-ask-rule';");
+    expect(fm).toContain('const answered = ready && !!dest && !needsAddressAsk({');
+    expect(fm).toContain('const showGoOn = asking && answered;');
+    expect(fm).toContain('const cannotGive = asking && !answered && (!ready || switchOn !== true);');
+    expect(fm).toContain('const showGoOnForNow = cannotGive || (asking && !answered && !!problem);');
+    // Saying "none" is offered only with no address on record, and while people are asked.
+    expect(fm).toContain('const offerNone = ready && !confirmed && !noneSaidOn && !(pending && !codeExpired) && (asking || askOn === true);');
+    const links = [...page.matchAll(/<a class="cp-go[^"]*" href=\{(\w+)\}>([^<]+)<\/a>/g)].map((m) => [m[1], m[2]]);
+    expect(links).toEqual([['askNext', 'Go on for now'], ['askNext', 'Go on']]);
+    // The way back to the mailbox is not offered to someone who came here from a sign-in.
+    expect(page).toMatch(/\{!asking && \(\s*<a class="cp-back" href=\{MAILBOX_PAGE\}>/);
+    // The asking switch is read behind the gate, as the copies switch is.
+    expect(fm.indexOf('askSwitchState()')).toBeGreaterThan(fm.indexOf('if (access.allowed) {'));
+  });
+
+  it('the form offers the address the person signed in with, and says "none" was said once, not twice', () => {
+    // With nothing typed and nothing on record, the sign-in address when it can take copies (a personal one).
+    expect(fm).toContain("  || (!cardState && !pending ? suggestedCopyAddress((user as any).email) : '');\n");
+    expect(page).toContain('required value={startValue} />');
+    // The note that "none" was said is not shown beside the sentence that has just said it.
+    expect(fm).toContain('const noneNote = !asking && ready && noneSaidOn && !doneText\n');
   });
 
   it('the code box accepts a pasted code with spaces in it, and the address box is bounded', () => {
@@ -84,7 +126,7 @@ describe('the owner\'s page, /admin/mail/copies', () => {
   it('opens for settings.edit alone, checked before anything is read or written', () => {
     const gate = fm.indexOf("if (!can(user, 'settings.edit')) return Astro.redirect('/admin/mail');");
     expect(gate).toBeGreaterThan(0);
-    for (const call of ['saveCopySettings(', 'auditCopiesView(', 'copiesSwitchState()', 'transportStatus()', 'readCopyOverview()', 'readCopyLog(']) {
+    for (const call of ['saveCopySettings(', 'auditCopiesView(', 'copiesSwitchState()', 'askSwitchState()', 'transportStatus()', 'readCopyOverview()', 'readCopyLog(']) {
       expect(fm.indexOf(call), call).toBeGreaterThan(gate);
     }
   });
@@ -95,12 +137,17 @@ describe('the owner\'s page, /admin/mail/copies', () => {
     expect(audit).toBeGreaterThan(0);
     expect(guarded).toBeGreaterThan(audit);
     const block = fm.slice(guarded, fm.indexOf('\n}', guarded));
-    for (const call of ['copiesSwitchState()', 'transportStatus()', 'readCopyOverview()', 'readCopyLog(before)']) {
+    for (const call of ['copiesSwitchState()', 'askSwitchState()', 'transportStatus()', 'readCopyOverview()', 'readCopyLog(before)']) {
       expect(block, call).toContain(call);
       expect(fm.indexOf(call), call).toBeGreaterThan(guarded);
     }
     expect(page).toContain('{!audit.ok && (');
     expect(page).toContain('{audit.ok && (');
+  });
+
+  it('says why nobody is asked while the column for "none" is missing, and counts "none" only when it was read', () => {
+    expect(fm).toContain("        : overview.askReadiness === 'not-set-up'\n          ? 'On, but nobody is asked yet: press Create module tables on Platform setup once more.");
+    expect(page).toContain('{people.none != null && <div class="tile">');
   });
 
   it('shows no subject, no body and no whole address', () => {

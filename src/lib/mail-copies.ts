@@ -28,6 +28,10 @@
 // tried again after 5, 15, 60 and 240 minutes, then shown as not sent. A copy is marked sent only after the mail
 // server accepted it. A run cut off between the two leaves the copy claimed; it is tried again after
 // COPY_LEASE_MINUTES with the same message id, so the personal mailbox holds it once, and that counts as a try.
+//
+// ASKED AT SIGN-IN. While the owner's switch mailPersonalAddressAsk is on, a person with a mailbox is sent to
+// their copies page at each sign-in until they confirm an address, have a code on its way, or say they have none
+// (declareNoPersonalAddress); the check is src/lib/mail-address-ask.ts and its rule mail-address-ask-rule.ts.
 import { randomUUID } from 'node:crypto';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
@@ -112,6 +116,8 @@ export interface MyDestination {
   codesSentCount: number;
   closedAt: string | null;
   closedReason: string | null;
+  /** When they said they have no personal address; null when they have not, or the column is not there yet. */
+  noneDeclaredAt: string | null;
 }
 
 export interface MyCopyLine {
@@ -147,19 +153,39 @@ function toDestination(d: any): MyDestination {
     codesSentCount: num(d.codes_sent_count),
     closedAt: iso(d.closed_at),
     closedReason: d.closed_reason ? String(d.closed_reason) : null,
+    noneDeclaredAt: iso(d.none_declared_at),
   };
 }
 
-/** Where this person's copies stand, and their last ten copies (when, and what became of them: never what they said). */
-export async function readMyCopies(userId: string): Promise<MyCopies> {
+/**
+ * The person's row. none_declared_at came a day after the rest, so on a database set up before it, the row is
+ * read as it always was, with nothing declared: the page goes on working until the setup button is pressed again.
+ */
+async function readDestinationRow(userId: string): Promise<any> {
   try {
-    const d = rows(await db.execute(sql`
+    return rows(await db.execute(sql`
+      SELECT d.address, d.verified_at, d.mode, d.enabled, d.enabled_at, d.pending_address, d.code_expires_at,
+             d.code_tries, d.code_sent_at, d.codes_sent_on::text AS codes_sent_on, d.codes_sent_count,
+             d.closed_at, d.closed_reason, d.none_declared_at
+        FROM mail_personal_destinations d
+       WHERE d.user_id = ${userId}::uuid
+    `))[0];
+  } catch (e) {
+    if (sqlStateOf(e) !== '42703') throw e;
+    return rows(await db.execute(sql`
       SELECT d.address, d.verified_at, d.mode, d.enabled, d.enabled_at, d.pending_address, d.code_expires_at,
              d.code_tries, d.code_sent_at, d.codes_sent_on::text AS codes_sent_on, d.codes_sent_count,
              d.closed_at, d.closed_reason
         FROM mail_personal_destinations d
        WHERE d.user_id = ${userId}::uuid
     `))[0];
+  }
+}
+
+/** Where this person's copies stand, and their last ten copies (when, and what became of them: never what they said). */
+export async function readMyCopies(userId: string): Promise<MyCopies> {
+  try {
+    const d = await readDestinationRow(userId);
     const recent = rows(await db.execute(sql`
       SELECT c.created_at, c.sent_at, c.status, c.kind, c.reason, c.attempts, c.next_attempt_at
         FROM mail_personal_copies c
@@ -194,6 +220,16 @@ export type Outcome = { ok: true; note: string } | { ok: false; problem: string 
 
 const NOT_SET_UP_PROBLEM = 'Copies to a personal address are not set up on this site yet, so nothing was changed.';
 const WRITE_PROBLEM = 'That could not be saved just now, so nothing was changed. Try again in a moment.';
+
+/**
+ * The address a person signed in with, offered in the form when it could take copies: not an EduRankAI address
+ * and not a confidential one. Empty otherwise. Only ever shown to that person, on their own page.
+ */
+export function suggestedCopyAddress(signInEmail: unknown): string {
+  const a = normalizeAddress(signInEmail);
+  if (!a) return '';
+  return addressProblem(a, { companyDomain: MAIL_DOMAIN, confidential: confidentialAddresses() }) ? '' : a;
+}
 
 /**
  * Send a code to a personal address, to prove it belongs to this person. The address is not used for anything
@@ -340,6 +376,17 @@ export async function confirmCopyCode(p: { userId: string; code: unknown }): Pro
     return { ok: false, problem: WRITE_PROBLEM };
   }
   if (!done) return { ok: false, problem: 'That code was already used, or a newer one was asked for. If copies are not on below, ask for a new code.' };
+  // Having an address now ends having said there was none. In its own statement, after the one that confirmed:
+  // the column came later, and a database set up before it must still confirm. A confirmed address comes before
+  // it wherever both are read, so this failing changes nothing anyone is shown or asked.
+  try {
+    await db.execute(sql`
+      UPDATE mail_personal_destinations SET none_declared_at = NULL
+       WHERE user_id = ${p.userId}::uuid AND none_declared_at IS NOT NULL
+    `);
+  } catch (e) {
+    if (sqlStateOf(e) !== '42703') logFail('confirmCopyCode none', e);
+  }
   await audit({ actor: p.userId, person: p.userId, action: 'mail.copies.confirmed', diff: { to: maskAddress(done.address) } });
   return { ok: true, note: 'Confirmed. Mail that reaches your EduRankAI inbox from now on is sent to ' + String(done.address) + ' as well.' };
 }
@@ -467,6 +514,29 @@ export function forgetCopyAddress(userId: string): Promise<Outcome> {
     `,
     note: 'Your personal address is forgotten and copies have stopped.',
     none: 'There was no address to forget.',
+  });
+}
+
+/**
+ * Say there is no personal address to send copies to: the answer that ends being asked for one at sign-in. A
+ * code waiting is cancelled with it. Refused while an address is on record, confirmed or stopped: forgetting it
+ * is its own step, so no address is lost to the wrong button.
+ */
+export function declareNoPersonalAddress(userId: string): Promise<Outcome> {
+  return oneChange({
+    userId, where: 'declareNoPersonalAddress', action: 'mail.copies.none_declared', diff: {},
+    q: sql`
+      INSERT INTO mail_personal_destinations AS d (user_id, none_declared_at, updated_at)
+      VALUES (${userId}::uuid, NOW(), NOW())
+      ON CONFLICT (user_id) DO UPDATE SET
+        none_declared_at = NOW(),
+        pending_address = NULL, code_hash = NULL, code_salt = NULL, code_expires_at = NULL, code_tries = 0,
+        updated_at = NOW()
+      WHERE d.address IS NULL
+      RETURNING d.user_id
+    `,
+    note: 'Noted: you have no personal email address, so you will not be asked for one when you sign in. If you have one later, give it here.',
+    none: 'Nothing was changed: an address is on record here. Forget it first if you have no personal email address.',
   });
 }
 
@@ -972,7 +1042,10 @@ export interface CopyOverview {
   readiness: Readiness;
   error: string | null;
   settings: CopySettings | null;
-  people: { on: number; off: number; pending: number; closed: number };
+  /** none: who said they have no personal address; null when it could not be read (or the column is not there yet). */
+  people: { on: number; off: number; pending: number; closed: number; none: number | null };
+  /** Whether the column the asking at sign-in needs is there: 'not-set-up' until the setup button is pressed again. */
+  askReadiness: Readiness;
   copies: { sent24h: number; failed7d: number; retrying: number; sending: number; skipped24h: number };
   /** Messages waiting to be copied now; at most 1,000 are counted. */
   waiting: number;
@@ -986,7 +1059,8 @@ export interface CopyOverview {
 
 const EMPTY_OVERVIEW = (readiness: Readiness, error: string | null): CopyOverview => ({
   readiness, error, settings: null,
-  people: { on: 0, off: 0, pending: 0, closed: 0 },
+  people: { on: 0, off: 0, pending: 0, closed: 0, none: null },
+  askReadiness: readiness,
   copies: { sent24h: 0, failed7d: 0, retrying: 0, sending: 0, skipped24h: 0 },
   waiting: 0, waitingCapped: false, arrivals24h: null, siteSends24h: null, list: [],
 });
@@ -1018,7 +1092,7 @@ export async function readCopyOverview(): Promise<CopyOverview> {
              COUNT(*) FILTER (WHERE d.address IS NOT NULL AND d.closed_at IS NOT NULL)::int AS closed_count
         FROM mail_personal_destinations d
     `))[0] || {};
-    o.people = { on: num(p.on_count), off: num(p.off_count), pending: num(p.pending_count), closed: num(p.closed_count) };
+    o.people = { on: num(p.on_count), off: num(p.off_count), pending: num(p.pending_count), closed: num(p.closed_count), none: null };
     const c = rows(await db.execute(sql`
       SELECT COUNT(*) FILTER (WHERE c.sent_at > NOW() - INTERVAL '24 hours')::int AS sent_24h,
              COUNT(*) FILTER (WHERE c.status = 'failed' AND c.created_at > NOW() - INTERVAL '7 days')::int AS failed_7d,
@@ -1072,7 +1146,19 @@ export async function readCopyOverview(): Promise<CopyOverview> {
   } catch (e) {
     if (isNotSetUp(e)) return EMPTY_OVERVIEW('not-set-up', null);
     logFail('readCopyOverview', e);
-    return { ...o, readiness: 'unknown', error: reasonOf(e) };
+    return { ...o, readiness: 'unknown', askReadiness: 'unknown', error: reasonOf(e) };
+  }
+  // Who said they have no personal address, in its own read: the column came later, and without it the rest of
+  // this page is still right. Someone waiting for a code is counted there and not here.
+  try {
+    o.people.none = num(rows(await db.execute(sql`
+      SELECT COUNT(*)::int AS n FROM mail_personal_destinations d
+       WHERE d.none_declared_at IS NOT NULL AND d.address IS NULL AND d.pending_address IS NULL
+    `))[0]?.n);
+  } catch (e) {
+    o.people.none = null;
+    if (sqlStateOf(e) === '42703') o.askReadiness = 'not-set-up';
+    else { logFail('readCopyOverview none', e); o.askReadiness = 'unknown'; }
   }
   // What copies for everyone would cost, and what else the account sends. A failed read leaves them unknown.
   try {
@@ -1195,4 +1281,9 @@ export async function saveCopySettings(p: { actorId: string; dailyCap: unknown; 
 /** Whether the switch is on, off, or could not be read, for a page that says so. */
 export async function copiesSwitchState(): Promise<boolean | null> {
   return featureSwitchState('mailPersonalCopies');
+}
+
+/** Whether people are asked for a personal address at sign-in (src/lib/mail-address-ask.ts): on, off, or unknown. */
+export async function askSwitchState(): Promise<boolean | null> {
+  return featureSwitchState('mailPersonalAddressAsk');
 }

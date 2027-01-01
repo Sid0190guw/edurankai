@@ -314,7 +314,7 @@ Last updated: 2027-01-01.
   writes nothing; a refused form comes back with everything typed. Every setting made with a suggestion
   records it. It needs Create module tables (the `task-estimates` module). See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("A suggested time from finished work").
-- Copies of EduRankAI mail in personal mailboxes (this pull request; the owner, 2027-01-01, and directive XXIV
+- Copies of EduRankAI mail in personal mailboxes (#105, checked live; the owner, 2027-01-01, and directive XXIV
   sections 36 to 40). Each person turns copies on for themselves at `/portal/employee/mail/copies` with a code
   sent to the personal address they give; every message that reaches their inbox from then is sent there as
   well, through the company mail server under the EduRankAI name, as a whole copy or, if they choose, a notice.
@@ -323,6 +323,14 @@ Last updated: 2027-01-01.
   addresses mostly hidden, every copy). It needs Create module tables (the `mail-personal-copies` module) and
   the switch **Mail: copies to personal addresses**. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Copies of
   EduRankAI mail in personal mailboxes").
+- Asked for a personal address at sign-in (this pull request; the owner's specification of 2027-01-01). While
+  the switch **Mail: ask for a personal address at sign-in** is on, with copies on, a sign-in of anyone whose
+  mailbox is open to them goes first to their copies page, until they confirm a personal address, have a code on
+  its way, or say they have none ("I have no personal email address", recorded in
+  `mail_personal_destinations.none_declared_at`). Every sign-in that opens a session for someone who may have a
+  mailbox asks; the workspace, the HR desk and the console's home ask once a day for whoever stays signed in. The
+  check is bounded at 2.5 seconds and never stops a sign-in. It needs Create module tables pressed again (the
+  column) and the switch. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Asked for a personal address at sign-in").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -332,8 +340,8 @@ Last updated: 2027-01-01.
   - a log of the mail people send from the company's addresses (#100);
   - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, #102), the
     time worked and the time left (D3, #103), and a suggested time from finished work (D4, #104).
-  Then the owner's request of 2027-01-01, mail in personal mailboxes: copies (this pull request), then the rest
-  in the order of item 8 of [REMAINING_WORK.md](REMAINING_WORK.md).
+  Then the owner's request of 2027-01-01, mail in personal mailboxes: copies (#105), asking for a personal address
+  at sign-in (this pull request), then the rest in the order of item 8 of [REMAINING_WORK.md](REMAINING_WORK.md).
 
 ## How to resume
 

@@ -705,6 +705,10 @@ export const BOOTSTRAP_COLUMNS: { module: string; table: string; column: string;
   // allowed, so the table check above passes once that exists, whatever happens to these. Absent, the time allowed
   // is set as before, with no suggestion shown or recorded.
   { module: 'Task time suggestions', table: 'employee_task_duration_changes', column: 'suggested_us', owner: 'src/lib/task-estimate-schema.ts' },
+  // Saying "I have no personal address" (the owner, 2027-01-01). Added to mail_personal_destinations a day after the
+  // table, so a database where Create module tables was pressed in between has the table without it. Absent,
+  // copies work as before and nobody is asked for a personal address at sign-in.
+  { module: 'Mail copies: no personal address', table: 'mail_personal_destinations', column: 'none_declared_at', owner: 'src/lib/mail-copies-schema.ts' },
 ];
 
 // ============================================================================================
