@@ -9,6 +9,7 @@ import { rpFromRequest, findPasskeyUser, verifyAuthentication } from '@/lib/auth
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
 import { gateApiSignIn, type SignInSurface } from '@/lib/auth/two-factor';
+import { signInDestination } from '@/lib/mail-address-ask';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 
@@ -63,7 +64,9 @@ export const POST: APIRoute = async ({ request, cookies, clientAddress }) => {
     const session = await createSession(token, u.id, { userAgent: request.headers.get('user-agent') || undefined, ipAddress: clientAddress });
     setSessionCookie(cookies, token, session.expiresAt);
     await db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, u.id));
-    return json({ ok: true, redirect: u.role === 'applicant' ? '/portal' : '/admin' });
+    // Where it lands, or first the copies page asking for a personal address (src/lib/mail-address-ask.ts), which
+    // is bounded and never throws, so the session just opened is never lost to it.
+    return json({ ok: true, redirect: await signInDestination(u.id, u.role === 'applicant' ? '/portal' : '/admin') });
   } catch (e: any) {
     // NEVER SWALLOWED, and never repeated verbatim to the caller either.
     //

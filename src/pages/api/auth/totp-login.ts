@@ -14,6 +14,7 @@ import { checkLoginCode, isTotpEnabled, SPENT_CODE_MESSAGE } from '@/lib/auth/tw
 import { countAttempt, clearAttempts, gateApiSignIn, type SignInSurface } from '@/lib/auth/two-factor';
 import { generateSessionToken, createSession } from '@/lib/auth/session';
 import { setSessionCookie } from '@/lib/auth/cookie';
+import { signInDestination } from '@/lib/mail-address-ask';
 
 function json(d: any, s = 200) { return new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json' } }); }
 
@@ -73,7 +74,9 @@ export const POST: APIRoute = async ({ request, cookies, clientAddress }) => {
     setSessionCookie(cookies, token, session.expiresAt);
     await db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, u.id));
     await clearAttempts('totp-login:id:' + identifier.toLowerCase());
-    return json({ ok: true, redirect: u.role === 'applicant' ? '/portal' : '/admin' });
+    // Where it lands, or first the copies page asking for a personal address (src/lib/mail-address-ask.ts), which
+    // is bounded and never throws, so the session just opened is never lost to it.
+    return json({ ok: true, redirect: await signInDestination(u.id, u.role === 'applicant' ? '/portal' : '/admin') });
   } catch (e: any) {
     // Never swallowed — a bare catch in a login path once hid a total sign-in
     // outage here. Postgres puts the real reason on e.cause, not e.message.

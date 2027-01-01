@@ -10,7 +10,9 @@
 //                                is confirmed with a code, whether copies are on and since when (nothing that
 //                                arrived before that is sent), whole copies or notices only, the address and
 //                                code waiting to be confirmed (the code only as a salted hash), how many codes
-//                                went today, and when and why copies stopped because the mailbox closed.
+//                                went today, when and why copies stopped because the mailbox closed, and when
+//                                the person said they have no personal address (none_declared_at), which ends
+//                                their being asked for one at sign-in (src/lib/mail-address-ask.ts).
 //   mail_personal_copies         one row per message copied, or decided not to be, for one person: where it
 //                                went, whether it went as a copy or a notice, how many tries, when it was
 //                                sent, and the mail server's answer with every address taken out. Unique per
@@ -24,6 +26,10 @@
 // message removed takes its rows with it. users is the platform's own table and mail_messages is created by
 // the mail module, which runs earlier in the list. No CHECK, for the reason given in task-duration-schema.ts.
 // Written without backticks: the block below is a template literal.
+//
+// none_declared_at came a day after the rest, so it is added by its own ALTER as well as in the CREATE TABLE: a
+// database where the button was pressed before it existed gets the column on the next press, and a database
+// pressed after gets it either way. Added last in both, so the columns are in the same order on both.
 //
 // KEPT PRIVATE (the last statement), as the mail log is. Supabase gives its public data API every new table;
 // the site does not use that API, and these hold personal addresses. So row security is turned on where it is
@@ -58,8 +64,10 @@ CREATE TABLE IF NOT EXISTS mail_personal_destinations (
   closed_at         TIMESTAMPTZ,
   closed_reason     TEXT,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  none_declared_at  TIMESTAMPTZ
 );
+ALTER TABLE mail_personal_destinations ADD COLUMN IF NOT EXISTS none_declared_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS mail_personal_copies (
   id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -121,7 +129,7 @@ export const MAIL_COPIES_COLUMNS: Readonly<Record<string, readonly string[]>> = 
   mail_personal_destinations: Object.freeze([
     'user_id', 'address', 'verified_at', 'mode', 'enabled', 'enabled_at', 'pending_address', 'code_hash', 'code_salt',
     'code_expires_at', 'code_tries', 'code_sent_at', 'codes_sent_on', 'codes_sent_count', 'closed_at', 'closed_reason',
-    'created_at', 'updated_at',
+    'created_at', 'updated_at', 'none_declared_at',
   ]),
   mail_personal_copies: Object.freeze([
     'id', 'user_id', 'message_id', 'address', 'kind', 'status', 'reason', 'attempts', 'claimed_at', 'next_attempt_at',
@@ -133,9 +141,13 @@ export const MAIL_COPIES_COLUMNS: Readonly<Record<string, readonly string[]>> = 
   ]),
 });
 
+/** The column added after the tables were first made, by its own ALTER (and in the CREATE TABLE). */
+export const MAIL_COPIES_ADDED_COLUMN = Object.freeze({ table: 'mail_personal_destinations', column: 'none_declared_at' });
+
 /**
- * Create the three tables and their indexes if they are absent, then keep them private. A no-op in production,
- * where request-time DDL is off: there the button or the hand-run file creates them.
+ * Create the three tables and their indexes if they are absent, add the later column where it is missing, then
+ * keep them private. A no-op in production, where request-time DDL is off: there the button or the hand-run file
+ * creates them.
  */
 export function ensureMailCopiesSchema(): Promise<void> {
   return ensureBatch(MAIL_COPIES_SCHEMA_KEY, MAIL_COPIES_DDL);

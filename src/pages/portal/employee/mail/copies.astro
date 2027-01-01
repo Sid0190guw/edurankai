@@ -16,34 +16,59 @@
 //
 // Every write is a real <form method="post"> handled here; success redirects back (so a refresh does not send
 // a second code), a refusal is shown on the page with what was typed kept. No script on this page.
+//
+// ASKED AT SIGN-IN. While the owner's switch mailPersonalAddressAsk is on, a sign-in sends a person who has not
+// answered here first, as ?ask=1&next=<where they were going> (src/lib/mail-address-ask.ts). In that form the
+// page asks before anything else, offers "I have no personal email address", and keeps ask and next through
+// every form, so the person goes on once they have answered: a confirmed address, a code on its way, or none.
+// When no answer can be given here just now (not set up, unreadable, switched off, or refused), it lets them go
+// on for now and says they will be asked again. A sign-in whose mailbox is not open to them goes straight on.
+// The pages a signed-in person lands on send them here the same way once a day (askOnceToday); in the asking form
+// this page marks the day too (markAskedToday), so going on from here is not asked again until tomorrow.
+// The forms carry no action attribute, so each posts back to this address with its query.
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import { canUseMailbox } from '@/lib/auth/mail-access';
+import { safeNextPath } from '@/lib/auth/safe-next';
 import { getMailboxAddress } from '@/lib/mail';
 import {
-  readMyCopies, readCopySettings, copiesSwitchState, startCopyCode, confirmCopyCode, setCopyMode, turnCopiesOff,
-  turnCopiesOn, cancelCopyCode, forgetCopyAddress, type MyCopies, type Outcome,
+  readMyCopies, readCopySettings, copiesSwitchState, askSwitchState, startCopyCode, confirmCopyCode, setCopyMode,
+  turnCopiesOff, turnCopiesOn, cancelCopyCode, forgetCopyAddress, declareNoPersonalAddress, suggestedCopyAddress,
+  type MyCopies, type Outcome,
 } from '@/lib/mail-copies';
 import {
   COPIES_PAGE, MAILBOX_PAGE, CODE_TTL_MINUTES, COPY_WINDOW_DAYS, PER_PERSON_DAILY_CAP,
   copyStatusWording, istStamp, kindWording,
 } from '@/lib/mail-copies-rule';
+import { ASK_DEFAULT_NEXT, askPageAfter, needsAddressAsk } from '@/lib/mail-address-ask-rule';
+import { markAskedToday } from '@/lib/mail-address-ask';
 
 // Declared before anything that uses them: `const` is not hoisted.
 const HERE = COPIES_PAGE;
 const logFail = (tag: string, e: any) => console.error('[portal/employee/mail/copies] ' + tag, e?.cause?.message || e?.message);
 /** What starts or restarts copies. Refused while the owner's switch is off; stopping them never is. */
 const STARTS_COPIES = ['start', 'resend', 'confirm', 'on'];
-const ACTIONS = ['start', 'resend', 'confirm', 'cancel', 'mode', 'on', 'off', 'forget'];
+const ACTIONS = ['start', 'resend', 'confirm', 'cancel', 'mode', 'on', 'off', 'forget', 'none'];
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect('/portal/login?next=' + encodeURIComponent(HERE));
 
+// The asking form, after a sign-in: where the person was going, kept on this site.
+const asking = Astro.url.searchParams.get('ask') === '1';
+const askNext = asking ? safeNextPath(Astro.url.searchParams.get('next'), ASK_DEFAULT_NEXT) : '';
+
 const access = await canUseMailbox(user as any);
+// A sign-in is sent here only for someone whose mailbox is open to them. Should that have changed since, the
+// sign-in goes on: being asked must never leave anyone on a page saying no.
+if (asking && !access.allowed) return Astro.redirect(askNext, 303);
+// Asked today: the pages a signed-in person lands on do not ask again until tomorrow, so going on is not asked twice.
+if (asking) markAskedToday(Astro.cookies, user.id);
 
 let switchOn: boolean | null = false;
+let askOn: boolean | null = false;
 let mailbox = '';
 if (access.allowed) {
   try { switchOn = await copiesSwitchState(); } catch (e: any) { logFail('switch', e); switchOn = null; }
+  try { askOn = await askSwitchState(); } catch (e: any) { logFail('ask switch', e); askOn = null; }
   // The mailbox's own address, as the mailbox page shows it (and assigns it, the first time, as that page does).
   try { mailbox = String((await getMailboxAddress(user.id)) || '').trim().toLowerCase(); } catch (e: any) { logFail('mailbox address', e); }
 }
@@ -67,6 +92,7 @@ async function act(action: string, fd: FormData): Promise<Outcome> {
   if (action === 'on') return turnCopiesOn(user!.id);
   if (action === 'off') return turnCopiesOff(user!.id);
   if (action === 'cancel') return cancelCopyCode(user!.id);
+  if (action === 'none') return declareNoPersonalAddress(user!.id);
   return forgetCopyAddress(user!.id);
 }
 
@@ -87,7 +113,8 @@ if (access.allowed && Astro.request.method === 'POST') {
     logFail('POST ' + action, e);
     out = { ok: false, problem: 'That could not be done just now, so nothing was changed. Try again in a moment.' };
   }
-  if (out.ok) doneAt = HERE + '?done=' + encodeURIComponent(action);
+  // In the asking form, back to the asking form, still carrying where the sign-in was going.
+  if (out.ok) doneAt = asking ? askPageAfter(action, askNext) : HERE + '?done=' + encodeURIComponent(action);
   else problem = out.problem;
 }
 if (doneAt) return Astro.redirect(doneAt, 303);
@@ -110,6 +137,13 @@ const onSince = dest && dest.enabledAt ? istStamp(dest.enabledAt) : '';
 const closedOn = dest && dest.closedAt ? istStamp(dest.closedAt) : '';
 const mayStart = switchOn === true;
 const boxName = mailbox || 'your EduRankAI address';
+// When they said they have no personal address; only while no address is on record, as the sign-in reads it.
+const noneSaidOn = dest && dest.noneDeclaredAt && !confirmed ? istStamp(dest.noneDeclaredAt) : '';
+// Whether the question asked at sign-in is answered, by the rule the sign-in asks by.
+const answered = ready && !!dest && !needsAddressAsk({
+  address: dest.address, verifiedAt: dest.verifiedAt, closedAt: dest.closedAt,
+  pendingAddress: dest.pendingAddress, codeExpiresAt: dest.codeExpiresAt, noneDeclaredAt: dest.noneDeclaredAt,
+}, new Date());
 
 // After a change, what it did, said from what is now stored.
 function doneSentence(key: string): string {
@@ -124,6 +158,7 @@ function doneSentence(key: string): string {
   if (key === 'off') return 'Copies are off. Nothing more is sent to your personal address until you turn them on again.';
   if (key === 'cancel') return 'The code was cancelled. Nothing else changed.';
   if (key === 'forget') return 'Your personal address is forgotten and copies have stopped.';
+  if (key === 'none' && noneSaidOn) return 'Noted: you have no personal email address, so you are not asked for one when you sign in.';
   return '';
 }
 const doneText = access.allowed && !problem ? doneSentence(String(Astro.url.searchParams.get('done') || '')) : '';
@@ -147,11 +182,45 @@ const startLede = pending
     : cardState === 'closed'
       ? 'Confirm the address again with a new code, and copies start again from then.'
       : 'A code is sent to the new address. Until it is confirmed, copies keep going where they go now.';
-const startValue = typedAddress || (cardState === 'closed' && !pending ? confirmed : '');
+// What was typed; else the stopped address, to confirm again; else, with nothing on record, the address the
+// person signed in with when it could take copies (a personal one), so most people only press the button.
+const startValue = typedAddress
+  || (cardState === 'closed' && !pending ? confirmed : '')
+  || (!cardState && !pending ? suggestedCopyAddress((user as any).email) : '');
 // Off, with nothing of the person's to stop: the page has nothing to offer yet. Unreadable is said on its own, above.
 const notAvailable = ready && !cardState && !pending && switchOn === false;
 // Something of the person's that can be stopped or changed whatever the switch says.
 const hasSomething = !!cardState || !!pending;
+
+// Saying there is no personal address: offered with no address on record, no code still good on its way to one,
+// and not said already, while people are asked at sign-in or in the asking form itself. A code that ran out is
+// cancelled with it.
+const offerNone = ready && !confirmed && !noneSaidOn && !(pending && !codeExpired) && (asking || askOn === true);
+// In the asking form: go on once answered; or go on for now, asked again at the next sign-in, when no address can
+// be given here just now (not set up, unreadable, or switched off) or what was tried was refused.
+const showGoOn = asking && answered;
+const cannotGive = asking && !answered && (!ready || switchOn !== true);
+const showGoOnForNow = cannotGive || (asking && !answered && !!problem);
+const askLede = cannotGive
+  ? 'A copy of each message that reaches your EduRankAI mailbox can go to a personal email address of yours as well, but no address can be given here just now.'
+  : 'Give a personal email address of yours below, and a copy of each message that reaches your EduRankAI mailbox reaches you there as well. If you have no personal email address, say so below. Until you answer, you are asked each time you sign in, and once a day while you stay signed in.';
+const goOnForNowText = cannotGive
+  ? 'You can go on, and you are asked again when you next sign in, or tomorrow.'
+  : 'If it will not go through just now, you can go on, and you are asked again when you next sign in, or tomorrow.';
+const goOnText = !showGoOn
+  ? ''
+  : cardState === 'on'
+    ? 'Copies of your mail go to ' + confirmed + '. You can change that here at any time: your mailbox links to this page.'
+    : cardState === 'off'
+      ? 'Your personal address is confirmed and copies are off. You can turn them on here at any time.'
+      : pending && !codeExpired
+        ? 'A code is on its way to ' + pending + '. Type it below when it arrives, or go on now and type it later here, within ' + CODE_TTL_MINUTES + ' minutes of when it was sent.'
+        : 'If you have a personal email address later, you can give it on this page: your mailbox links to it.';
+// With no address on record, having said so, outside the asking form; not beside the sentence that just said it.
+const noneNote = !asking && ready && noneSaidOn && !doneText
+  ? 'On ' + noneSaidOn + ' you said you have no personal email address, so you are not asked for one when you sign in.'
+    + (showStart ? ' If you have one now, give it below.' : '')
+  : '';
 
 const recent = (mine ? mine.recent : []).map((l) => {
   const w = copyStatusWording(l.status, l.reason);
@@ -216,6 +285,10 @@ const recent = (mine ? mine.recent : []).map((l) => {
     .cp-steps li { margin-bottom: 6px; }
     .cp-facts { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.65; color: #3f3c36; }
     .cp-facts li { margin-bottom: 6px; }
+    .cp-ask { border-color: rgba(154,52,18,0.35); background: #fffaf5; }
+    .cp-go { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; box-sizing: border-box; border-radius: 10px; font-size: 15px; font-weight: 700; padding: 12px 18px; text-decoration: none; background: #121211; color: #fff; }
+    .cp-go-quiet { background: #fff; color: #111; border: 1px solid rgba(0,0,0,0.18); }
+    .cp-small { font-size: 12.5px; color: #57534e; line-height: 1.55; margin: 8px 0 0; }
     .cp-input:focus-visible, .cp-btn:focus-visible, .cp-wrap a:focus-visible, .cp-radio input:focus-visible { outline: 3px solid #7c2d12; outline-offset: 2px; }
   </style>
 
@@ -229,10 +302,12 @@ const recent = (mine ? mine.recent : []).map((l) => {
 
   {access.allowed && (
     <section class="cp-wrap">
-      <a class="cp-back" href={MAILBOX_PAGE}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        <span>Back to your mailbox</span>
-      </a>
+      {!asking && (
+        <a class="cp-back" href={MAILBOX_PAGE}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          <span>Back to your mailbox</span>
+        </a>
+      )}
       <p class="cp-eyebrow">Mail</p>
       <h1 class="cp-h1">Copies of your mail in your personal email</h1>
       <p class="cp-p">
@@ -243,6 +318,27 @@ const recent = (mine ? mine.recent : []).map((l) => {
 
       {doneText && <p class="cp-flash cp-good" role="status">{doneText}</p>}
       {problem && <p class="cp-flash cp-err" role="alert">{problem}</p>}
+
+      {asking && !showGoOn && (
+        <div class="cp-card cp-ask">
+          <h2 class="cp-h2">Before you go on</h2>
+          <p class="cp-p">{askLede}</p>
+          {showGoOnForNow && (
+            <div>
+              <a class="cp-go cp-go-quiet" href={askNext}>Go on for now</a>
+              <p class="cp-small">{goOnForNowText}</p>
+            </div>
+          )}
+        </div>
+      )}
+      {showGoOn && (
+        <div class="cp-card cp-ask">
+          <h2 class="cp-h2">You can go on</h2>
+          <p class="cp-p">{goOnText}</p>
+          <a class="cp-go" href={askNext}>Go on</a>
+        </div>
+      )}
+      {noneNote && <p class="cp-flash cp-good">{noneNote}</p>}
 
       {switchOn === false && (
         <p class="cp-flash cp-warn">
@@ -357,6 +453,20 @@ const recent = (mine ? mine.recent : []).map((l) => {
             <label class="cp-lab" for="cpAddress">Personal email address</label>
             <input class="cp-input" id="cpAddress" name="address" type="email" inputmode="email" autocomplete="email" maxlength="254" required value={startValue} />
             <button class="cp-btn cp-primary" type="submit">Send a code</button>
+          </form>
+        </div>
+      )}
+
+      {offerNone && (
+        <div class="cp-card">
+          <h2 class="cp-h2">No personal email address?</h2>
+          <p class="cp-p">
+            Say so here, and you are not asked for one when you sign in. Your mail stays in your EduRankAI mailbox as
+            always. If you have one later, you can give it on this page.{pending ? ' Saying so cancels the code sent to ' + pending + '.' : ''}
+          </p>
+          <form method="post" class="cp-form">
+            <input type="hidden" name="action" value="none" />
+            <button class="cp-btn cp-quiet" type="submit">I have no personal email address</button>
           </form>
         </div>
       )}

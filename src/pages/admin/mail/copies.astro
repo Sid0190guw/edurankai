@@ -6,7 +6,9 @@
 // give; the engine is src/lib/mail-copies.ts and its rules src/lib/mail-copies-rule.ts. This page is where the
 // owner sees whether it is ready, how much it sends against the mail account's daily limit, who has it on (with
 // their addresses mostly hidden), and every copy and what became of it; and where the daily number and the
-// treatment of mail from outside are set. The switch itself is on /admin/feature-flags.
+// treatment of mail from outside are set. The switch itself is on /admin/feature-flags, with the second one,
+// which asks each person for a personal address at sign-in (src/lib/mail-address-ask.ts); this page says whether
+// that asking can work, and how many people said they have no personal address (a count: never who).
 //
 // WHO OPENS THIS. settings.edit: super_admin alone. LOAD-BEARING, as on /admin/mail/log: /admin/mail has no
 // PATH_SECTION entry in src/middleware.ts, so no section gate covers this path and this line is the only gate
@@ -19,8 +21,8 @@ import AdminLayout from '@/layouts/AdminLayout.astro';
 import { can } from '@/lib/auth/permissions';
 import { transportStatus } from '@/lib/mail-transport';
 import {
-  auditCopiesView, copiesSwitchState, readCopyLog, readCopyOverview, saveCopySettings, COPY_LOG_PAGE_SIZE,
-  type CopyOverview,
+  askSwitchState, auditCopiesView, copiesSwitchState, readCopyLog, readCopyOverview, saveCopySettings,
+  COPY_LOG_PAGE_SIZE, type CopyOverview,
 } from '@/lib/mail-copies';
 import {
   ACCOUNT_DAILY_LIMIT, COPIES_ADMIN_PAGE, COPIES_PAGE, DEFAULT_DAILY_CAP, MAX_DAILY_CAP, PER_PERSON_DAILY_CAP,
@@ -56,11 +58,13 @@ const saved = Astro.request.method === 'GET' && Astro.url.searchParams.get('save
 
 const audit = await auditCopiesView(String(user.id || ''), !!before);
 let switchOn: boolean | null = null;
+let askOn: boolean | null = null;
 let transport: { mode: string; detail: string } | null = null;
 let overview: CopyOverview | null = null;
 let log: Awaited<ReturnType<typeof readCopyLog>> | null = null;
 if (audit.ok) {
   try { switchOn = await copiesSwitchState(); } catch (e: any) { logFail('switch', e); switchOn = null; }
+  try { askOn = await askSwitchState(); } catch (e: any) { logFail('ask switch', e); askOn = null; }
   try { transport = await transportStatus(); } catch (e: any) { logFail('transport', e); transport = null; }
   overview = await readCopyOverview();
   log = await readCopyLog(before);
@@ -88,6 +92,22 @@ const switchText = switchOn === true
     : 'The switch could not be read just now, so nothing is being sent.';
 const sendingReady = switchOn === true && !!overview && overview.readiness === 'ready' && !!transport && transport.mode !== 'none';
 const switchClass = 'flash ' + (sendingReady ? 'good' : switchOn === null ? 'bad' : 'warn');
+// The second switch: asking at sign-in. It can only work with the first on and the later column there.
+const askText = askOn === true
+  ? (switchOn !== true
+    ? 'On, but nobody is asked while the switch above is not on.'
+    : !overview || overview.readiness === 'unknown' || overview.askReadiness === 'unknown'
+      ? 'On.'
+      : overview.readiness === 'not-set-up'
+        ? 'On, but nobody is asked until the tables are set up (below).'
+        : overview.askReadiness === 'not-set-up'
+          ? 'On, but nobody is asked yet: press Create module tables on Platform setup once more. It adds the column that records "I have no personal email address", which came after the tables.'
+          : 'On. Each person whose mailbox is open to them is sent to their copies page when they sign in, and once a day while they stay signed in, until they confirm a personal address, have a code on its way, or say they have none. A check that fails or runs slow never stops a sign-in or a page; that person is asked at the next sign-in, or the next day.')
+  : askOn === false
+    ? 'Off. Nobody is asked at sign-in. Anyone can still set copies up from their mailbox.'
+    : 'The switch could not be read just now, so nobody is being asked.';
+const askWorks = askOn === true && switchOn === true && !!overview && overview.readiness === 'ready' && overview.askReadiness === 'ready';
+const askClass = 'flash ' + (askWorks ? 'good' : askOn === null ? 'bad' : 'warn');
 const transportText = !transport
   ? 'Whether the mail server is set up could not be read just now.'
   : transport.mode === 'none'
@@ -104,7 +124,7 @@ const limitLine = 'The company mail account can send about ' + ACCOUNT_DAILY_LIM
   + (siteSends == null ? '.' : ': ' + siteSends + ' other ' + (siteSends === 1 ? 'message was' : 'messages were') + ' sent in the last 24 hours.')
   + ' The daily number below keeps copies inside it.';
 
-const people = overview ? overview.people : { on: 0, off: 0, pending: 0, closed: 0 };
+const people = overview ? overview.people : { on: 0, off: 0, pending: 0, closed: 0, none: null as number | null };
 const counts = overview ? overview.copies : { sent24h: 0, failed7d: 0, retrying: 0, sending: 0, skipped24h: 0 };
 const waitingText = overview
   ? (overview.waitingCapped ? 'More than 1,000' : String(overview.waiting))
@@ -165,6 +185,7 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
 
       <h2>Ready to send</h2>
       <p class={switchClass}><strong>The switch, Mail: copies to personal addresses.</strong> {switchText}</p>
+      <p class={askClass}><strong>The switch, Mail: ask for a personal address at sign-in.</strong> {askText}</p>
       <p class={transport && transport.mode !== 'none' ? 'flash good' : 'flash warn'}>{transportText}</p>
       {overview && overview.readiness === 'not-set-up' && (
         <p class="flash warn">
@@ -187,6 +208,7 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
             <div class="tile"><span class="n">{people.on}</span><span class="t">people with copies on</span></div>
             <div class="tile"><span class="n">{people.off}</span><span class="t">turned off</span></div>
             <div class="tile"><span class="n">{people.pending}</span><span class="t">waiting for a code</span></div>
+            {people.none != null && <div class="tile"><span class="n">{people.none}</span><span class="t">said they have no personal address</span></div>}
             <div class="tile"><span class="n">{people.closed}</span><span class="t">stopped: mailbox closed</span></div>
             <div class="tile"><span class="n">{counts.sent24h}</span><span class="t">copies sent, last 24 hours</span></div>
             <div class="tile"><span class="n">{waitingText}</span><span class="t">waiting to be sent</span></div>

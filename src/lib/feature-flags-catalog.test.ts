@@ -52,6 +52,11 @@ describe('the site switches', () => {
     for (const f of FLAG_CATALOG.filter((x) => x.group === 'Recruitment')) expect(f.def, f.key).toBe(false);
     expect(FLAG_CATALOG.map((f) => f.key)).toContain('recruitmentSeatGate');
   });
+
+  it('the switches for copies to personal addresses default to off: nothing is sent and nobody is asked until the owner turns them on', () => {
+    expect(FLAG_CATALOG.find((f) => f.key === 'mailPersonalCopies')).toMatchObject({ env: 'MAIL_PERSONAL_COPIES', def: false, group: 'Mail' });
+    expect(FLAG_CATALOG.find((f) => f.key === 'mailPersonalAddressAsk')).toMatchObject({ env: 'MAIL_PERSONAL_ADDRESS_ASK', def: false, group: 'Mail' });
+  });
 });
 
 describe('reading one switch strictly', () => {

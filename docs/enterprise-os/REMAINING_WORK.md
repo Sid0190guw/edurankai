@@ -82,14 +82,16 @@ In the order it will be done. Each item names what proves it finished.
    above fall inside them and are taken where the plan puts them. Each slice's owner decisions are listed
    at the end of its part of the plan.
 8. **Mail in personal mailboxes (the owner, 2027-01-01), before items 2 to 4 and 7.** Copies of each person's
-   EduRankAI mail in their personal mailbox, to an address they confirm with a code, are built in this pull request
-   (`src/lib/mail-copies.ts`, `/portal/employee/mail/copies`, `/admin/mail/copies`), behind the switch
-   `mailPersonalCopies` (off). Next, one pull request each: how fast mail from outside reaches EduRankAI, which is
-   the owner's choice below; asking every person for a personal address at onboarding and at their next sign-in
-   (the requirement the owner's specification of 2027-01-01 sets), with a way to say they have none; the sending
-   connector the specification describes (a personal mailbox connected with permission to send only), which
-   directive XXIV section 38 says is not needed while delivery is all that is asked for; then directives XXIV and
-   XXV and the specification saved in this folder and traced. Proof for each: tests, and the live page.
+   EduRankAI mail in their personal mailbox, to an address they confirm with a code, are built (#105, checked live;
+   `src/lib/mail-copies.ts`, `/portal/employee/mail/copies`, `/admin/mail/copies`), behind the switch
+   `mailPersonalCopies` (off). Asking every person for a personal address at sign-in, and once a day while they
+   stay signed in, with a way to say they have none (the requirement the owner's specification of 2027-01-01
+   sets), is built in this pull request (`src/lib/mail-address-ask.ts`), behind the switch
+   `mailPersonalAddressAsk` (off). How fast mail from outside reaches EduRankAI is the owner's choice below. Next,
+   one pull request each: the sending connector the specification describes (a personal mailbox connected with
+   permission to send only), which directive XXIV section 38 says is not needed while delivery is all that is
+   asked for; then directives XXIV and XXV and the specification saved in this folder and traced. Proof for each:
+   tests, and the live page.
 
 ## Waiting on the owner
 
@@ -207,6 +209,16 @@ In the order it will be done. Each item names what proves it finished.
   enabled) AS copies_on, COUNT(*) AS people FROM mail_personal_destinations;` The undo is
   `db/mail-personal-copies-rollback.sql`, which does nothing until its `confirm` line is changed; it removes every
   personal address given for copies and the record of every copy, and no message.
+- For asking each person for a personal address at sign-in (the owner's specification of 2027-01-01): pressing
+  **Create module tables** again if it was pressed before this change, or pasting `db/mail-personal-copies.sql`
+  again. It adds one empty column, `none_declared_at`, to `mail_personal_destinations`, which records "I have no
+  personal email address"; nothing else changes, and a second press changes nothing. Then turning on **Mail: ask
+  for a personal address at sign-in** on `/admin/feature-flags`, after **Mail: copies to personal addresses**.
+  Until all three, nobody is asked, and `/admin/mail/copies` says which is missing. To check it afterwards, counts
+  only: `SELECT COUNT(*) FILTER (WHERE address IS NOT NULL AND verified_at IS NOT NULL) AS confirmed,
+  COUNT(*) FILTER (WHERE none_declared_at IS NOT NULL AND address IS NULL) AS said_none FROM
+  mail_personal_destinations;` To stop asking, turn the switch off; the undo for the column is the same rollback
+  file as the tables'.
 - How fast mail from outside reaches EduRankAI, and so the personal mailboxes. Mail written in a mailbox here is
   copied within seconds of being sent. Mail from outside is read from the company mailbox by the scheduled check, which the
   repository's scheduled workflow asks for but which has run one to four hours apart, and when somebody opens
@@ -437,7 +449,17 @@ From copies to personal addresses (2027-01-01).
 - Anyone who may open a mailbox can ask for a run (`/api/mail/copies/flush`); it sends what is due for everyone,
   one run at a time, and answers with counts only. There is no limit on how often it is asked, as for the other
   mail endpoints.
-- Nobody is asked for a personal address yet: each person turns copies on for themselves.
+
+From asking for a personal address at sign-in (2027-01-01).
+
+- The question is asked, never enforced: "Go on for now" is there whenever no address can be given, and any page
+  can still be opened by its address. A person who says they have no personal email address is believed.
+- A person who stays signed in is asked at most once a day in each browser, and only on their workspace, the HR
+  desk and the console's home; a page reached any other way does not ask. A check that fails or takes longer than
+  2.5 seconds lets them go on, and in that browser is not tried again that day.
+- The passkey and authenticator-code sign-ins go on to the portal or the console after the question, not to the
+  page the person was sent to sign in from: those routes are never told it.
+- The sign-ins and sign-ups for learners, institutions and applicants do not ask: those accounts have no mailbox.
 
 From the suggested time (2026-12-31).
 

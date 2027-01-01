@@ -33,6 +33,7 @@ import {
 // for one attempt.
 import { withDbRetry, withDbTimeout } from '@/lib/db-timeout';
 import { safeNextPath } from '@/lib/auth/safe-next';
+import { signInDestination } from '@/lib/mail-address-ask';
 
 // WHERE A SIGN-IN LANDS. Somebody sent here from an application (pressing Apply on a job while
 // signed out, or a session that ended between two steps) goes back to it; everybody else lands on
@@ -116,10 +117,15 @@ async function startSession(userId: string, req: Request, ip: string | undefined
  *
  * Kept as a function rather than inlined so the three call sites keep reading as "the destination",
  * and async so none of them changes shape. The users.role read it used to make is gone with it.
+ *
+ * AND, WHILE THE OWNER ASKS FOR THEM, A PERSONAL ADDRESS FIRST. signInDestination() sends a person whose
+ * mailbox is open to them to the copies page, carrying this destination to go on to, until they have given a
+ * personal address for copies of their mail or said they have none (src/lib/mail-address-ask.ts). It is
+ * bounded and never throws: whatever happens to it, the sign-in goes on to the destination below.
  */
-async function destinationFor(_userId: string): Promise<string> {
+async function destinationFor(userId: string): Promise<string> {
   // A page this person was sent here from comes first; it is on this site by construction.
-  return nextDest || '/portal';
+  return signInDestination(userId, nextDest || '/portal');
 }
 
 let errorMsg = '';
@@ -173,10 +179,11 @@ if (Astro.request.method === 'POST') {
         if (method === 'face') {
           await withDbTimeout(db.execute(sql`UPDATE user_face_enrollments SET last_used_at = NOW() WHERE user_id = ${result.userId}`), 'portalLogin.faceUsed', 2000).catch(() => {});
         }
-        const dest = await destinationFor(result.userId);
         await startSession(result.userId, Astro.request, Astro.clientAddress, Astro.cookies);
         await withDbTimeout(db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, result.userId)), 'portalLogin.lastLogin', 2000).catch(() => {});
         clearPendingCookies(Astro.cookies);
+        // Asked only once the session is open, so nothing it reads can stand between a person and it.
+        const dest = await destinationFor(result.userId);
         return Astro.redirect(dest);
       }
     } catch (e: any) {
@@ -252,10 +259,11 @@ if (Astro.request.method === 'POST') {
             setPendingCookie(Astro.cookies, t);
             return Astro.redirect('/portal/login' + nextQuery);
           } else {
-            const dest = await destinationFor(u.id);
             await startSession(u.id, Astro.request, Astro.clientAddress, Astro.cookies);
             await withDbTimeout(db.update(users).set({ lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(users.id, u.id)), 'portalLogin.faceLastLogin', 2000).catch(() => {});
             clearPendingCookies(Astro.cookies);
+            // Asked only once the session is open, as in every arm.
+            const dest = await destinationFor(u.id);
             return Astro.redirect(dest);
           }
         }
