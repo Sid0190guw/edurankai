@@ -7,9 +7,16 @@ from the files instead of from memory. Update them in the same pull request as t
 |---|---|
 | [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) | Read first: the directives, where each is kept, the rules every change follows and the reading order. |
 | [MASTER_IMPLEMENTATION_STATUS.md](MASTER_IMPLEMENTATION_STATUS.md) | Each phase of the directive, its state and the evidence for it. Directive XX calls this file IMPLEMENTATION_STATUS.md. |
-| [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) | Directive XX requirement by requirement: state, files and next action or blocker. |
+| [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md) | Directives XX to XXV and the personal mailbox specification, requirement by requirement: state, files and next action or blocker. |
 | [ARCHITECTURAL_DECISIONS.md](ARCHITECTURAL_DECISIONS.md) | Decisions taken where the directives left room, why, and what would change them. |
 | [20_MEET_CALENDAR_FORMS.md](20_MEET_CALENDAR_FORMS.md) | The text of Directive XX, with requirement ids added. |
+| [21_APPLICANT_INTAKE_HR_ONBOARDING.md](21_APPLICANT_INTAKE_HR_ONBOARDING.md) | The text of Directive XXI, with requirement ids added. |
+| [22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md](22_CREDENTIALS_LEADERSHIP_DECISION_INTELLIGENCE.md) | The text of Directive XXII, with requirement ids added. |
+| [23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md](23_EMPLOYEE_JOURNEY_AND_ORGANISATIONAL_NEEDS.md) | The text of Directive XXIII, with requirement ids added. |
+| [24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md](24_DOCUMENT_DRIVEN_ORGANISATIONAL_EXECUTION.md) | The text of Directive XXIV, with requirement ids added. |
+| [25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md](25_PROFESSIONAL_DISCOVERY_AND_FUNCTIONAL_READINESS.md) | The text of Directive XXV, with requirement ids added. |
+| [PERSONAL_MAILBOX_SPECIFICATION.md](PERSONAL_MAILBOX_SPECIFICATION.md) | The owner's personal mailbox specification, sent with XXIV and XXV, with requirement ids added. |
+| [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) | The order Directives XXI to XXV are built in, slice by slice, and the owner decisions each part waits on. |
 | [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) | Every requirement of the recruitment specification, its state and its test. |
 | [CURRENT_SYSTEM_AUDIT.md](CURRENT_SYSTEM_AUDIT.md) | How the audit was done and where its public summary is. |
 | [ROLE_CAPABILITY_MATRIX.md](ROLE_CAPABILITY_MATRIX.md) | Where the role, skill, duty and feature catalogue lives and the rules it follows. |

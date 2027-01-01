@@ -142,6 +142,56 @@ anybody may open reads the registry (AD-1). The tables themselves are closed to 
 (row security on, their privileges taken away), so the application is the only way in. The founder's view of
 every requirement, aggregate where it concerns people, is slice N5.
 
-Slice N1 is built on this decision (this pull request). It grants no capability and changes no existing
+Slice N1 is built on this decision (#95). It grants no capability and changes no existing
 permission. If the owner decides that some office sees every requirement, that is a capability of its own in
 the authorisation layer, and the readers gain one condition.
+
+## AD-9. A document is read, not kept (proposed; the owner confirms)
+
+Directives XXIV and XXV ask for organisational documents to become proposals: plans, structures, onboarding
+requirements and resumes turned into teams, positions, tasks and forms. XXIV-2 also asks for the original files to be
+kept with their versions. The project's standing rule is that documents are never uploaded: they are links, and only a
+small photo is uploaded.
+
+So a document is read where it is opened, in the person's browser, by parsers the site serves itself. What reaches the
+server is what was read from it: the text, a hash of the file, its name and version, and who gave it, from which
+position and when. The file stays with the person. A proposal made from it cites its place in the text (page,
+paragraph, sheet or cell), so the trail from a task or a position back to the document survives without the file.
+The hash shows whether a file someone holds later is the one that was read.
+
+Nothing read from a document acts by itself. It is a proposal that a person edits and confirms. Each confirmed item
+is carried out by the writer that already owns it (`createTask()`, `createTeam()`, `createPosition()`,
+`assignEmployee()`, `raiseRequirement()`), which checks the person's authority as it does for anything typed by hand.
+A document's words are data: they never reach a permission check, or a model's instructions.
+
+Documents are read without a model first: headings, lists and tables. A language model is used only where the owner
+allows document text to be sent to one (owner decision 2 of XXIV and XXV), and then through the gateway
+(`src/lib/llm/gateway.ts`) and its usage log.
+
+What would change it: the owner deciding that documents may be uploaded (owner decision 1 of XXIV and XXV, which
+extends XXI's decision 5). Keeping original files would then need three things that do not exist for documents today:
+storage that is private by default, a retention period, and a purpose check on each read.
+
+## AD-10. Personal mailbox delivery uses a proven address, not a mailbox connection (proposed; the owner confirms)
+
+On 2026-12-31 the owner asked that people receive their EduRankAI mail in their personal mailbox too, through the
+company's own mail server and under the EduRankAI name. The specification sent with the request asks for each
+person's personal account to be connected with a send-only permission (PM-1, PM-2, PM-4). XXIV-38 draws the line:
+where delivery is the only need, use a verified destination address and no mailbox permission.
+
+So delivery to a personal mailbox is a send from the company's own server to an address the person has proved is
+theirs with a code (#105). Each person is asked for that address at sign-in (#106). Nothing reads a personal mailbox,
+holds its password or sends as the person, and the address is shown to nobody else.
+
+Sending through each person's own account is not built, because each way of doing it breaks another rule of the same
+texts:
+
+- Keeping the @edurankai.in sender through a personal account needs a password for the company's mail server entered
+  into that account. XXIV-37 forbids that.
+- Without that password, the mail leaves from the personal address. PM-4 forbids that.
+- The provider treats the send permission as sensitive. An application that asks for it must pass the provider's
+  verification, with a published privacy policy and a review.
+- Each person's account has its own sending limits. PM-4 says those must not carry organisational mail.
+
+What would change it: the owner deciding to build the connection anyway (owner decision 4 of XXIV and XXV), knowing
+the above.

@@ -1,6 +1,6 @@
 # Session handover
 
-Last updated: 2027-01-01.
+Last updated: 2027-01-02.
 
 ## Where things stand
 
@@ -314,7 +314,7 @@ Last updated: 2027-01-01.
   writes nothing; a refused form comes back with everything typed. Every setting made with a suggestion
   records it. It needs Create module tables (the `task-estimates` module). See
   [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("A suggested time from finished work").
-- Copies of EduRankAI mail in personal mailboxes (#105, checked live; the owner, 2027-01-01, and directive XXIV
+- Copies of EduRankAI mail in personal mailboxes (#105, checked live; the owner, 2026-12-31, and directive XXIV
   sections 36 to 40). Each person turns copies on for themselves at `/portal/employee/mail/copies` with a code
   sent to the personal address they give; every message that reaches their inbox from then is sent there as
   well, through the company mail server under the EduRankAI name, as a whole copy or, if they choose, a notice.
@@ -323,7 +323,7 @@ Last updated: 2027-01-01.
   addresses mostly hidden, every copy). It needs Create module tables (the `mail-personal-copies` module) and
   the switch **Mail: copies to personal addresses**. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Copies of
   EduRankAI mail in personal mailboxes").
-- Asked for a personal address at sign-in (this pull request; the owner's specification of 2027-01-01). While
+- Asked for a personal address at sign-in (#106, checked live; the owner's specification of 2026-12-31). While
   the switch **Mail: ask for a personal address at sign-in** is on, with copies on, a sign-in of anyone whose
   mailbox is open to them goes first to their copies page, until they confirm a personal address, have a code on
   its way, or say they have none ("I have no personal email address", recorded in
@@ -331,6 +331,17 @@ Last updated: 2027-01-01.
   mailbox asks; the workspace, the HR desk and the console's home ask once a day for whoever stays signed in. The
   check is bounded at 2.5 seconds and never stops a sign-in. It needs Create module tables pressed again (the
   column) and the switch. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Asked for a personal address at sign-in").
+- Directives XXIV and XXV and the personal mailbox specification, saved and traced (this pull request).
+  - The texts are in this folder with requirement ids: XXIV-0 to XXIV-48, XXV-0 to XXV-46 and PM-1 to PM-7.
+  - They are traced section by section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md):
+    - XXIV: 32 sections partly built and 17 not started;
+    - XXV: 37 partly built and 10 not started;
+    - the specification: 5 partly built, 1 deployed and not yet verified in use, and 1 not started.
+  - [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and XXV") has their order and six owner
+    decisions. The order is twenty-one slices of their own, with XXIV-48's ten priorities first.
+  - Two architectural decisions are proposed: AD-9 (a document is read, not kept) and AD-10 (personal mailbox
+    delivery uses a proven address).
+  - Nothing in the product changed.
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -340,22 +351,34 @@ Last updated: 2027-01-01.
   - a log of the mail people send from the company's addresses (#100);
   - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, #102), the
     time worked and the time left (D3, #103), and a suggested time from finished work (D4, #104).
-  Then the owner's request of 2027-01-01, mail in personal mailboxes: copies (#105), asking for a personal address
-  at sign-in (this pull request), then the rest in the order of item 8 of [REMAINING_WORK.md](REMAINING_WORK.md).
+  Then came the owner's request of 2026-12-31, mail in personal mailboxes: copies (#105) and asking for a personal
+  address at sign-in (#106). Then Directives XXIV and XXV and the specification were saved and traced (this pull
+  request). Next is the combined order in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and
+  XXV").
 
 ## How to resume
 
 0. Read [MASTER_SPECIFICATION.md](MASTER_SPECIFICATION.md) first; it gives the reading order.
 1. Read [RECRUITMENT_CHECKLIST.md](RECRUITMENT_CHECKLIST.md) and [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md).
-   Directives XXI (applicant intake, HR-controlled onboarding, organisational deployment), XXII
-   (credentials, leadership recommendations, the decision log, founder governance) and XXIII (employee
-   journey, people care, organisational needs) are saved in this folder and traced section by section in
-   [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). XXI slice 1 (intake integrity) is done,
-   and so is the decision registry's spine (B1, #92). B2, the six decisions in the registry, is done
-   (#93; AD-6: the owner confirms the decision and runs its schema). XXIII's HR partner register (J1, #94) and
-   requirement registry (N1, #95) are built (AD-7, AD-8; the owner runs their schemas). Then the owner's report
-   of 2026-12-30 (above, under "Where things stand"), then the plan's own order, which places Recruitment C3 (stored
-   acknowledgements, pay sources), Recruitment D (the adaptive application) and the HRMS slice inside XXI.
+   Five directives are saved in this folder, with the personal mailbox specification, and traced section by
+   section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md):
+   - XXI: applicant intake, HR-controlled onboarding, organisational deployment;
+   - XXII: credentials, leadership recommendations, the decision log, founder governance;
+   - XXIII: employee journey, people care, organisational needs;
+   - XXIV: documents into execution, onboarding forms, the workforce desk, task notices;
+   - XXV: professional discovery, team readiness, workspaces people can finish their work in.
+
+   Done so far:
+   - XXI slice 1 (intake integrity).
+   - The decision registry's spine (B1, #92).
+   - B2, the six decisions in the registry (#93; AD-6: the owner confirms the decision and runs its schema).
+   - XXIII's HR partner register (J1, #94) and requirement registry (N1, #95) are built (AD-7, AD-8; the owner
+     runs their schemas).
+   - The owner's report of 2026-12-30 and request of 2026-12-31 (above, under "Where things stand").
+
+   Next is the combined order in the build plan ("Directives XXIV and XXV: build order"): MAIL2, then
+   Recruitment C3 (stored acknowledgements, pay sources), then FORM1. Recruitment D (the adaptive application)
+   comes with DOC1.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.
 3. Before building on a table, read its writer and its `db/` file; a table only `ensureOnce()` creates
    may not exist in production.
@@ -366,3 +389,7 @@ Last updated: 2027-01-01.
 - Never invent an opening, a pay figure, a market source or an applicant.
 - Every internship is unpaid except `llm-engineering-intern`, decided by `publicCompensation()`.
 - Documents are links, not uploads; parsing happens in the browser.
+- The owner sent the personal-mail request, Directives XXIV and XXV and the specification on the evening of
+  2026-12-31, India time. The code comments of #105 and #106 call it 2027-01-01; the trackers say 2026-12-31.
+  Take times from GitHub or the site's `Date` header, not from the clock of the machine the work is done on,
+  which has run hours behind.
