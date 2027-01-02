@@ -50,10 +50,14 @@ export const DEFAULT_DAILY_CAP = 200;
 export const MAX_DAILY_CAP = 5000;
 /** Copies sent to one person in any 24 hours. The rest wait; this also bounds any loop. */
 export const PER_PERSON_DAILY_CAP = 60;
-/** The most copies one run sends. */
+/** The most copies one run sends, notices (src/lib/mail-notices.ts) included. */
 export const RUN_MAX_COPIES = 40;
+/** Claims of any kind one run makes, sent or not: a bound on the database work, as RUN_MAX_COPIES is on sending. */
+export const RUN_MAX_CLAIMS = RUN_MAX_COPIES * 3;
 /** Failed sends in a row after which a run stops: the mail server is refusing, and more tries cost nothing useful. */
 export const STOP_AFTER_FAILURES = 2;
+/** What a copy or a notice left claimed by a run that was cut off is recorded with. */
+export const CUT_OFF_ERROR = 'The mail server\'s answer never arrived: the run sending it was cut off. It may or may not have been delivered.';
 
 export const CODE_DIGITS = 6;
 export const CODE_TTL_MINUTES = 30;
@@ -382,19 +386,21 @@ export function fromLineName(name: unknown, email: unknown): string {
   return oneLine(addr.slice(0, Math.max(0, addr.lastIndexOf('@'))), 64);
 }
 
-const RULE_TEXT = '------------------------------------------------------------';
+/** The line between the note and the message in a copy's text. Also the notices' (src/lib/mail-notices-rule.ts). */
+export const RULE_TEXT = '------------------------------------------------------------';
 
-function paragraphsHtml(lines: readonly string[]): string {
+/** Lines already escaped, as paragraphs. Shared with the notices, so the two look alike in a personal inbox. */
+export function paragraphsHtml(lines: readonly string[]): string {
   return lines.map((l) => '<p style="margin:0 0 6px">' + l + '</p>').join('');
 }
 
-function boxHtml(inner: string): string {
+export function boxHtml(inner: string): string {
   return '<div style="border:1px solid #d6d3cc;border-radius:8px;padding:12px 14px;margin:0 0 16px;'
     + 'font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.5;color:#3f3c36;background:#f7f6f2">'
     + inner + '</div>';
 }
 
-function linkHtml(href: string, label: string): string {
+export function linkHtml(href: string, label: string): string {
   return '<a href="' + escapeHtml(href) + '" style="color:#7c2d12">' + escapeHtml(label) + '</a>';
 }
 

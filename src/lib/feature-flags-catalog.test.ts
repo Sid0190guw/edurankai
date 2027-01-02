@@ -25,6 +25,7 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/lib/schema-bootstrap', () => ({ operatorRun: () => false }));
 
 import { FLAG_CATALOG, featureSwitchState, isFeatureEnabled } from './feature-flags';
+import { NOTICES_SWITCH } from './mail-notices-rule';
 
 const SRC = resolve(__dirname, '..');
 function sources(dir: string, out: string[] = []): string[] {
@@ -56,6 +57,8 @@ describe('the site switches', () => {
   it('the switches for copies to personal addresses default to off: nothing is sent and nobody is asked until the owner turns them on', () => {
     expect(FLAG_CATALOG.find((f) => f.key === 'mailPersonalCopies')).toMatchObject({ env: 'MAIL_PERSONAL_COPIES', def: false, group: 'Mail' });
     expect(FLAG_CATALOG.find((f) => f.key === 'mailPersonalAddressAsk')).toMatchObject({ env: 'MAIL_PERSONAL_ADDRESS_ASK', def: false, group: 'Mail' });
+    // The notices to the same addresses (src/lib/mail-notices.ts), by the name the engine reads.
+    expect(FLAG_CATALOG.find((f) => f.key === NOTICES_SWITCH)).toMatchObject({ key: 'mailPersonalNotices', env: 'MAIL_PERSONAL_NOTICES', def: false, group: 'Mail' });
   });
 });
 

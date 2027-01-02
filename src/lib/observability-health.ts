@@ -510,6 +510,9 @@ export const BOOTSTRAP_MODULES: { module: string; table: string; owner: string }
   { module: 'Mail copies (personal addresses)', table: 'mail_personal_destinations', owner: 'src/lib/mail-copies-schema.ts' },
   { module: 'Mail copies (record of copies)', table: 'mail_personal_copies', owner: 'src/lib/mail-copies-schema.ts' },
   { module: 'Mail copies (settings)', table: 'mail_personal_copy_settings', owner: 'src/lib/mail-copies-schema.ts' },
+  // Absent, no notice goes to a personal address, the copies go on as before, and /admin/mail/copies says
+  // notices are not set up.
+  { module: 'Mail notices (record of notices)', table: 'mail_personal_notices', owner: 'src/lib/mail-notices-schema.ts' },
   // Absent, the board creates tasks without a time allowed and every task page says it is not switched on.
   { module: 'Task time allowed (record of settings)', table: 'employee_task_duration_changes', owner: 'src/lib/task-duration-schema.ts' },
   // Absent, every task page says asking for more time is not switched on, and nothing else changes.
@@ -709,6 +712,9 @@ export const BOOTSTRAP_COLUMNS: { module: string; table: string; column: string;
   // table, so a database where Create module tables was pressed in between has the table without it. Absent,
   // copies work as before and nobody is asked for a personal address at sign-in.
   { module: 'Mail copies: no personal address', table: 'mail_personal_destinations', column: 'none_declared_at', owner: 'src/lib/mail-copies-schema.ts' },
+  // From when notices go to personal addresses (the owner, 2026-12-31). Added to the copies' settings table, which
+  // exists wherever copies were set up, so the table check passes whatever happens to it. Absent, no notice is sent.
+  { module: 'Mail notices: since when', table: 'mail_personal_copy_settings', column: 'notices_from', owner: 'src/lib/mail-notices-schema.ts' },
 ];
 
 // ============================================================================================

@@ -4,7 +4,8 @@
 // and what a page can get wrong without any engine test noticing: who may open each page, what runs before what,
 // that the person's page can stop copies with the switch off but never start them, and that the two mailbox pages
 // ask for copies only when the switch reads true. The pages' inline scripts are never parsed by the build, so each
-// is compiled here.
+// is compiled here. And for notices (src/lib/mail-notices.ts): that both pages read them behind the same gates, that
+// the person's page says they go only when they do, and that the owner's record never says what kind anyone got.
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -117,6 +118,33 @@ describe('the person\'s page, /portal/employee/mail/copies', () => {
     expect(page).not.toMatch(/name="code"[^>]*pattern=/);
     expect(page).toContain('name="address" type="email" inputmode="email" autocomplete="email" maxlength="254" required');
   });
+
+  it('notices: read behind the gate, after a change is handled, only for this person, and once copies are readable', () => {
+    expect(fm).toMatch(/if \(access\.allowed\) \{\s*mine = await readMyCopies\(user\.id\);[^\n]*\n[^\n]*readCopySettings\(\)[^\n]*\n[^\n]*\n\s*if \(mine\.readiness === 'ready'\) \{\s*try \{ noticesOn = await noticesSwitchState\(\); \} catch \(e: any\) \{ logFail\('notices switch', e\); noticesOn = null; \}\s*myNotices = await readMyNotices\(user\.id\);\s*\}\s*\}/);
+    expect(fm.indexOf('noticesSwitchState()')).toBeGreaterThan(fm.indexOf('if (doneAt) return Astro.redirect(doneAt, 303);'));
+    expect(fm.match(/readMyNotices\(/g)).toHaveLength(1);
+    // Notices have no form of their own here: they follow copies, so the list of changes is the one above.
+    expect(page).not.toMatch(/value="notices?-/);
+  });
+
+  it('notices are said to go only with both switches on and their record there, and said before the sentences that use it', () => {
+    expect(fm).toContain("const noticesReady = !!myNotices && myNotices.readiness === 'ready';");
+    expect(fm).toContain('const noticesGo = noticesOn === true && switchOn === true && noticesReady;');
+    // doneSentence() reads noticesGo, and is first called for doneText: `const` is not hoisted.
+    expect(fm.indexOf('const noticesGo =')).toBeLessThan(fm.indexOf('const doneText ='));
+    expect(page).toContain('{noticesGo && (\n              <li>\n                Your EduRankAI notices as well');
+    // A read that failed is said, not left looking like none sent.
+    expect(fm).toContain("const noticesUnread = noticesOn === true && switchOn === true && !!myNotices && myNotices.readiness === 'unknown';");
+    expect(page).toContain('{ready && noticesUnread && (');
+  });
+
+  it('the person\'s own list of notices says whether each went whole, and links to the notices themselves', () => {
+    const mapping = fm.slice(fm.indexOf('const recentNotices = '), fm.indexOf('const noticesUnread'));
+    expect(mapping).toContain("form: l.status === 'skipped' || !l.kind ? '' : noticeFormWording(l.kind),");
+    expect(mapping).not.toMatch(/\.title\b|\.body\b|\.type\b/);
+    expect(page).toContain('<h2 class="cp-h2">Your last notices</h2>');
+    expect(page).toContain('themselves are in <a href={NOTIFICATIONS_PAGE}>your notifications</a>.');
+  });
 });
 
 describe('the owner\'s page, /admin/mail/copies', () => {
@@ -153,6 +181,45 @@ describe('the owner\'s page, /admin/mail/copies', () => {
   it('shows no subject, no body and no whole address', () => {
     expect(page).not.toMatch(/\.subject\b|\.body(Text|Html)?\b|pendingAddress|\.email\b/);
     expect(page).toContain('<td class="mono">{p.address}</td>');
+  });
+
+  it('reads notices behind the same gate and audit, and only once the tables for copies are there', () => {
+    const gate = fm.indexOf("if (!can(user, 'settings.edit')) return Astro.redirect('/admin/mail');");
+    const guarded = fm.indexOf('if (audit.ok) {');
+    for (const call of ['noticesSwitchState()', 'readNoticeOverview()', 'readNoticeLog(noticeBefore)']) {
+      expect(fm.indexOf(call), call).toBeGreaterThan(gate);
+      expect(fm.indexOf(call), call).toBeGreaterThan(guarded);
+    }
+    const block = fm.slice(guarded, fm.indexOf('\n}', guarded));
+    expect(block).toContain('try { noticesOn = await noticesSwitchState(); }');
+    expect(block).toMatch(/if \(overview\.readiness === 'ready'\) \{\s*noticeOverview = await readNoticeOverview\(\);\s*noticeLog = await readNoticeLog\(noticeBefore\);\s*\}/);
+    expect(fm).toContain("const noticeBefore = String(Astro.url.searchParams.get('nbefore') || '').slice(0, 80) || null;");
+    // Paging either record is a look at older lines, and is audited as one.
+    expect(fm).toContain("const audit = await auditCopiesView(String(user.id || ''), !!before || !!noticeBefore);");
+  });
+
+  it('the record of notices says who, when and what became of it: never the kind, the form, or what one said', () => {
+    expect(page).not.toMatch(/noticeFormWording|\.title\b|\.type\b|\.form\b/);
+    const mapping = fm.slice(fm.indexOf('const noticeLogLines = '), fm.indexOf('const olderNoticesHref'));
+    expect(mapping.length).toBeGreaterThan(100);
+    expect(mapping).not.toMatch(/\.kind\b/);
+    expect(page).toContain('<tr><th>When</th><th>Person</th><th>What became of it</th><th>Tries</th><th>Mail server said</th></tr>');
+  });
+
+  it('each record pages on its own, keeping the other where it is, and lands on its own table', () => {
+    expect(fm).toContain("const olderHref = log && log.older ? pageHref(log.older, noticeBefore, 'every-copy') : null;");
+    expect(fm).toContain("const newestHref = before ? pageHref(null, noticeBefore, 'every-copy') : null;");
+    expect(fm).toContain("const olderNoticesHref = noticeLog && noticeLog.older ? pageHref(before, noticeLog.older, 'every-notice') : null;");
+    expect(fm).toContain("const newestNoticesHref = noticeBefore ? pageHref(before, null, 'every-notice') : null;");
+    expect(page).toContain('<h2 id="every-copy">Every copy</h2>');
+    expect(page).toContain('<h2 id="every-notice">Every notice</h2>');
+  });
+
+  it('says why no notice is sent while the record of notices is missing, and what notices may use of the daily number', () => {
+    expect(fm).toContain("? 'On, but no notice is sent yet: press Create module tables on Platform setup once more.");
+    expect(page).toContain('(the mail-personal-notices row creates it)');
+    expect(fm).toContain('const noticeShare = noticeDailyCap(settings ? settings.dailyCap : DEFAULT_DAILY_CAP);');
+    expect(fm).toContain('const noticesWork = noticesOn === true && sendingReady && noticesReadiness === \'ready\';');
   });
 });
 
