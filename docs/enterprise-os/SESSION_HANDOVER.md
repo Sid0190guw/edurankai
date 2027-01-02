@@ -331,7 +331,7 @@ Last updated: 2027-01-02.
   mailbox asks; the workspace, the HR desk and the console's home ask once a day for whoever stays signed in. The
   check is bounded at 2.5 seconds and never stops a sign-in. It needs Create module tables pressed again (the
   column) and the switch. See [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Asked for a personal address at sign-in").
-- Directives XXIV and XXV and the personal mailbox specification, saved and traced (this pull request).
+- Directives XXIV and XXV and the personal mailbox specification, saved and traced (#107, checked live).
   - The texts are in this folder with requirement ids: XXIV-0 to XXIV-48, XXV-0 to XXV-46 and PM-1 to PM-7.
   - They are traced section by section in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md):
     - XXIV: 32 sections partly built and 17 not started;
@@ -342,6 +342,18 @@ Last updated: 2027-01-02.
   - Two architectural decisions are proposed: AD-9 (a document is read, not kept) and AD-10 (personal mailbox
     delivery uses a proven address).
   - Nothing in the product changed.
+- Each person's EduRankAI notices at their personal address (MAIL2, #108; the owner's request of 2026-12-31, PM-3
+  and XXIV-38). While the switch **Mail: notices to personal addresses** is on, with copies on, each notice in a
+  person's bell goes to the personal address their copies go to, in the same runs and within the same daily
+  number (at most half of it, and 30 a person a day).
+  - Routine work goes whole, with a link. Everything else says only that a notice is waiting, with a link that
+    needs sign-in and nothing about what it is; that is always so for health, conduct, leave, pay and the like,
+    and for everyone who chose notices only.
+  - A notice that announces mail, a channel post, the activity roll-up and a learning nudge are never sent.
+  - The owner's page shows the notices' counts, cost and record, never what kind anyone was sent. The person's
+    page lists their own last ten.
+  - It needs Create module tables pressed again (the `mail-personal-notices` module) and the switch. See
+    [TEST_EVIDENCE.md](TEST_EVIDENCE.md) ("Notices at the personal address").
 - The owner's report of 2026-12-30 comes before the plan's next slice, one pull request each:
   - inbound mail (#96, and the lookup it left refusing every message, #99);
   - the HR letters (offer, completion certificate, recommendation, warning) on the HR desk, for the HR
@@ -352,9 +364,9 @@ Last updated: 2027-01-02.
   - the task-wise durations: the time allowed for each task (D1, #101), asking for more time (D2, #102), the
     time worked and the time left (D3, #103), and a suggested time from finished work (D4, #104).
   Then came the owner's request of 2026-12-31, mail in personal mailboxes: copies (#105) and asking for a personal
-  address at sign-in (#106). Then Directives XXIV and XXV and the specification were saved and traced (this pull
-  request). Next is the combined order in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and
-  XXV").
+  address at sign-in (#106). Then Directives XXIV and XXV and the specification were saved and traced (#107), and
+  the first slice of their order sent each person's notices to the same address (MAIL2, #108). Next is the rest of
+  the combined order in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and XXV").
 
 ## How to resume
 
@@ -375,8 +387,9 @@ Last updated: 2027-01-02.
    - XXIII's HR partner register (J1, #94) and requirement registry (N1, #95) are built (AD-7, AD-8; the owner
      runs their schemas).
    - The owner's report of 2026-12-30 and request of 2026-12-31 (above, under "Where things stand").
+   - MAIL2, the first slice of the combined order for XXIV and XXV (#108).
 
-   Next is the combined order in the build plan ("Directives XXIV and XXV: build order"): MAIL2, then
+   Next in the combined order in the build plan ("Directives XXIV and XXV", "The combined order from here"):
    Recruitment C3 (stored acknowledgements, pay sources), then FORM1. Recruitment D (the adaptive application)
    comes with DOC1.
 2. Read [REMAINING_WORK.md](REMAINING_WORK.md) for the order after that.

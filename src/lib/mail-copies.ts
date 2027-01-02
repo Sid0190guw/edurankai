@@ -32,6 +32,11 @@
 // ASKED AT SIGN-IN. While the owner's switch mailPersonalAddressAsk is on, a person with a mailbox is sent to
 // their copies page at each sign-in until they confirm an address, have a code on its way, or say they have none
 // (declareNoPersonalAddress); the check is src/lib/mail-address-ask.ts and its rule mail-address-ask-rule.ts.
+//
+// NOTICES TOO. While the owner's switch mailPersonalNotices is on as well, the same run sends the person's
+// EduRankAI notices to the same address, once no mail is due (src/lib/mail-notices.ts, the rules in
+// mail-notices-rule.ts): whole for routine kinds, and for every other kind only that a notice is waiting. They count
+// against the same daily numbers, and may use at most half of the owner's.
 import { randomUUID } from 'node:crypto';
 import { db } from '@/lib/db';
 import { sql } from 'drizzle-orm';
@@ -47,9 +52,14 @@ import { textIn, uuidIn } from '@/lib/pg-array';
 import { reasonOf, sqlStateOf } from '@/lib/mail-inbound-clean';
 import { decodeCursor, encodeCursor } from '@/lib/mail-log-rule';
 import {
+  noticeSentCounts, noticesSwitchedOff, noticeTallyOf, sendDueNotices, startNotices,
+  type Gate, type NoticeTally, type PersonFacts, type SharedRun,
+} from '@/lib/mail-notices';
+import { noticeDailyCap } from '@/lib/mail-notices-rule';
+import {
   CODE_GAP_SECONDS, CODE_MAX_TRIES, CODE_TTL_MINUTES, CODES_PER_DAY, COPIES_PAGE, COPY_LEASE_MINUTES,
-  COPY_MAX_ATTEMPTS, COPY_WINDOW_DAYS, DEFAULT_DAILY_CAP, FLUSH_LEASE_SECONDS, MAILBOX_PAGE, PER_PERSON_DAILY_CAP,
-  RUN_MAX_COPIES, STOP_AFTER_FAILURES,
+  COPY_MAX_ATTEMPTS, COPY_WINDOW_DAYS, CUT_OFF_ERROR, DEFAULT_DAILY_CAP, FLUSH_LEASE_SECONDS, MAILBOX_PAGE,
+  PER_PERSON_DAILY_CAP, RUN_MAX_CLAIMS, RUN_MAX_COPIES, STOP_AFTER_FAILURES,
   addressProblem, afterFailure, buildCopy, cleanCode, codeHash, codeMatches, codeMessage, codeRequestProblem,
   decideCopy, destinationState, isCompanyAddress, isCopyMode, isOutsideMode, istDay, keptError, maskAddress, newCode,
   newSalt, normalizeAddress, parseDailyCap, recordedKind, serverSaid,
@@ -72,11 +82,8 @@ const num = (v: unknown): number => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 };
-/** Claims of any kind one run makes, sent or not: a bound on the database work, as RUN_MAX_COPIES is on sending. */
-const RUN_MAX_CLAIMS = RUN_MAX_COPIES * 3;
 /** With less time than this left, a run gives its lease back instead of looking once more (runCopies). */
 const LOOK_AGAIN_MIN_MS = 3000;
-const CUT_OFF_ERROR = 'The mail server\'s answer never arrived: the run sending it was cut off. It may or may not have been delivered.';
 
 export type Readiness = 'ready' | 'not-set-up' | 'unknown';
 
@@ -549,6 +556,7 @@ export interface CopyRun {
   /** Why nothing, or not everything, was sent. Null when the run found nothing more to do. */
   stopped: null | 'switch-off' | 'switch-unreadable' | 'not-set-up' | 'no-transport' | 'busy' | 'daily-number'
     | 'time' | 'run-limit' | 'failures' | 'failed';
+  /** Sent: copies and notices together, as the daily numbers count them. `notices` has the notices' own part. */
   sent: number;
   skipped: number;
   /** Failed and to be tried again. */
@@ -558,10 +566,12 @@ export interface CopyRun {
   /** Left for a later run: one person's daily number was reached, or whether they may open their mailbox could not be read. */
   deferred: number;
   error: string | null;
+  /** The notices (src/lib/mail-notices.ts): whether they were looked for, and their part of the counts above. */
+  notices: NoticeTally;
 }
 
-const runOf = (stopped: CopyRun['stopped'], error: string | null = null): CopyRun => ({
-  ran: false, stopped, sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error,
+const runOf = (stopped: CopyRun['stopped'], error: string | null = null, notices: NoticeTally = noticeTallyOf('not-reached')): CopyRun => ({
+  ran: false, stopped, sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error, notices,
 });
 
 export interface CopySettings {
@@ -589,23 +599,14 @@ export async function readCopySettings(): Promise<CopySettings> {
   };
 }
 
-type Gate = 'open' | 'closed' | 'suspended' | 'unknown';
-
 /** What one work item carries: the copy (or the message not yet copied), the person, and the message's header facts. */
-interface Item {
+interface Item extends PersonFacts {
   copy_id: string | null;
   copy_status: string | null;
-  user_id: string;
   message_id: string;
   attempts: number;
   address: string;
   mode: string;
-  user_email: string | null;
-  user_role: string | null;
-  user_active: boolean | null;
-  user_department: string | null;
-  user_handle: string | null;
-  user_mailbox: string | null;
   thread_id: string | null;
   folder: string | null;
   rfc_message_id: string | null;
@@ -728,7 +729,11 @@ async function markFailed(copyId: string, kind: 'full' | 'notice' | null, next: 
   `);
 }
 
-/** Copies stop for a person whose mailbox closed. They confirm an address again to restart them. */
+/**
+ * Copies stop for a person whose mailbox closed. They confirm an address again to restart them. Their notices stop
+ * with them: the notices look only at people whose copies are on, and a notice of theirs waiting to be tried again
+ * is given up on when the next run begins its notices (startNotices in src/lib/mail-notices.ts).
+ */
 async function closeDestination(userId: string): Promise<void> {
   const changed = rows(await db.execute(sql`
     WITH d AS (
@@ -743,8 +748,8 @@ async function closeDestination(userId: string): Promise<void> {
   await audit({ actor: null, person: userId, action: 'mail.copies.closed', diff: { reason: 'mailbox-closed' } });
 }
 
-/** Whether a person may open their mailbox now, from the gate the mailbox itself uses. */
-async function gateOf(it: Item): Promise<Gate> {
+/** Whether a person may open their mailbox now, from the gate the mailbox itself uses. Asked for notices too. */
+async function gateOf(it: PersonFacts): Promise<Gate> {
   if (it.user_active !== true) return 'closed';
   try {
     const a = await canUseMailbox({
@@ -772,66 +777,134 @@ async function gateOf(it: Item): Promise<Gate> {
  * `lookAgain`, from runCopies(), is asked when a look finds nothing new: true means a call found the lease taken
  * meanwhile, so its message may have arrived after that look, and this run looks once more; false means the
  * lease has been given back.
+ *
+ * `notices`, from runCopies(), is the notices switch as it read it (src/lib/mail-notices.ts). On: each time no mail
+ * is due, the notices that are due are sent, in what is left of the same budget, run limit and numbers, before the
+ * run looks again; mail always goes first. Off: from when notices go is forgotten, so nothing from while it was off
+ * is sent when it comes back on. On, off or unreadable, the notices sent in the last 24 hours count against the
+ * daily numbers. Left out, notices play no part in the run at all.
  */
-export async function sendDueCopies(opts: { budgetMs: number; clock?: () => number; lookAgain?: () => Promise<boolean> }): Promise<CopyRun> {
+export async function sendDueCopies(opts: {
+  budgetMs: number;
+  clock?: () => number;
+  lookAgain?: () => Promise<boolean>;
+  notices?: 'on' | 'off' | 'unreadable';
+}): Promise<CopyRun> {
   const clock = opts.clock || Date.now;
   const started = clock();
-  const out: CopyRun = { ran: true, stopped: null, sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null };
+  const notices = noticeTallyOf(opts.notices === 'off' ? 'switch-off' : opts.notices === 'unreadable' ? 'switch-unreadable' : 'not-reached');
+  const out: CopyRun = { ran: true, stopped: null, sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null, notices };
+  const early = (stopped: CopyRun['stopped'], error: string | null = null): CopyRun => runOf(stopped, error, notices);
 
   let settings: CopySettings;
   try {
     settings = await readCopySettings();
   } catch (e) {
-    if (isNotSetUp(e)) return runOf('not-set-up');
+    if (isNotSetUp(e)) return early('not-set-up');
     logFail('sendDueCopies settings', e);
-    return runOf('failed', reasonOf(e));
+    return early('failed', reasonOf(e));
   }
 
   const cfg = await getMailConfig();
   const sender = cfg.fromAddress || cfg.smtpUser;
-  if (cfg.readError || !cfg.smtpHost || !sender) return runOf('no-transport');
+  if (cfg.readError || !cfg.smtpHost || !sender) return early('no-transport');
 
-  let room: number;
+  let used: number;
   const sentTo = new Map<string, number>();
-  const skipPeople = new Set<string>();
-  const gates = new Map<string, Gate>();
-  const seen = new Set<string>();
+  const noticesTo = new Map<string, number>();
   const confidential = confidentialAddresses();
   try {
     const total = rows(await db.execute(sql`
       SELECT COUNT(*)::int AS n FROM mail_personal_copies c WHERE c.sent_at > NOW() - INTERVAL '24 hours'
     `))[0];
-    room = settings.dailyCap - num(total?.n);
-    if (room <= 0) return { ...out, stopped: 'daily-number' };
+    used = num(total?.n);
+    if (settings.dailyCap - used <= 0) return { ...out, stopped: 'daily-number' };
     for (const r of rows(await db.execute(sql`
       SELECT c.user_id, COUNT(*)::int AS n FROM mail_personal_copies c
        WHERE c.sent_at > NOW() - INTERVAL '24 hours'
        GROUP BY c.user_id
-    `))) {
-      sentTo.set(String(r.user_id), num(r.n));
-      if (num(r.n) >= PER_PERSON_DAILY_CAP) skipPeople.add(String(r.user_id));
-    }
+    `))) sentTo.set(String(r.user_id), num(r.n));
   } catch (e) {
-    if (isNotSetUp(e)) return runOf('not-set-up');
+    if (isNotSetUp(e)) return early('not-set-up');
     logFail('sendDueCopies counts', e);
-    return runOf('failed', reasonOf(e));
+    return early('failed', reasonOf(e));
   }
 
-  let attempted = 0;
-  let claims = 0;
-  let failuresInARow = 0;
+  // The notices sent count against the same numbers, whatever their switch says now.
+  let noticeRoom = 0;
+  if (opts.notices) {
+    const n = await noticeSentCounts();
+    if (n.ok) {
+      used += n.total;
+      for (const [uid, k] of n.perPerson) {
+        noticesTo.set(uid, k);
+        sentTo.set(uid, (sentTo.get(uid) || 0) + k);
+      }
+      noticeRoom = noticeDailyCap(settings.dailyCap) - n.total;
+      if (opts.notices === 'off') await noticesSwitchedOff();
+    } else if (!n.notSetUp) {
+      // Without them the daily numbers cannot be kept, so nothing is sent.
+      notices.why = 'failed';
+      notices.error = n.error;
+      return early('failed', n.error);
+    } else if (opts.notices === 'on') {
+      notices.why = 'not-set-up';
+    }
+  }
+  if (settings.dailyCap - used <= 0) return { ...out, stopped: 'daily-number' };
+
+  const skipPeople = new Set<string>();
+  for (const [uid, n] of sentTo) if (n >= PER_PERSON_DAILY_CAP) skipPeople.add(uid);
+  const run: SharedRun = {
+    started, clock, budgetMs: opts.budgetMs, sender,
+    room: settings.dailyCap - used, noticeRoom, sentTo, noticesTo, skipPeople,
+    gates: new Map<string, Gate>(), attempted: 0, claims: 0, failuresInARow: 0, noticesSeen: new Set<string>(),
+    gate: gateOf,
+    close: closeDestination,
+    mailboxOf: (p) => mailboxAddressOf({ internal_handle: p.user_handle, mailbox_address: p.user_mailbox, email: p.user_email }),
+  };
+  const seen = new Set<string>();
+  // Notices go in this run while their switch is on and their record is there, until their share is used.
+  let noticesBegun = false;
+  let noticesDone = opts.notices !== 'on' || notices.why === 'not-set-up';
   // Look again until a look finds nothing new: mail that arrives while this run sends is sent by it too.
   for (;;) {
     let items: Item[];
     try {
-      items = (await dueItems(RUN_MAX_COPIES, Array.from(skipPeople), confidential))
+      items = (await dueItems(RUN_MAX_COPIES, Array.from(run.skipPeople), confidential))
         .filter((i) => !seen.has(String(i.user_id) + ':' + String(i.message_id)));
     } catch (e) {
-      if (isNotSetUp(e)) return runOf('not-set-up');
+      if (isNotSetUp(e)) return early('not-set-up');
       logFail('sendDueCopies due', e);
       return { ...out, stopped: 'failed', error: reasonOf(e) };
     }
     if (!items.length) {
+      // No mail due. The notices now, after the mail, so a day of notices never holds a message back.
+      if (!noticesDone) {
+        if (!noticesBegun) {
+          const s = await startNotices();
+          if (s.ok) {
+            noticesBegun = true;
+            notices.ran = true;
+            notices.why = null;
+          } else {
+            noticesDone = true;
+            notices.why = s.notSetUp ? 'not-set-up' : 'failed';
+            notices.error = s.error;
+          }
+        }
+        if (noticesBegun) {
+          const r = await sendDueNotices(run, out, notices);
+          if (r.stopped === 'notice-share') {
+            // Their share of the daily number is used: the rest wait, and the mail goes on.
+            notices.stopped = 'notice-share';
+            noticesDone = true;
+          } else if (r.stopped) {
+            notices.stopped = r.stopped;
+            return { ...out, stopped: r.stopped, error: r.error || out.error };
+          }
+        }
+      }
       // Nothing more. Mail delivered after that look, whose page then found the lease taken, is looked for once
       // more while there is time; with too little left, it goes with the next run.
       if (!opts.lookAgain || opts.budgetMs - (clock() - started) < LOOK_AGAIN_MIN_MS) return out;
@@ -850,24 +923,24 @@ export async function sendDueCopies(opts: { budgetMs: number; clock?: () => numb
     for (const it of items) {
       seen.add(String(it.user_id) + ':' + String(it.message_id));
       const uid = String(it.user_id);
-      if (skipPeople.has(uid)) { out.deferred++; continue; }
+      if (run.skipPeople.has(uid)) { out.deferred++; continue; }
       if (clock() - started >= opts.budgetMs) { out.stopped = 'time'; return out; }
-      if (attempted >= RUN_MAX_COPIES || claims >= RUN_MAX_CLAIMS) { out.stopped = 'run-limit'; return out; }
-      if (room <= 0) { out.stopped = 'daily-number'; return out; }
-      if ((sentTo.get(uid) || 0) >= PER_PERSON_DAILY_CAP) { skipPeople.add(uid); out.deferred++; continue; }
-      if (!gates.has(uid)) gates.set(uid, await gateOf(it));
-      const gate = gates.get(uid) as Gate;
-      if (gate === 'unknown') { skipPeople.add(uid); out.deferred++; continue; }
+      if (run.attempted >= RUN_MAX_COPIES || run.claims >= RUN_MAX_CLAIMS) { out.stopped = 'run-limit'; return out; }
+      if (run.room <= 0) { out.stopped = 'daily-number'; return out; }
+      if ((run.sentTo.get(uid) || 0) >= PER_PERSON_DAILY_CAP) { run.skipPeople.add(uid); out.deferred++; continue; }
+      if (!run.gates.has(uid)) run.gates.set(uid, await gateOf(it));
+      const gate = run.gates.get(uid) as Gate;
+      if (gate === 'unknown') { run.skipPeople.add(uid); out.deferred++; continue; }
 
       try {
         const claim = it.copy_id ? await reclaim(it) : await claimNew(it);
         if (!claim) continue;
-        claims++;
+        run.claims++;
         if (gate === 'closed') {
           await markSkipped(claim.id, 'mailbox-closed');
           await closeDestination(uid);
           // Their destination is closed now, so the next look leaves them out by itself.
-          skipPeople.add(uid);
+          run.skipPeople.add(uid);
           out.skipped++;
           continue;
         }
@@ -901,7 +974,7 @@ export async function sendDueCopies(opts: { budgetMs: number; clock?: () => numb
           bodyText = b?.body_text == null ? null : String(b.body_text);
           bodyHtml = b?.body_html == null ? null : String(b.body_html);
         }
-        const mailbox = mailboxAddressOf({ internal_handle: it.user_handle, mailbox_address: it.user_mailbox, email: it.user_email });
+        const mailbox = run.mailboxOf(it);
         const threadPath = MAILBOX_PAGE + '?folder=inbox' + (it.thread_id ? '&thread=' + encodeURIComponent(String(it.thread_id)) : '');
         const msg = buildCopy(decision.kind, {
           copyId: claim.id,
@@ -920,7 +993,7 @@ export async function sendDueCopies(opts: { budgetMs: number; clock?: () => numb
           hasAttachments: it.has_attachments === true,
           noticeWhy: it.mode === 'notice' ? 'person' : 'outside',
         });
-        attempted++;
+        run.attempted++;
         const res = await sendExternal({
           from: msg.fromIsWriter ? outboundFrom(msg.fromName, 'EduRankAI', sender) : outboundFrom('', msg.fromName, sender),
           // The headers name the EduRankAI address (the personal one only for a person who has none on record);
@@ -940,15 +1013,15 @@ export async function sendDueCopies(opts: { budgetMs: number; clock?: () => numb
         if (res.ok) {
           await markSent(claim.id, kind);
           out.sent++;
-          room--;
-          sentTo.set(uid, (sentTo.get(uid) || 0) + 1);
-          failuresInARow = 0;
+          run.room--;
+          run.sentTo.set(uid, (run.sentTo.get(uid) || 0) + 1);
+          run.failuresInARow = 0;
         } else {
           const next = afterFailure(claim.attempts + 1);
           await markFailed(claim.id, kind, next, keptError(res.error), true);
           if (next.status === 'failed') out.failed++; else out.retrying++;
-          failuresInARow++;
-          if (res.provider === 'none' || failuresInARow >= STOP_AFTER_FAILURES) { out.stopped = 'failures'; return out; }
+          run.failuresInARow++;
+          if (res.provider === 'none' || run.failuresInARow >= STOP_AFTER_FAILURES) { out.stopped = 'failures'; return out; }
         }
       } catch (e) {
         // The database, not the mail server. Whatever this copy's row says now is what the next run reads:
@@ -962,7 +1035,8 @@ export async function sendDueCopies(opts: { budgetMs: number; clock?: () => numb
 
 /**
  * One run, if no other is running: checks the switch (an unreadable switch sends nothing), takes the lease, sends
- * within `budgetMs`, gives the lease back. What /api/mail/copies/flush and the inbound poll call.
+ * within `budgetMs`, gives the lease back. What /api/mail/copies/flush and the inbound poll call. The notices
+ * switch is read once the lease is this run's, and the notices go in the same run (sendDueCopies).
  *
  * A call that finds the lease taken does nothing itself, but the statement that found it taken also marks it
  * (flush_again), and the run holding it reads and clears that mark in the statement that would give the lease
@@ -1008,7 +1082,11 @@ export async function runCopies(opts: { budgetMs: number; clock?: () => number }
     return false;
   };
   try {
-    return await sendDueCopies({ budgetMs: opts.budgetMs, clock: opts.clock, lookAgain });
+    // Read here, not before the lease: a call that finds the run busy reads nothing more. By its name, as the
+    // catalogue's test looks for it (NOTICES_SWITCH in src/lib/mail-notices-rule.ts is the same name).
+    const noticesOn = await featureSwitchState('mailPersonalNotices');
+    const notices = noticesOn === true ? 'on' : noticesOn === null ? 'unreadable' : 'off';
+    return await sendDueCopies({ budgetMs: opts.budgetMs, clock: opts.clock, lookAgain, notices });
   } catch (e) {
     logFail('runCopies', e);
     return runOf('failed', reasonOf(e));

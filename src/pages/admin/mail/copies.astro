@@ -17,6 +17,12 @@
 // THE VIEW IS AUDITED FIRST, AND NOTHING IS READ WHEN THAT FAILS. A setting saved is audited before it is
 // written, and not written when the audit line cannot be. Nothing here shows a subject, a body or a whole
 // personal address: a line says who, when, whether a copy or a notice, and what the mail server answered.
+//
+// NOTICES TOO. The third switch, mailPersonalNotices, also sends each person whose copies are on their EduRankAI
+// notices (src/lib/mail-notices.ts), in the same runs and within the same daily number. This page says whether
+// that works, what it sends and costs, and keeps its own record, paged on its own (?nbefore=). That record never
+// says which kind of notice anyone was sent, or whether it went whole: that would say who was sent a notice about
+// their health or their pay. It shows who, when, and what became of it.
 import AdminLayout from '@/layouts/AdminLayout.astro';
 import { can } from '@/lib/auth/permissions';
 import { transportStatus } from '@/lib/mail-transport';
@@ -28,6 +34,10 @@ import {
   ACCOUNT_DAILY_LIMIT, COPIES_ADMIN_PAGE, COPIES_PAGE, DEFAULT_DAILY_CAP, MAX_DAILY_CAP, PER_PERSON_DAILY_CAP,
   copyStatusWording, istStamp, kindWording,
 } from '@/lib/mail-copies-rule';
+import {
+  NOTICE_LOG_PAGE_SIZE, noticesSwitchState, readNoticeLog, readNoticeOverview, type NoticeOverview,
+} from '@/lib/mail-notices';
+import { NOTICE_PER_PERSON_DAILY_CAP, NOTICE_WINDOW_HOURS, noticeDailyCap, noticeStatusWording } from '@/lib/mail-notices-rule';
 
 const user = Astro.locals.user as any;
 if (!user) return Astro.redirect('/admin/login');
@@ -36,6 +46,8 @@ if (!can(user, 'settings.edit')) return Astro.redirect('/admin/mail');
 // Everything the markup reads is declared here, before it. `const` is not hoisted.
 const logFail = (tag: string, e: any) => console.error('[admin/mail/copies] ' + tag, e?.cause?.message || e?.message);
 const before = String(Astro.url.searchParams.get('before') || '').slice(0, 80) || null;
+// The record of notices pages on its own, so each record keeps its place while the other moves.
+const noticeBefore = String(Astro.url.searchParams.get('nbefore') || '').slice(0, 80) || null;
 
 let saveProblem = '';
 let typedCap = '';
@@ -56,18 +68,27 @@ if (Astro.request.method === 'POST') {
 }
 const saved = Astro.request.method === 'GET' && Astro.url.searchParams.get('saved') === '1';
 
-const audit = await auditCopiesView(String(user.id || ''), !!before);
+const audit = await auditCopiesView(String(user.id || ''), !!before || !!noticeBefore);
 let switchOn: boolean | null = null;
 let askOn: boolean | null = null;
+let noticesOn: boolean | null = null;
 let transport: { mode: string; detail: string } | null = null;
 let overview: CopyOverview | null = null;
 let log: Awaited<ReturnType<typeof readCopyLog>> | null = null;
+let noticeOverview: NoticeOverview | null = null;
+let noticeLog: Awaited<ReturnType<typeof readNoticeLog>> | null = null;
 if (audit.ok) {
   try { switchOn = await copiesSwitchState(); } catch (e: any) { logFail('switch', e); switchOn = null; }
   try { askOn = await askSwitchState(); } catch (e: any) { logFail('ask switch', e); askOn = null; }
+  try { noticesOn = await noticesSwitchState(); } catch (e: any) { logFail('notices switch', e); noticesOn = null; }
   try { transport = await transportStatus(); } catch (e: any) { logFail('transport', e); transport = null; }
   overview = await readCopyOverview();
   log = await readCopyLog(before);
+  // Notices stand on the tables for copies: without them there is nothing of notices to read.
+  if (overview.readiness === 'ready') {
+    noticeOverview = await readNoticeOverview();
+    noticeLog = await readNoticeLog(noticeBefore);
+  }
 }
 
 const settings = overview ? overview.settings : null;
@@ -108,6 +129,31 @@ const askText = askOn === true
     : 'The switch could not be read just now, so nobody is being asked.';
 const askWorks = askOn === true && switchOn === true && !!overview && overview.readiness === 'ready' && overview.askReadiness === 'ready';
 const askClass = 'flash ' + (askWorks ? 'good' : askOn === null ? 'bad' : 'warn');
+// The third switch: notices. It sends only with the first on, and only once the record of notices is there, which
+// Create module tables adds (the mail-personal-notices row) after the tables for copies.
+const noticesReadiness = noticeOverview ? noticeOverview.readiness : 'unknown';
+const noticesFrom = noticeOverview && noticeOverview.from ? istStamp(noticeOverview.from) : '';
+const noticesText = noticesOn === true
+  ? (switchOn !== true
+    ? 'On, but no notice is sent while the switch above for copies is not on.'
+    : !overview || overview.readiness === 'unknown'
+      ? 'On.'
+      : overview.readiness === 'not-set-up'
+        ? 'On, but no notice is sent until the tables are set up (below).'
+        : noticesReadiness === 'unknown'
+          ? 'On.'
+          : noticesReadiness === 'not-set-up'
+            ? 'On, but no notice is sent yet: press Create module tables on Platform setup once more. It adds the record of notices (the mail-personal-notices row), which came after the tables for copies.'
+            : transport && transport.mode === 'none'
+              ? 'On, but nothing can be sent until the mail server is set up (below).'
+              : noticesFrom
+                ? 'On. Each person whose copies are on is sent the EduRankAI notices they have had since ' + noticesFrom + ' as well: routine ones whole, every other as a notice that something is waiting, with a link that needs sign-in and nothing about what it is.'
+                : 'On. The next run starts them: from then, each person whose copies are on is sent their EduRankAI notices as well. None from before is sent.')
+  : noticesOn === false
+    ? 'Off. No notice is sent to a personal address, and none from while it is off is sent later. Copies of mail go on as before.'
+    : 'The switch could not be read just now, so no notice is being sent.';
+const noticesWork = noticesOn === true && sendingReady && noticesReadiness === 'ready';
+const noticesClass = 'flash ' + (noticesWork ? 'good' : noticesOn === null ? 'bad' : 'warn');
 const transportText = !transport
   ? 'Whether the mail server is set up could not be read just now.'
   : transport.mode === 'none'
@@ -123,6 +169,15 @@ const costLine = arrivals == null
 const limitLine = 'The company mail account can send about ' + ACCOUNT_DAILY_LIMIT + ' messages a day in all, and copies share that with everything else the site sends'
   + (siteSends == null ? '.' : ': ' + siteSends + ' other ' + (siteSends === 1 ? 'message was' : 'messages were') + ' sent in the last 24 hours.')
   + ' The daily number below keeps copies inside it.';
+// And what notices would add, switch or no switch: counted over people whose copies are on, of the kinds that go.
+const would = noticesReadiness === 'ready' && noticeOverview ? noticeOverview.would24h : null;
+const noticeCostLine = noticesReadiness === 'not-set-up'
+  ? 'How many notices would go can be counted once the record of notices is set up (below).'
+  : would == null
+    ? 'How many notices reached people whose copies are on in the last 24 hours could not be read just now.'
+    : (would > 100000 ? 'More than 100,000 notices' : would + (would === 1 ? ' notice' : ' notices'))
+      + ' of the kinds that are sent reached people whose copies are on in the last 24 hours. That is about how many notices a day would go with the switch for notices on, within the same daily number.';
+const noticeShare = noticeDailyCap(settings ? settings.dailyCap : DEFAULT_DAILY_CAP);
 
 const people = overview ? overview.people : { on: 0, off: 0, pending: 0, closed: 0, none: null as number | null };
 const counts = overview ? overview.copies : { sent24h: 0, failed7d: 0, retrying: 0, sending: 0, skipped24h: 0 };
@@ -157,8 +212,40 @@ const logLines = (log ? log.lines : []).map((l) => {
     error: l.status === 'sent' ? '' : (l.error || ''),
   };
 });
-const olderHref = log && log.older ? COPIES_ADMIN_PAGE + '?before=' + encodeURIComponent(log.older) : null;
-const newestHref = before ? COPIES_ADMIN_PAGE : null;
+// Each record's pager keeps the other record where it is, and lands on its own table.
+const pageHref = (copiesAt: string | null, noticesAt: string | null, anchor: string): string => {
+  const q: string[] = [];
+  if (copiesAt) q.push('before=' + encodeURIComponent(copiesAt));
+  if (noticesAt) q.push('nbefore=' + encodeURIComponent(noticesAt));
+  return COPIES_ADMIN_PAGE + (q.length ? '?' + q.join('&') : '') + '#' + anchor;
+};
+const olderHref = log && log.older ? pageHref(log.older, noticeBefore, 'every-copy') : null;
+const newestHref = before ? pageHref(null, noticeBefore, 'every-copy') : null;
+
+// Notices: shown once their record is there.
+const noticesShown = noticesReadiness === 'ready';
+const noticeCounts = noticeOverview ? noticeOverview.counts : { sent24h: 0, failed7d: 0, retrying: 0, sending: 0, skipped24h: 0 };
+const noticeWaitingText = noticeOverview
+  ? (noticeOverview.waitingCapped ? 'More than 1,000' : String(noticeOverview.waiting))
+  : '0';
+// Who, when, and what became of it. No kind and no form: see the top of this file.
+const noticeLogLines = (noticeLog ? noticeLog.lines : []).map((l) => {
+  const w = noticeStatusWording(l.status, l.reason);
+  let detail = '';
+  if (l.status === 'sent' && l.sentAt) detail = istStamp(l.sentAt);
+  else if (l.status === 'retry' && l.nextAttemptAt) detail = 'Next try ' + istStamp(l.nextAttemptAt);
+  return {
+    at: istStamp(l.at),
+    person: l.person,
+    label: w.label,
+    tone: 'pill ' + w.tone,
+    detail,
+    tries: l.attempts,
+    error: l.status === 'sent' ? '' : (l.error || ''),
+  };
+});
+const olderNoticesHref = noticeLog && noticeLog.older ? pageHref(before, noticeLog.older, 'every-notice') : null;
+const newestNoticesHref = noticeBefore ? pageHref(before, null, 'every-notice') : null;
 ---
 <AdminLayout title="Copies to personal addresses" activeNav="mail-log">
 <div class="wrap">
@@ -167,8 +254,9 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
   <p class="lede">
     Each person with a mailbox can have every message that reaches their EduRankAI inbox sent to a personal email
     address as well, once they confirm it with a code sent to it. They set it up at
-    <a href={COPIES_PAGE}>Copies to your email</a>. Nothing reads a personal mailbox or sends as anyone. Each view of
-    this page is written to the audit log. <a href="/admin/mail/log">Mail log</a> &middot;
+    <a href={COPIES_PAGE}>Copies to your email</a>. With the switch for notices on, their EduRankAI notices go there
+    too. Nothing reads a personal mailbox or sends as anyone. Each view of this page is written to the audit log.
+    <a href="/admin/mail/log">Mail log</a> &middot;
     <a href="/admin/mail/settings">Mail settings</a> &middot; <a href="/admin/feature-flags">Switches</a>
   </p>
 
@@ -186,6 +274,7 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
       <h2>Ready to send</h2>
       <p class={switchClass}><strong>The switch, Mail: copies to personal addresses.</strong> {switchText}</p>
       <p class={askClass}><strong>The switch, Mail: ask for a personal address at sign-in.</strong> {askText}</p>
+      <p class={noticesClass}><strong>The switch, Mail: notices to personal addresses.</strong> {noticesText}</p>
       <p class={transport && transport.mode !== 'none' ? 'flash good' : 'flash warn'}>{transportText}</p>
       {overview && overview.readiness === 'not-set-up' && (
         <p class="flash warn">
@@ -199,6 +288,7 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
 
       <h2>What it would cost</h2>
       <p class="sub">{costLine}</p>
+      {ready && <p class="sub">{noticeCostLine}</p>}
       <p class="sub">{limitLine}</p>
 
       {ready && (
@@ -217,6 +307,31 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
           </div>
           <p class="small">{lastRun} A run goes after each scheduled check of the company mailbox, when a mailbox opens, and after a message is sent from one.</p>
 
+          <h2>Notices</h2>
+          {noticesReadiness === 'not-set-up' && (
+            <p class="flash warn">
+              The record of notices is not set up yet, so no notice can be sent. Press Create module tables on
+              <a href="/admin/setup">Platform setup</a> (the mail-personal-notices row creates it), then turn the switch on.
+            </p>
+          )}
+          {noticesReadiness === 'unknown' && noticeOverview && (
+            <p class="flash bad">The counts of notices could not be read, so they are not shown. That is not the same as none sent. The database said: {noticeOverview.error}</p>
+          )}
+          {noticesShown && (
+            <div class="tiles">
+              <div class="tile"><span class="n">{noticeCounts.sent24h}</span><span class="t">notices sent, last 24 hours</span></div>
+              <div class="tile"><span class="n">{noticeWaitingText}</span><span class="t">notices waiting to be sent</span></div>
+              <div class="tile"><span class="n">{noticeCounts.retrying}</span><span class="t">notices failed, to be tried again</span></div>
+              <div class="tile"><span class="n">{noticeCounts.failed7d}</span><span class="t">notices not sent, last 7 days</span></div>
+            </div>
+          )}
+          <p class="small">
+            Notices go in the same runs as copies, after the copies waiting then. A run comes when anyone opens a mailbox or
+            sends from one, and after each scheduled check of the company mailbox, which has come 1 to 4 hours apart: so a
+            notice takes minutes while people use their mailboxes, and can take hours when nobody does. A notice older than
+            {NOTICE_WINDOW_HOURS} hours when its turn comes is not sent; it stays in EduRankAI.
+          </p>
+
           <h2>Settings</h2>
           <form class="settings" method="post" action={COPIES_ADMIN_PAGE}>
             <label>Copies a day, for everyone together
@@ -233,6 +348,11 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
             {capNote} Counted over any 24 hours. At most {PER_PERSON_DAILY_CAP} go to one person in a day; the rest of
             theirs wait. 0 stops copies for everyone without turning the switch off. A person can always choose notices
             only for themselves.
+          </p>
+          <p class="small">
+            Notices count in the same daily number and may use at most half of it, {noticeShare} a day at the number saved
+            now, so mail always keeps room. At most {NOTICE_PER_PERSON_DAILY_CAP} notices go to one person in a day, within
+            their {PER_PERSON_DAILY_CAP}. 0 stops notices too.
           </p>
 
           <h2>People</h2>
@@ -260,7 +380,7 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
             </div>
           )}
 
-          <h2>Every copy</h2>
+          <h2 id="every-copy">Every copy</h2>
           {log && log.error && <p class="flash bad">The record of copies could not be read, so it is not shown. The database said: {log.error}</p>}
           {log && !log.error && logLines.length === 0 && <p class="empty">No copy has been made yet.</p>}
           {logLines.length > 0 && (
@@ -294,6 +414,49 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
             </p>
           )}
           {logLines.length > 0 && <p class="small">Up to {COPY_LOG_PAGE_SIZE} lines a page, newest first. Days and times are India time.</p>}
+
+          {noticesReadiness !== 'not-set-up' && (
+            <div>
+              <h2 id="every-notice">Every notice</h2>
+              {noticeLog && noticeLog.error && <p class="flash bad">The record of notices could not be read, so it is not shown. The database said: {noticeLog.error}</p>}
+              {noticeLog && !noticeLog.error && noticeLogLines.length === 0 && <p class="empty">No notice has been recorded yet.</p>}
+              {noticeLogLines.length > 0 && (
+                <div class="tablewrap">
+                  <table>
+                    <thead>
+                      <tr><th>When</th><th>Person</th><th>What became of it</th><th>Tries</th><th>Mail server said</th></tr>
+                    </thead>
+                    <tbody>
+                      {noticeLogLines.map((l) => (
+                        <tr>
+                          <td class="mono">{l.at}</td>
+                          <td>{l.person}</td>
+                          <td>
+                            <span class={l.tone}>{l.label}</span>
+                            {l.detail && <span class="rm">{l.detail}</span>}
+                          </td>
+                          <td>{l.tries}</td>
+                          <td class="err">{l.error}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {(olderNoticesHref || newestNoticesHref) && (
+                <p class="pager">
+                  {newestNoticesHref && <a href={newestNoticesHref}>Back to the newest</a>}
+                  {olderNoticesHref && <a href={olderNoticesHref}>Older notices</a>}
+                </p>
+              )}
+              {noticeLogLines.length > 0 && (
+                <p class="small">
+                  Up to {NOTICE_LOG_PAGE_SIZE} lines a page, newest first. The record does not show which kind each notice
+                  was, or whether it went whole: that would say who was sent a notice about their health or their pay.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -306,6 +469,20 @@ const newestHref = before ? COPIES_ADMIN_PAGE : null;
         <p>
           Addresses are shown mostly hidden. A mail server's answer is kept with every address in it taken out. Copies are
           not listed in the mail log, which shows addresses in full.
+        </p>
+        <p>
+          Notices go whole, with what they say, only for routine work: recruitment (applications, interviews, tests and
+          offers), daily reports, things issued, joining, courses and certificates, institutions, new accounts, and company
+          posts and thanks. Every other kind goes as a notice that
+          something is waiting, with a link to the person's notifications, which needs sign-in, and nothing about what it
+          is. That is always so for health and counselling, conduct, appeals, safety, leave, pay and money, approvals and
+          decisions about people, help requests and identity papers, and for any kind added later until it is decided
+          otherwise. A person who chose notices only for their mail gets their notices that way too.
+        </p>
+        <p>
+          A notice that announces mail is never sent, since the mail itself is copied; nor are channel posts, the
+          activity roll-up or learning reminders. The record of notices keeps no title and no text, and this page never
+          shows what kind of notice anyone was sent, or whether it went whole.
         </p>
       </div>
     </div>

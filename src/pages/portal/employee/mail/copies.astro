@@ -26,6 +26,12 @@
 // The pages a signed-in person lands on send them here the same way once a day (askOnceToday); in the asking form
 // this page marks the day too (markAskedToday), so going on from here is not asked again until tomorrow.
 // The forms carry no action attribute, so each posts back to this address with its query.
+//
+// NOTICES TOO. While the owner's switch mailPersonalNotices is on, the same address receives the person's EduRankAI
+// notices (src/lib/mail-notices.ts), as long as their copies are on: routine ones whole, the rest as a notice that
+// something is waiting, and all of them that way for someone who chose notices only. This page says so, and lists
+// the person's own last notices and what became of each, which the owner's page never shows. Nothing here starts
+// or stops notices on their own: they follow copies.
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import { canUseMailbox } from '@/lib/auth/mail-access';
 import { safeNextPath } from '@/lib/auth/safe-next';
@@ -41,6 +47,10 @@ import {
 } from '@/lib/mail-copies-rule';
 import { ASK_DEFAULT_NEXT, askPageAfter, needsAddressAsk } from '@/lib/mail-address-ask-rule';
 import { markAskedToday } from '@/lib/mail-address-ask';
+import { noticesSwitchState, readMyNotices, type MyNotices } from '@/lib/mail-notices';
+import {
+  NOTICE_PER_PERSON_DAILY_CAP, NOTICE_WINDOW_HOURS, NOTIFICATIONS_PAGE, noticeFormWording, noticeStatusWording,
+} from '@/lib/mail-notices-rule';
 
 // Declared before anything that uses them: `const` is not hoisted.
 const HERE = COPIES_PAGE;
@@ -121,9 +131,16 @@ if (doneAt) return Astro.redirect(doneAt, 303);
 
 let mine: MyCopies | null = null;
 let outsideAsNotice = false;
+let noticesOn: boolean | null = false;
+let myNotices: MyNotices | null = null;
 if (access.allowed) {
   mine = await readMyCopies(user.id);
   try { outsideAsNotice = (await readCopySettings()).outsideMode === 'notice'; } catch (e: any) { logFail('settings', e); }
+  // Notices ride on copies: with the copies tables missing or unreadable there is nothing of them to say.
+  if (mine.readiness === 'ready') {
+    try { noticesOn = await noticesSwitchState(); } catch (e: any) { logFail('notices switch', e); noticesOn = null; }
+    myNotices = await readMyNotices(user.id);
+  }
 }
 
 const dest = mine ? mine.destination : null;
@@ -136,6 +153,9 @@ const codeSentAt = dest && dest.codeSentAt ? istStamp(dest.codeSentAt) : '';
 const onSince = dest && dest.enabledAt ? istStamp(dest.enabledAt) : '';
 const closedOn = dest && dest.closedAt ? istStamp(dest.closedAt) : '';
 const mayStart = switchOn === true;
+// Whether notices go to personal addresses on this site: both switches on, and the record of notices there.
+const noticesReady = !!myNotices && myNotices.readiness === 'ready';
+const noticesGo = noticesOn === true && switchOn === true && noticesReady;
 const boxName = mailbox || 'your EduRankAI address';
 // When they said they have no personal address; only while no address is on record, as the sign-in reads it.
 const noneSaidOn = dest && dest.noneDeclaredAt && !confirmed ? istStamp(dest.noneDeclaredAt) : '';
@@ -150,11 +170,16 @@ function doneSentence(key: string): string {
   if ((key === 'start' || key === 'resend') && pending) {
     return 'A code has been sent to ' + pending + '. It works for ' + CODE_TTL_MINUTES + ' minutes. If it has not arrived in a few minutes, look in that mailbox\'s spam folder.';
   }
-  if (key === 'confirm' && confirmed) return 'Confirmed. Mail that reaches your EduRankAI inbox from now on is sent to ' + confirmed + ' as well.';
+  if (key === 'confirm' && confirmed) {
+    return 'Confirmed. Mail that reaches your EduRankAI inbox from now on is sent to ' + confirmed + ' as well.'
+      + (noticesGo ? ' So are your EduRankAI notices.' : '');
+  }
   if (key === 'mode') return mode === 'notice'
-    ? 'Notices only from now on: who wrote, and a link, never what the message says.'
-    : 'Whole copies from now on: each message as it was written.';
-  if (key === 'on') return 'Copies are on again, for mail that arrives from now on. Nothing that arrived while they were off is sent.';
+    ? 'Notices only from now on: who wrote, and a link, never what the message says.' + (noticesGo ? ' Your EduRankAI notices say only that one is waiting for you.' : '')
+    : 'Whole copies from now on: each message as it was written.' + (noticesGo ? ' Routine EduRankAI notices go as they are; the rest say only that one is waiting for you.' : '');
+  if (key === 'on') return noticesGo
+    ? 'Copies are on again, for mail and notices that arrive from now on. Nothing that arrived while they were off is sent.'
+    : 'Copies are on again, for mail that arrives from now on. Nothing that arrived while they were off is sent.';
   if (key === 'off') return 'Copies are off. Nothing more is sent to your personal address until you turn them on again.';
   if (key === 'cancel') return 'The code was cancelled. Nothing else changed.';
   if (key === 'forget') return 'Your personal address is forgotten and copies have stopped.';
@@ -237,6 +262,23 @@ const recent = (mine ? mine.recent : []).map((l) => {
     detail,
   };
 });
+// The person's own notices: when, whether whole or a notice only, and what became of each. Never what they said.
+const recentNotices = (myNotices ? myNotices.recent : []).map((l) => {
+  const w = noticeStatusWording(l.status, l.reason);
+  let detail = '';
+  if (l.status === 'sent' && l.sentAt) detail = istStamp(l.sentAt);
+  else if (l.status === 'retry' && l.nextAttemptAt) detail = 'Next try ' + istStamp(l.nextAttemptAt);
+  else if (l.status === 'failed') detail = 'Tried ' + l.attempts + (l.attempts === 1 ? ' time' : ' times');
+  return {
+    at: istStamp(l.at),
+    form: l.status === 'skipped' || !l.kind ? '' : noticeFormWording(l.kind),
+    label: w.label,
+    tone: 'cp-tone-' + w.tone,
+    detail,
+  };
+});
+// With notices on, what became of them could not be read: said, not left looking like none.
+const noticesUnread = noticesOn === true && switchOn === true && !!myNotices && myNotices.readiness === 'unknown';
 ---
 <BaseLayout title="Copies of your mail" description="Receive a copy of your EduRankAI mail in your personal email." noindex={true}>
   <style>
@@ -289,6 +331,7 @@ const recent = (mine ? mine.recent : []).map((l) => {
     .cp-go { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; box-sizing: border-box; border-radius: 10px; font-size: 15px; font-weight: 700; padding: 12px 18px; text-decoration: none; background: #121211; color: #fff; }
     .cp-go-quiet { background: #fff; color: #111; border: 1px solid rgba(0,0,0,0.18); }
     .cp-small { font-size: 12.5px; color: #57534e; line-height: 1.55; margin: 8px 0 0; }
+    .cp-facts a, .cp-p a { color: #9a3412; font-weight: 600; text-underline-offset: 2px; }
     .cp-input:focus-visible, .cp-btn:focus-visible, .cp-wrap a:focus-visible, .cp-radio input:focus-visible { outline: 3px solid #7c2d12; outline-offset: 2px; }
   </style>
 
@@ -312,8 +355,8 @@ const recent = (mine ? mine.recent : []).map((l) => {
       <h1 class="cp-h1">Copies of your mail in your personal email</h1>
       <p class="cp-p">
         Each message that reaches your EduRankAI mailbox ({boxName}) can be sent to a personal email address of yours
-        as well. The EduRankAI mail server sends it, under the EduRankAI name. Nothing here reads your personal mailbox,
-        asks for its password, or sends anything as you.
+        as well{noticesGo ? ', and so can your EduRankAI notices' : ''}. The EduRankAI mail server sends each, under the
+        EduRankAI name. Nothing here reads your personal mailbox, asks for its password, or sends anything as you.
       </p>
 
       {doneText && <p class="cp-flash cp-good" role="status">{doneText}</p>}
@@ -412,11 +455,11 @@ const recent = (mine ? mine.recent : []).map((l) => {
                 <legend class="cp-lab">What is sent</legend>
                 <label class="cp-radio">
                   <input type="radio" name="mode" value="full" checked={mode === 'full'} />
-                  <span><strong>Whole copies.</strong> Each message as it was written, with a link to it in EduRankAI. Attachments stay in EduRankAI.</span>
+                  <span><strong>Whole copies.</strong> Each message as it was written, with a link to it in EduRankAI. Attachments stay in EduRankAI.{noticesGo ? ' Routine EduRankAI notices go as they are, the rest as a notice that one is waiting.' : ''}</span>
                 </label>
                 <label class="cp-radio">
                   <input type="radio" name="mode" value="notice" checked={mode === 'notice'} />
-                  <span><strong>Notices only.</strong> Who wrote, and a link to the message. Never what it says.</span>
+                  <span><strong>Notices only.</strong> Who wrote, and a link to the message. Never what it says.{noticesGo ? ' Your EduRankAI notices then say only that one is waiting.' : ''}</span>
                 </label>
               </fieldset>
               <button class="cp-btn cp-quiet" type="submit">Save</button>
@@ -486,7 +529,18 @@ const recent = (mine ? mine.recent : []).map((l) => {
             <li>Mail a colleague sends you from their EduRankAI mailbox usually follows within a minute. Mail from outside EduRankAI reaches your mailbox when the company mailbox is next checked, which can take an hour or more, and is copied then.</li>
             <li>Messages to or from the confidential counselling service are never copied. You get a notice that a message is waiting, with nothing about it.</li>
             {outsideAsNotice && <li>Mail from outside EduRankAI is sent as a notice only, with a link: the owner has set it so.</li>}
-            <li>At most {PER_PERSON_DAILY_CAP} copies go to you in a day; more wait for the next. A message you delete, or move to spam, before its copy goes is not copied.</li>
+            {noticesGo && (
+              <li>
+                Your EduRankAI notices as well, the ones in <a href={NOTIFICATIONS_PAGE}>your notifications</a>, while your
+                copies are on. Routine ones, such as an interview arranged or a certificate issued, go as they are, with a
+                link. Every other goes as a notice that something is waiting for you, with a link that needs you to sign in,
+                and nothing about what it is. Notices about your health, pay, leave or conduct always go that way, and all
+                of them do if you chose notices only.
+              </li>
+            )}
+            {noticesGo && <li>A notice follows within minutes while people here are using their mailboxes, and otherwise when the company mailbox is next checked, which can take an hour or more. One older than {NOTICE_WINDOW_HOURS} hours by then is not sent, at most {NOTICE_PER_PERSON_DAILY_CAP} go to you in a day, and a notice that announces mail is not sent, because the mail itself is copied.</li>}
+            {noticesOn === true && switchOn === true && myNotices && myNotices.readiness === 'not-set-up' && <li>Your EduRankAI notices are to be sent here too, once that is set up on this site. Until then only your mail is.</li>}
+            <li>At most {PER_PERSON_DAILY_CAP} copies go to you in a day{noticesGo ? ', notices included' : ''}; more wait for the next. A message you delete, or move to spam, before its copy goes is not copied.</li>
             <li>If the first copies land in your spam folder, mark them as not spam.</li>
           </ul>
         </div>
@@ -500,6 +554,30 @@ const recent = (mine ? mine.recent : []).map((l) => {
             {recent.map((r) => (
               <li>
                 <span class="cp-when">{r.at}{r.kind ? ' - ' + r.kind : ''}</span>
+                <span class="cp-what">
+                  <span class={r.tone}>{r.label}</span>
+                  {r.detail && <span class="cp-detail">{r.detail}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {ready && noticesUnread && (
+        <p class="cp-flash cp-err">What became of your notices could not be read just now. That is not the same as none sent. Try again in a moment.</p>
+      )}
+      {ready && recentNotices.length > 0 && (
+        <div class="cp-card">
+          <h2 class="cp-h2">Your last notices</h2>
+          <p class="cp-p">
+            When each was sent to your personal address, or why it was not. What they said is not kept here: the notices
+            themselves are in <a href={NOTIFICATIONS_PAGE}>your notifications</a>.
+          </p>
+          <ul class="cp-list">
+            {recentNotices.map((r) => (
+              <li>
+                <span class="cp-when">{r.at}{r.form ? ' - ' + r.form : ''}</span>
                 <span class="cp-what">
                   <span class={r.tone}>{r.label}</span>
                   {r.detail && <span class="cp-detail">{r.detail}</span>}

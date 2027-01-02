@@ -77,9 +77,13 @@ async function safePollWithTimeout(limit: number) {
 const COPIES_BY_MS = 90_000;
 const COPIES_MIN_MS = 3_000;
 
+type CopyCounts = Pick<CopyRun, 'ran' | 'stopped' | 'sent' | 'skipped' | 'retrying' | 'failed' | 'deferred' | 'error'>;
+
+// The counts are of copies and notices together (src/lib/mail-notices.ts runs in the same run), as the daily
+// numbers count them.
 async function copiesAfterPoll(startedAt: number): Promise<Pick<CopyRun, 'ran' | 'stopped' | 'sent' | 'skipped' | 'retrying' | 'failed' | 'deferred'>> {
   const left = Math.min(POLL_BUDGET_MS, COPIES_BY_MS - (Date.now() - startedAt));
-  let run: CopyRun;
+  let run: CopyCounts;
   if (left < COPIES_MIN_MS) {
     run = { ran: false, stopped: 'time', sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null };
   } else {

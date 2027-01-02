@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   sent: [] as { sql: string; params: unknown[] }[],
   answer: (_q: { sql: string; params: unknown[] }): any => [],
   switchState: true as boolean | null,
+  /** The notices switch (src/lib/mail-notices.ts), off unless a test turns it on. */
+  noticesSwitch: false as boolean | null,
   switchKeys: [] as string[],
   config: { smtpHost: 'mail.example.test', smtpPort: 587, smtpUser: 'connect@edurankai.in', fromAddress: 'connect@edurankai.in', readError: '' } as any,
   mails: [] as any[],
@@ -33,7 +35,9 @@ vi.mock('@/lib/db', () => ({
     },
   },
 }));
-vi.mock('@/lib/feature-flags', () => ({ featureSwitchState: async (key: string) => { h.switchKeys.push(key); return h.switchState; } }));
+vi.mock('@/lib/feature-flags', () => ({
+  featureSwitchState: async (key: string) => { h.switchKeys.push(key); return key === 'mailPersonalNotices' ? h.noticesSwitch : h.switchState; },
+}));
 vi.mock('@/lib/mail', () => ({ MAIL_DOMAIN: 'edurankai.in', getMailConfig: async () => h.config }));
 vi.mock('@/lib/mail-transport', () => ({ sendExternal: async (m: any) => { h.mails.push(m); return h.mailResult(m); } }));
 vi.mock('@/lib/mail-log', () => ({ confidentialAddresses: () => ['counsel@edurankai.in'] }));
@@ -63,6 +67,7 @@ beforeEach(() => {
   h.auditOk = true;
   h.answer = () => [];
   h.switchState = true;
+  h.noticesSwitch = false;
   h.switchKeys.length = 0;
   h.config = { smtpHost: 'mail.example.test', smtpPort: 587, smtpUser: 'connect@edurankai.in', fromAddress: 'connect@edurankai.in', readError: '' };
   h.mailResult = () => ({ ok: true, provider: 'smtp', id: 'x' });
@@ -555,6 +560,14 @@ describe('sending the copies that are due', () => {
     expect((await sendDueCopies({ budgetMs: 20_000 })).stopped).toBe('no-transport');
     expect(has(/^WITH dest AS/)).toEqual([]);
   });
+
+  it('asked without the notices switch, it leaves the notices out entirely', async () => {
+    sender([due()]);
+    const r = await sendDueCopies({ budgetMs: 20_000 });
+    expect(r.sent).toBe(1);
+    expect(r.notices).toEqual({ ran: false, why: 'not-reached', stopped: null, sent: 0, skipped: 0, retrying: 0, failed: 0, deferred: 0, error: null });
+    expect(has(/mail_personal_notices|notices_from|notice_dest/)).toEqual([]);
+  });
 });
 
 describe('one run at a time', () => {
@@ -665,6 +678,160 @@ describe('one run at a time', () => {
   it('before the tables exist it is not set up', async () => {
     h.answer = () => { throw notSetUp(); };
     expect(await runCopies({ budgetMs: 20_000 })).toMatchObject({ ran: false, stopped: 'not-set-up' });
+  });
+});
+
+describe('notices in the same run (src/lib/mail-notices.ts)', () => {
+  const LEASE = /^INSERT INTO mail_personal_copy_settings AS s \(id, flush_token/;
+  const GIVE_BACK = /^UPDATE mail_personal_copy_settings AS s SET flush_lease_until = CASE WHEN s\.flush_again/;
+  const NOTICE_COUNT = /^SELECT c\.user_id, COUNT\(\*\)::int AS n FROM mail_personal_notices c/;
+  const START = /^WITH s AS \( UPDATE mail_personal_copy_settings SET notices_from = COALESCE/;
+  const OFF = /^WITH s AS \( UPDATE mail_personal_copy_settings SET notices_from = NULL/;
+  const NOTICE_LOOK = /^WITH notice_dest AS/;
+  const NOTICE_ROW = '99999999-9999-4999-8999-999999999999';
+  const notice = (d: Record<string, unknown> = {}) => ({
+    notice_id: null, notice_status: null, user_id: ME, notification_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', attempts: 0,
+    address: 'me@example.net', mode: 'full', user_email: 'me@example.com', user_role: 'employee', user_active: true,
+    user_department: null, user_handle: 'me@edurankai.in', user_mailbox: null,
+    title: 'Daily report reviewed', body: 'Your report was reviewed.', type: 'daily_report_reviewed',
+    action_url: '/portal/employee/reports', notified_at: '2027-01-02T04:05:00Z',
+    ...d,
+  });
+
+  /** The sender's database with a lease, and notices due the first time they are looked for. */
+  function both(mail: any[], notices: any[], opts: {
+    again?: boolean[]; laterMail?: any[][]; laterNotices?: any[][]; noticeCounts?: any[] | Error; start?: any[] | Error;
+    cap?: number; sent24h?: number; perPerson?: { user_id: string; n: number }[];
+  } = {}) {
+    sender(mail, { cap: opts.cap, sent24h: opts.sent24h, perPerson: opts.perPerson });
+    const base = h.answer;
+    const again = [...(opts.again || [])];
+    const laterMail = [...(opts.laterMail || [])];
+    const laterNotices = [...(opts.laterNotices || [])];
+    let mailLooks = 0;
+    let noticeLooks = 0;
+    h.answer = (q) => {
+      if (LEASE.test(q.sql)) return [{ taken: true }];
+      if (GIVE_BACK.test(q.sql)) return [{ again: again.shift() === true }];
+      if (/^WITH dest AS/.test(q.sql)) { mailLooks++; return mailLooks === 1 ? mail : (laterMail.shift() || []); }
+      if (NOTICE_COUNT.test(q.sql)) { if (opts.noticeCounts instanceof Error) throw opts.noticeCounts; return opts.noticeCounts || []; }
+      if (START.test(q.sql)) { if (opts.start instanceof Error) throw opts.start; return opts.start || [{ settings: 1, given_up: 0 }]; }
+      if (NOTICE_LOOK.test(q.sql)) { noticeLooks++; return noticeLooks === 1 ? notices : (laterNotices.shift() || []); }
+      if (/^INSERT INTO mail_personal_notices/.test(q.sql)) return [{ id: NOTICE_ROW, attempts: 0 }];
+      return base(q);
+    };
+  }
+  const kinds = () => h.sent.map((q) => (LEASE.test(q.sql) ? 'lease' : GIVE_BACK.test(q.sql) ? 'back' : /^WITH dest AS/.test(q.sql) ? 'look'
+    : NOTICE_COUNT.test(q.sql) ? 'count' : START.test(q.sql) ? 'start' : OFF.test(q.sql) ? 'off' : NOTICE_LOOK.test(q.sql) ? 'notices' : ''))
+    .filter(Boolean);
+
+  it('with both switches on, the mail goes first, then the notices, under one lease, and the counts cover both', async () => {
+    h.noticesSwitch = true;
+    both([due()], [notice()]);
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ ran: true, stopped: null, sent: 2, skipped: 0 });
+    expect(r.notices).toMatchObject({ ran: true, why: null, stopped: null, sent: 1, error: null });
+    expect(h.mails.map((m) => m.subject)).toEqual(['Quarterly plan', 'Daily report reviewed']);
+    expect(h.mails[1].from).toBe('"EduRankAI Notices" <connect@edurankai.in>');
+    expect(h.mails[1].envelopeTo).toEqual(['me@example.net']);
+    expect(kinds()).toEqual(['lease', 'count', 'look', 'look', 'start', 'notices', 'notices', 'back']);
+    // The notices switch is read once the lease is this run's, by its name in the catalogue.
+    expect(h.switchKeys).toEqual(['mailPersonalCopies', 'mailPersonalNotices']);
+  });
+
+  it('asked to look again, it looks for mail and then for notices once more, and begins its notices once', async () => {
+    h.noticesSwitch = true;
+    const later = notice({ notification_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: 'Later notice' });
+    both([due()], [notice()], { again: [true, false], laterNotices: [[], [later]] });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 3, notices: { sent: 2 } });
+    expect(h.mails.map((m) => m.subject)).toEqual(['Quarterly plan', 'Daily report reviewed', 'Later notice']);
+    expect(kinds()).toEqual(['lease', 'count', 'look', 'look', 'start', 'notices', 'notices', 'back', 'look', 'notices', 'notices', 'back']);
+  });
+
+  it('with the notices switch off, from when is forgotten before the mail, and no notice is looked for', async () => {
+    both([due()], [notice()]);
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 1, notices: { ran: false, why: 'switch-off', sent: 0 } });
+    expect(kinds()).toEqual(['lease', 'count', 'off', 'look', 'look', 'back']);
+    expect(h.mails).toHaveLength(1);
+  });
+
+  it('with the notices switch unreadable, no notice goes and from when is left as it was', async () => {
+    h.noticesSwitch = null;
+    both([due()], [notice()]);
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 1, notices: { ran: false, why: 'switch-unreadable' } });
+    expect(kinds()).toEqual(['lease', 'count', 'look', 'look', 'back']);
+  });
+
+  it('notices sent count against the owner\'s daily number, whatever their switch says now', async () => {
+    both([due()], [], { cap: 10, sent24h: 4, noticeCounts: [{ user_id: OTHER, n: 6 }] });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r.stopped).toBe('daily-number');
+    expect(has(/^WITH dest AS/)).toEqual([]);
+    expect(h.mails).toEqual([]);
+  });
+
+  it('and against each person\'s, copies and notices together', async () => {
+    both([due()], [], { perPerson: [{ user_id: ME, n: PER_PERSON_DAILY_CAP - 20 }], noticeCounts: [{ user_id: ME, n: 20 }] });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(has(/^WITH dest AS/)[0].params).toContain(JSON.stringify([ME]));
+    expect(r).toMatchObject({ sent: 0, deferred: 1 });
+    expect(h.mails).toEqual([]);
+  });
+
+  it('when the notices sent cannot be counted, nothing is sent: the daily numbers could not be kept', async () => {
+    both([due()], [], { noticeCounts: down() });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ ran: false, stopped: 'failed', error: 'connection terminated', notices: { why: 'failed', error: 'connection terminated' } });
+    expect(has(/^WITH dest AS/)).toEqual([]);
+    expect(h.mails).toEqual([]);
+  });
+
+  it('before the record of notices exists, the copies go on as before and the notices say they are not set up', async () => {
+    h.noticesSwitch = true;
+    both([due()], [notice()], { noticeCounts: notSetUp() });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 1, notices: { ran: false, why: 'not-set-up' } });
+    expect(kinds()).toEqual(['lease', 'count', 'look', 'look', 'back']);
+  });
+
+  it('notices that cannot begin are reported as such, and the mail is sent all the same', async () => {
+    h.noticesSwitch = true;
+    both([due()], [notice()], { start: [{ settings: 0, given_up: 0 }] });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 1, notices: { ran: false, why: 'failed', error: 'the copies settings row is missing' } });
+    expect(has(NOTICE_LOOK)).toEqual([]);
+  });
+
+  it('once notices have used their half of the daily number they wait, and the mail goes on', async () => {
+    h.noticesSwitch = true;
+    const later = due({ message_id: '55555555-5555-4555-8555-555555555555', rfc_message_id: '<m2@edurankai.in>', subject: 'Later' });
+    both([due()], [notice()], { cap: 10, noticeCounts: [{ user_id: OTHER, n: 5 }], again: [true, false], laterMail: [[], [later]] });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: null, sent: 2, notices: { ran: true, stopped: 'notice-share', sent: 0 } });
+    expect(h.mails.map((m) => m.subject)).toEqual(['Quarterly plan', 'Later']);
+    expect(kinds()).toEqual(['lease', 'count', 'look', 'look', 'start', 'back', 'look', 'look', 'back']);
+  });
+
+  it('a run that stops in the mail never reaches the notices, and says so', async () => {
+    h.noticesSwitch = true;
+    both([due(), due({ message_id: '55555555-5555-4555-8555-555555555555' })], [notice()]);
+    h.mailResult = () => ({ ok: false, provider: 'none', error: 'No recipient was given, so nothing was sent.' });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: 'failures', notices: { ran: false, why: 'not-reached' } });
+    expect(has(START)).toEqual([]);
+    expect(has(NOTICE_LOOK)).toEqual([]);
+  });
+
+  it('a run the notices stop is stopped, and the notices say why', async () => {
+    h.noticesSwitch = true;
+    both([due()], [notice(), notice({ notification_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })]);
+    let sends = 0;
+    h.mailResult = () => (++sends === 1 ? { ok: true, provider: 'smtp', id: 'x' } : { ok: false, provider: 'none', error: 'gone' });
+    const r = await runCopies({ budgetMs: 20_000 });
+    expect(r).toMatchObject({ stopped: 'failures', sent: 1, retrying: 1, notices: { ran: true, stopped: 'failures', retrying: 1 } });
   });
 });
 

@@ -180,6 +180,14 @@ export const BOOTSTRAP_MODULE_LIST: BootstrapModule[] = [
   // copied; even after, nothing is sent until the mailPersonalCopies switch is on. Also db/mail-personal-copies.sql
   // for a hand run, and db/mail-personal-copies-rollback.sql to undo it.
   { name: 'mail-personal-copies', run: async () => (await import('@/lib/mail-copies-schema')).ensureMailCopiesSchema() },
+  // EACH PERSON'S NOTICES AT THE SAME PERSONAL ADDRESS (the owner, 2026-12-31): mail_personal_notices, the record of
+  // what was sent, with its indexes, and the column notices_from on mail_personal_copy_settings, then one DO block
+  // that keeps the record private. After 'mail-personal-copies' on purpose: it adds a column to that module's
+  // settings table. It names no notice by a foreign key, so it does not wait on 'notifications'. Written only by the
+  // copies run (src/lib/mail-notices.ts). Until it runs no notice is sent and the copies go on as before; even after,
+  // nothing is sent until the mailPersonalNotices switch is on. Also db/mail-personal-notices.sql for a hand run,
+  // and db/mail-personal-notices-rollback.sql to undo it.
+  { name: 'mail-personal-notices', run: async () => (await import('@/lib/mail-notices-schema')).ensureMailNoticesSchema() },
   // LEGAL HOLD. Its three tables (matters, the access log and retention acknowledgements) were created
   // only by ensureLegalHoldSchema() at request time, which production refuses, and no hand-run file
   // carries them. Without legal_access_log no access can be logged, so the held-records page refuses

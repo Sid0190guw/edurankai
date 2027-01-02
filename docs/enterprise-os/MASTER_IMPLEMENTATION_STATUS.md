@@ -131,15 +131,19 @@ Order: the same section of the build plan.
 
 Traced in [REQUIREMENT_TRACEABILITY.md](REQUIREMENT_TRACEABILITY.md). Of 7 sections:
 
-- 5 are partly built;
-- 1 is deployed and not yet verified in use;
+- 4 are partly built;
+- 2 are deployed and not yet verified in use: the limits and costs (PM-6), and every official notice in both
+  places (PM-3, since #108);
 - 1, the sending connection, is not started. It is owner decision 4 in the build plan, and AD-10 explains why.
 
 Built so far:
 
 - copies of each person's mail, sent to a personal address they prove with a code (#105);
-- a question at sign-in, with a way to say "none" (#106).
+- a question at sign-in, with a way to say "none" (#106);
+- each person's EduRankAI notices, sent to the same address: whole for routine work, and for everything else only
+  that a notice is waiting, with a link that needs sign-in (MAIL2, #108).
 
-Both are behind switches that ship off, and both were checked live while signed out.
+All three are behind switches that ship off. #105 and #106 were checked live while signed out; #108 is checked the
+same way once it is deployed.
 
-Next: MAIL2, which sends every official notice to the same address.
+Next: Recruitment C3, then FORM1.

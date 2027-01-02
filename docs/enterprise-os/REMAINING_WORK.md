@@ -88,10 +88,13 @@ In the order it will be done. Each item names what proves it finished.
    - Built: asking every person for a personal address at sign-in, and once a day while they stay signed in, with a
      way to say they have none (#106, checked live; `src/lib/mail-address-ask.ts`). This is the requirement the
      owner's specification of 2026-12-31 sets. Behind the switch `mailPersonalAddressAsk` (off).
-   - Done in this pull request: Directives XXIV and XXV and the specification, saved in this folder and traced. Their
+   - Done: Directives XXIV and XXV and the specification, saved in this folder and traced (#107, checked live). Their
      order is in [BUILD_PLAN_XXI_XXII.md](BUILD_PLAN_XXI_XXII.md) ("Directives XXIV and XXV").
-   - Next, one pull request each: MAIL2, which sends every official notice to the same personal address; then
-     Recruitment C3, then FORM1.
+   - Built in this pull request: MAIL2, each person's EduRankAI notices sent to the same personal address (#108;
+     `src/lib/mail-notices.ts`, on the same two pages). Whole only for routine work; everything else says only that a
+     notice is waiting, with a link that needs sign-in. Behind the switch `mailPersonalNotices` (off), which works
+     only with copies on. It needs Create module tables pressed again.
+   - Next, one pull request each: Recruitment C3, then FORM1.
    - Waiting on the owner (below):
      - how fast mail from outside reaches EduRankAI;
      - the sending connection the specification describes, a personal mailbox connected with permission to send

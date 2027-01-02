@@ -921,6 +921,30 @@ subject, not by letter, because XXIII already uses A, D, E, J, L, N and R.
      neither list goes only as a notice.
    - It has its own switch, which ships off. The owner's copies page shows these sends with the copies.
    - Tests: the kind rule pure, and the queue on PGlite.
+   - **Built (#108).** Where it differs from the lines above:
+     - The notices have their own module, `src/lib/mail-notices.ts`, with the rules in `src/lib/mail-notices-rule.ts`
+       and the record in `src/lib/mail-notices-schema.ts` (`mail_personal_notices`, one row per notice, unique on it).
+       The copies run (`sendDueCopies()`) sends them under its lease, after the mail waiting then.
+     - The numbers are shared, with two more limits. Notices may use at most half of the owner's daily number, so
+       mail always keeps room. At most 30 notices go to one person in a day, within the 60 of all kinds. A notice
+       older than 48 hours when its turn comes is not sent.
+     - Which kinds go whole is two lists in the rule file.
+       - Kinds and pages that never go whole win over everything. Among them are health and counselling, conduct,
+         appeals, safety, leave, pay and money, approvals and decisions about people, messages, help and identity
+         papers.
+       - Then the kinds and pages of routine work, which go whole.
+       - Any other kind goes only as a notice.
+     - Never sent, and never recorded: a notice that announces mail, a post in a discussion channel, the activity
+       roll-up and learning nudges. A notice that leads to a mailbox is recorded as skipped.
+     - The switch is `mailPersonalNotices` (off), and it works only with the copies switch on.
+       - The first run that finds it on records from when notices go.
+       - The first run that finds it off forgets that moment, and gives up on what was waiting.
+       - So nothing from while it was off is sent later.
+     - The owner's page shows the notices' own counts, what a day of them would cost, and their own record. The record
+       does not show the kind of notice or whether it went whole: that would say who was sent a notice about their
+       health or their pay. The person's page says what is sent, and lists their own last ten with the form of each.
+     - It needs Create module tables (the `mail-personal-notices` module, which also adds
+       `mail_personal_copy_settings.notices_from`).
 2. **TASK1. Task notices and acknowledgement (XXIV-31 to XXIV-34).**
    - Each material change to a task notifies the people it concerns, through `sendPushToUser()`: given, reassigned,
      retimed, due date changed, sent back, approved, more time decided. The task types go into the notification
@@ -1085,7 +1109,7 @@ subject, not by letter, because XXIII already uses A, D, E, J, L, N and R.
 
 XXIV-48 names ten priorities. This order takes them first, as far as their dependencies allow:
 
-1. MAIL2. It finishes the owner's request of 2026-12-31: mail and notices at the personal address.
+1. MAIL2. It finishes the owner's request of 2026-12-31: mail and notices at the personal address. Done (#108).
 2. Recruitment C3, stored acknowledgements and pay sources. It was next before these directives arrived.
 3. FORM1: priority 1, the onboarding forms.
 4. DOC1, with Recruitment D's reading: priority 2, document processing.
